@@ -7,7 +7,8 @@ mod language;
 
 use reclaim_core::Kind;
 
-/// Every kind, in the order their units are listed when they are the same size.
+/// Every kind. The app goes by the place of a kind here for its color and its place on the ring, so a new one goes to the
+/// end.
 pub const ALL: &[&dyn Kind] = &[
     &caches::PackageCaches, //
     &git::GitProjects,

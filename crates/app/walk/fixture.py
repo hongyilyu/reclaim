@@ -62,6 +62,8 @@ class Fixture:
         folder = self.check(self.path(folder).resolve(strict=True))
         clean = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
         clean |= {"HOME": str(self.root / "nobody"), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"}
+        # Git never looks for a repository above the temporary folder.
+        clean["GIT_CEILING_DIRECTORIES"] = str(self.root)
         who = ["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "init.defaultBranch=main"]
         subprocess.run(["git", "-C", folder, *who, *arguments], check=True, env=clean, stdout=subprocess.DEVNULL)
 
@@ -157,6 +159,10 @@ class Fixture:
         # The cache has this too, so clearing only that frees less.
         self.fill(".npm/shared", 7)
         os.link(self.path(".npm/shared"), self.path("lantern/node_modules/library/shared.js"))
+        # And this is in a folder that nothing claims, which has no row that could say so.
+        self.fill(".npm/kept", 4)
+        self.fill("notes/list.txt", 1)
+        os.link(self.path(".npm/kept"), self.path("notes/kept.js"))
         self.fill(".local/share/sketch/drawings", 25)
         self.fill(".cache/sketch/thumbnails", 14)
         for number in range(small_projects):

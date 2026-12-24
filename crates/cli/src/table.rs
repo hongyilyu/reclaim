@@ -77,11 +77,8 @@ pub(crate) fn write(output: &mut String, scan: &Scan, with_parts: bool, selectio
             writeln!(output, "  {}  ({})", text(&folder.path), folder.reason)?;
         }
     }
-    if scan.unasked.files > 0 {
-        let (files, bytes) = (scan.unasked.files, at_most(scan.unasked.bytes));
-        writeln!(output, "\nFiles that couldn't be checked for space they share with others: {files}")?;
-        writeln!(output, "They are counted in full. Up to {bytes} may be counted twice, and the space that")?;
-        writeln!(output, "couldn't be read may be larger than shown by up to as much.")?;
+    if let Some(unasked) = scan.unasked.text(scan.is_whole_disk) {
+        writeln!(output, "\n{unasked}")?;
     }
     if !scan.warnings.is_empty() {
         writeln!(output, "\nWarnings:")?;
@@ -287,9 +284,8 @@ Clearing the selection frees 650.0 MB.
 Couldn't be read:
   /root  (permission denied)
 
-Files that couldn't be checked for space they share with others: 3
-They are counted in full. Up to 2.5 MB may be counted twice, and the space that
-couldn't be read may be larger than shown by up to as much.
+3 files couldn't be checked for space shared with others, so they count in full. Up to 2.5 MB may be counted twice, and \
+what couldn't be read may be larger than shown by up to as much.
 
 Warnings:
   Something to know

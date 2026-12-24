@@ -11,7 +11,7 @@ use std::{
 use serde::{Deserialize, Serialize, de::Error as _};
 
 use crate::{
-    Disk, Error, Frees, Held, Holder, Kind, Progress, Rank, Unit, Warning, Words,
+    Disk, Error, Frees, Held, Holder, Kind, Noun, Progress, Rank, Round, Unit, Warning, Words, amount,
     measure::{Claim, Claims, Plan, measure},
     text,
     walk::{Tree, find_names},
@@ -167,6 +167,21 @@ pub struct Unasked {
     pub bytes: u64,
 }
 
+impl Unasked {
+    /// What there is to know about them, if there are any. For one folder, nothing says what couldn't be read.
+    #[must_use]
+    pub fn text(&self, is_whole_disk: bool) -> Option<String> {
+        let files = Noun::new("file", "files").count(self.files);
+        let twice = amount(self.bytes, Round::Up);
+        let text = format!(
+            "{files} couldn't be checked for space shared with others, so they count in full. Up to {twice} may be \
+             counted twice"
+        );
+        let rest = ", and what couldn't be read may be larger than shown by up to as much";
+        (self.files > 0).then(|| format!("{text}{}.", if is_whole_disk { rest } else { "" }))
+    }
+}
+
 /// What clearing a selection frees.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Freed {
@@ -184,10 +199,11 @@ impl Scan {
         self.sizes_of(|_| true)
     }
 
-    /// The same, but only for bytes that something else holds too. Clearing one holder alone doesn't free these.
+    /// The same, but only for bytes that something else holds too, also something that has no row of its own. Clearing
+    /// one holder alone doesn't free these.
     #[must_use]
     pub fn shared_sizes(&self) -> Vec<u64> {
-        self.sizes_of(|held| held.holders.len() > 1)
+        self.sizes_of(|held| held.holders.len() > 1 || held.frees == Frees::Never)
     }
 
     fn sizes_of(&self, counts: impl Fn(&Held) -> bool) -> Vec<u64> {

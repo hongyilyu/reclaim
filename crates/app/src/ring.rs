@@ -8,7 +8,7 @@ use std::rc::Rc;
 use gpui_kit::{AppContext as _, Context, Entity, EventEmitter, IntoElement, Render, SharedString, Window};
 use reclaim_core::{Finding, FoundUnit, Holder, Kind, LargeFile, LargeFolder, Noun, Part, Words, text};
 use reclaim_screen::{
-    Screen, Start,
+    Screen, Start, capitalized,
     data::{self, Action, Answers, Contents, Disk, Freed, Hue, News, Section, Selection},
     few, size,
 };
@@ -191,6 +191,8 @@ fn disk(scan: &Checked, kinds: &[&dyn Kind]) -> Disk {
         .warnings
         .iter()
         .map(|warning| data::Warning { path: warning.path.clone(), message: warning.message.clone().into() });
+    let unasked = scan.unasked.text(scan.is_whole_disk);
+    let unasked = unasked.map(|text| data::Warning { path: None, message: text.into() });
     let name = scan.root.file_name().map_or_else(|| text(&scan.root), |name| text(name.as_ref()));
     Disk {
         name: if scan.is_whole_disk { "This computer".into() } else { name.into() },
@@ -199,27 +201,9 @@ fn disk(scan: &Checked, kinds: &[&dyn Kind]) -> Disk {
         free: scan.space.free,
         sections,
         unreadable: unreadable.collect(),
-        warnings: unasked(scan).into_iter().chain(warnings).collect(),
+        warnings: unasked.into_iter().chain(warnings).collect(),
         home: scan.home.clone(),
     }
-}
-
-/// Files that nothing could tell about whether they share their space.
-fn unasked(scan: &Checked) -> Option<data::Warning> {
-    let unasked = scan.unasked;
-    if unasked.files == 0 {
-        return None;
-    }
-    let files = Noun::new("file", "files").count(unasked.files);
-    let mut message = format!(
-        "{files} couldn't be checked for space shared with others, so they count in full. Up to about {} may be \
-         counted twice",
-        size(unasked.bytes)
-    );
-    if scan.is_whole_disk {
-        message += ", and what couldn't be read may be larger than shown by up to as much";
-    }
-    Some(data::Warning { path: None, message: (message + ".").into() })
 }
 
 /// Turns the units of a scan into those of the screen.
@@ -320,11 +304,6 @@ fn noun(noun: &Noun) -> data::Noun {
     data::Noun { one: noun.one.to_string().into(), many: noun.many.to_string().into() }
 }
 
-fn capitalized(word: &str) -> String {
-    let mut characters = word.chars();
-    characters.next().map(|first| first.to_uppercase().chain(characters).collect()).unwrap_or_default()
-}
-
 #[cfg(test)]
 #[expect(clippy::unwrap_used, reason = "a failed step must stop the test")]
 mod tests {
@@ -360,6 +339,12 @@ mod tests {
         ALL.iter().copied().chain([&New("Games") as &dyn Kind, &New("Fonts"), &New("Models")]).collect()
     }
 
+    /// Noon on 1 January 1970 wherever this runs, because the app shows the date of that place.
+    fn noon() -> SystemTime {
+        let noon = jiff::civil::date(1970, 1, 1).at(12, 0, 0, 0).to_zoned_datetime(jiff::tz::TimeZone::system());
+        noon.unwrap().try_into().unwrap()
+    }
+
     /// A project whose parts have the numbers 0 to 3, a package cache with number 4, a unit of a new
     /// kind, two large folders and a large file.
     fn scan() -> Scan {
@@ -374,7 +359,7 @@ mod tests {
             finding,
         };
         let (tree, branch) = (("worktree", "worktrees"), ("branch", "branches"));
-        let used = Some(SystemTime::UNIX_EPOCH);
+        let used = Some(noon());
         let project = vec![
             Part { last_used: used, ..part("main", &tree, &["/home/ada/app"], None) },
             part("side", &tree, &["/side"], Some(Finding::Suggested(vec!["It is merged".to_owned()]))),
@@ -414,7 +399,7 @@ mod tests {
         Scan {
             root: "/".into(),
             home: "/home/ada".into(),
-            made: SystemTime::UNIX_EPOCH,
+            made: noon(),
             is_whole_disk: true,
             space: Space { size: 1_000 * GB, free: 300 * GB },
             units,
@@ -428,6 +413,8 @@ mod tests {
                 // The cache owns what a project uses too.
                 held(&[3, 4], 2),
                 held(&[4], 3),
+                // And something that has no row uses this.
+                Held { frees: Frees::Never, ..held(&[4], 1) },
                 held(&[5], 40),
                 held(&[6], 50),
                 held(&[7], 60),
@@ -466,7 +453,7 @@ mod tests {
         let disk = disk(&scan, &kinds());
         let expected = [
             "Git projects: app 60",
-            "Package caches: Node 5",
+            "Package caches: Node 6",
             "Games: chess 40",
             "Everything else: /a 50 | app is inside, and not counted here.",
             "Everything else: /b 60",
@@ -480,8 +467,8 @@ mod tests {
         assert_eq!(disk.size - disk.free - known, scan.remainder());
         assert_eq!(disk.unreadable[0].path, PathBuf::from("/root"));
         let warnings: Vec<_> = disk.warnings.iter().map(|warning| warning.message.to_string()).collect();
-        let unasked = "2 files couldn't be checked for space shared with others, so they count in full. Up to about \
-                       4.0 GB may be counted twice, and what couldn't be read may be larger than shown by up to as much.";
+        let unasked = "2 files couldn't be checked for space shared with others, so they count in full. Up to 4.0 GB \
+                       may be counted twice, and what couldn't be read may be larger than shown by up to as much.";
         assert_eq!(warnings, [unasked, "Look at this"]);
     }
 
@@ -499,7 +486,7 @@ mod tests {
             "Worktrees | side 20 | ",
             "Branches | old no size | ",
             "Builds | build 30 | Last used on 1 January 1970",
-            "Caches | npm 5 | 2.0 GB of it is also used elsewhere",
+            "Caches | npm 6 | 3.0 GB of it is also used elsewhere",
             "Data folders | Data, named like the program 40 | ",
         ];
         assert_eq!(parts, expected);
@@ -531,7 +518,7 @@ mod tests {
         assert_eq!(of("/", true).name, "This computer");
         let folder = of("/home/ada/two\nlines", false);
         assert_eq!((folder.name.as_ref(), folder.is_whole_disk), (r"two\u{a}lines", false));
-        assert!(folder.warnings[0].message.ends_with("Up to about 4.0 GB may be counted twice."));
+        assert!(folder.warnings[0].message.ends_with("Up to 4.0 GB may be counted twice."));
         assert_eq!(of("/", false).name, "/");
     }
 

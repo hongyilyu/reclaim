@@ -3,6 +3,8 @@
 Real desktops say this through the settings portal. This has just enough of D-Bus for that, in one process, because no
 program for a private bus is installed everywhere. The socket is a file in the temporary folder of the walk.
 
+It answers what GPUI 0.3.0 asks, and gives an error for any other call. A newer GPUI can ask something else.
+
 https://dbus.freedesktop.org/doc/dbus-specification.html
 https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Settings.html
 """
