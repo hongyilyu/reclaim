@@ -24,6 +24,7 @@ mod widgets;
 
 pub use news::Start;
 pub use screen::{SMALLEST, Screen};
+pub use stage::NamedBubbles;
 pub use text::{few, size};
 pub use theme::Appearance;
 

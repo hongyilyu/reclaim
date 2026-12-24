@@ -15,7 +15,7 @@ use gpui_kit::{
     test::TestQueryExt as _,
 };
 use reclaim_screen::{
-    Appearance, SMALLEST, Screen,
+    Appearance, NamedBubbles, SMALLEST, Screen,
     data::{Confirmed, Event, News, Run, View},
 };
 
@@ -107,6 +107,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             ..WindowOptions::default()
         };
         let answers = options.answers;
+        if answers {
+            cx.set_global(NamedBubbles);
+        }
         // GPUI's own function, because the one of gpui-kit can start a driver that writes files.
         let window = cx.open_window(window, move |window, cx| {
             window.set_window_title("reclaim sample");

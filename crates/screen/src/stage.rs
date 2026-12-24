@@ -7,8 +7,8 @@ use std::{
 };
 
 use gpui_kit::{
-    AccessibleAction, AnyElement, ClickEvent, Context, FontWeight, Hsla, IntoElement, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, Pixels, Point, Role, Window, canvas, div, prelude::*, px,
+    AccessibleAction, AnyElement, ClickEvent, Context, FontWeight, Global, Hsla, IntoElement, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Role, Window, canvas, div, prelude::*, px,
 };
 
 use crate::{
@@ -35,6 +35,12 @@ pub(crate) struct Room {
     /// The space at the bottom of the stage that the ring and its names leave free.
     pub below: f32,
 }
+
+/// Gives every bubble a name and a place, also without a screen reader. Set it for a program that looks for things on the
+/// screen by name, such as a test.
+pub struct NamedBubbles;
+
+impl Global for NamedBubbles {}
 
 /// The height of the note about the scan, which is at the bottom of the first screen.
 pub(crate) const NOTE: f32 = 30.;
@@ -215,7 +221,9 @@ impl Screen {
 
         let picture = self.picture(theme, camera, window, now);
         let captions = self.captions(theme, camera, now);
-        let bubbles = self.bubble_elements(camera, now, cx);
+        // Only screen readers and tests need these, and 1,500 of them take most of the time that a frame takes.
+        let has_names = window.is_a11y_active() || cx.has_global::<NamedBubbles>();
+        let bubbles = if has_names { self.bubble_elements(camera, now, cx) } else { Vec::new() };
         let around = self.around(theme, room, camera, cx);
         let can_click = matches!(self.over_ring, Some((_, Some(_))));
         let is_open = self.state.open().is_some();

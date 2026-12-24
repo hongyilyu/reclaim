@@ -375,3 +375,32 @@ fn an_action_that_newer_data_moves_stays_in_view_with_the_keyboard(cx: &mut Test
     let last = test.starting("Last").bounds();
     assert!(last.bottom() <= px(600.), "it has the keyboard at {last:?}");
 }
+
+/// They take time in every frame, so nobody else has to wait for them.
+#[gpui_kit::test]
+fn bubbles_have_names_for_screen_readers_and_for_who_asks(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        reclaim_screen::init(cx).unwrap();
+    });
+    let sample = Rc::new(DISKS[0].1(false));
+    let window = cx.open_window(SMALLEST, |window, cx| {
+        let news = News::default();
+        let screen = cx.new(|cx| Screen::new(sample.disk.clone(), sample.clone(), news, View::Bubbles, window, cx));
+        Root::new(screen, window, cx)
+    });
+    let has_names = |cx: &mut TestAppContext| {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.elements().iter().any(|element| element.label().is_some_and(|label| label.starts_with("lantern, ")))
+        })
+        .unwrap()
+    };
+    assert!(!has_names(cx));
+    cx.update(|cx| cx.set_global(reclaim_screen::NamedBubbles));
+    assert!(has_names(cx));
+    cx.update(|cx| cx.remove_global::<reclaim_screen::NamedBubbles>());
+    assert!(!has_names(cx));
+    VisualTestContext::from_window(window.into(), cx).simulate_accessibility_activation();
+    assert!(has_names(cx));
+}

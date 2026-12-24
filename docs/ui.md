@@ -85,7 +85,7 @@ The fonts are Sofia Sans and Sofia Sans Semi Condensed, under the SIL Open Font 
 ## Known limits
 
 - Screen readers aren't told that a scan ended or that something went wrong, because GPUI can't announce a change. The bar at the bottom says it when they get there.
-- The very first time the ring is drawn, the window stands still for up to half a second, because the software graphics driver of the tests compiles something and saves it. After that it is less than 50 ms. Nobody has looked at a real graphics card yet.
+- The very first time the ring is drawn, the window stands still for up to about half a second, because the software graphics driver of the tests compiles something and keeps it. After that it never stood still for more than 100 ms with 1,500 projects, also on four processors. Nobody has looked at a real graphics card yet.
 
 ## Not checked
 
