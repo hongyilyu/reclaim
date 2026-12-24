@@ -286,6 +286,7 @@ pub fn scan(kinds: &[&dyn Kind], options: &Options, progress: &Arc<Progress>) ->
         set_apart: Mutex::default(),
         kept_whole: Mutex::default(),
         warnings: Mutex::default(),
+        threads: options.threads,
     };
     let mut found = Vec::new();
     for kind in kinds {

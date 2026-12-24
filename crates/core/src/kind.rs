@@ -197,6 +197,7 @@ pub struct Disk<'a> {
     pub(crate) set_apart: Mutex<Vec<PathBuf>>,
     pub(crate) kept_whole: Mutex<Vec<PathBuf>>,
     pub(crate) warnings: Mutex<Vec<Warning>>,
+    pub(crate) threads: usize,
 }
 
 impl Disk<'_> {
@@ -240,6 +241,12 @@ impl Disk<'_> {
     /// something that can take long for a reason of its own, such as asking another computer.
     pub fn doing<T>(&self, what: &str, work: impl FnOnce() -> T) -> T {
         self.progress.during(what, work)
+    }
+
+    /// How many threads the scan has. A kind with threads of its own should have no more.
+    #[must_use]
+    pub fn threads(&self) -> usize {
+        self.threads
     }
 
     /// Whether the user stopped the scan. A kind with a lot to do should then return early.
