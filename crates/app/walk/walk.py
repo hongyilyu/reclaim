@@ -52,17 +52,18 @@ def processors(count):
 
 class Pause(NamedTuple):
     """How long the main thread needed to react, and what it did in that time, in milliseconds. This tells a slow app from a
-    busy computer."""
+    busy computer. It also waits for the disk when a piece of the program isn't in memory, and then `reads` says how often."""
 
     took: float
     ran: float
     ready: float
+    reads: int
 
     def __str__(self):
         rest = max(self.took - self.ran - self.ready, 0)
         return (
             f"{self.took:.0f} ms (it ran for {self.ran:.0f}, was ready without a processor for {self.ready:.0f}, and waited "
-            f"for something else for {rest:.0f})"
+            f"for something else for {rest:.0f}, with {self.reads} major page faults)"
         )
 
 
