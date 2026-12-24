@@ -22,6 +22,10 @@ A GPUI desktop app for macOS and Linux that shows disk space as projects, applic
 - `cargo clippy --all-targets -- -D warnings` and `cargo fmt --check` must pass.
 - The same `cargo clippy` command with `--target aarch64-apple-darwin` type-checks everything for macOS.
 - `cargo run --release -- scan` scans the disk that holds the home folder. Add a folder to scan only that, `--parts` to list parts, `--json` for everything, and `--select KEY` to ask what clearing something frees.
+- `cargo run --example sample` opens the screen on a made-up disk. It can't remove a real file.
+- `cargo test -p reclaim-screen` tests the screen without a display.
+- `crates/screen/walk/walk.py OUT` walks through it in a real window with real mouse and keyboard events. Run it after every change to the screen, and look at the pictures.
+- `cargo test --release -p reclaim-screen --test speed -- --ignored --nocapture` measures how long frames take. Run it alone.
 
 ## Documents
 

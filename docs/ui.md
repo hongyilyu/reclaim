@@ -1,0 +1,75 @@
+# The screen
+
+What the main screen shows and how it behaves. **Owner** means the project's owner decided it or agreed to it, on 2026-12-24. **Default** means it was chosen while building the screen and stands until the owner says otherwise.
+
+`crates/screen` is the screen. It takes plain data and reports what the user wants, and [data.rs](../crates/screen/src/data.rs) has both. It never adds up what a selection frees, never works out a step, and can't remove a file.
+
+## What you see
+
+| Choice | By |
+|---|---|
+| An exact ring shows each share of the disk, with the bubbles inside it next to their slice. Opening something turns its slice into the whole ring, and going back reverses it. | Owner |
+| Free space is the empty part of the ring, with its number written there. It is not a bubble. | Owner |
+| What couldn't be read, or what the file system uses, has a striped slice, a bubble that looks empty, and its own row in the list. Opening it explains it, and names the folders and warnings of the scan. Nothing in it can be selected. The screen works its size out itself, as what is left of the disk. | Default |
+| An opened project has three groups: suggested, your call and build output. Build output is separate because it comes back when you build, but it isn't finished work. Suggested always means the work is done. | Owner |
+| A project opened from the bubbles keeps its ring next to the list of its parts. In a window of up to 620 pixels, the list is below the ring. | Owner |
+| Large folders that no project, application or cache owns are shown by name in everything else, like large single files. Names repeat, so the path is always shown with them. | Owner |
+| Bubbles compare by area with all others at the same level. If they don't fit, all of them shrink. One smaller than about a pixel is drawn as a dot. | Default |
+| Slices thinner than about a pixel are drawn together, a little lighter. | Default |
+
+## The list
+
+| Choice | By |
+|---|---|
+| A toggle switches between bubbles and a list, and the user picks. It works everywhere, including in an opened project, and switching keeps the selection. | Owner |
+| The list view never shows the ring, because both say the same thing. Each row has a small percentage that shows its share of the whole. | Owner |
+| Percentages are shares of the disk on the first screen and inside a kind, and shares of the project once it is open. Applications and caches work the same way. | Owner |
+| On the first screen the list mixes all kinds, biggest first, with a button for each kind and its share of the disk. | Owner |
+| The app remembers which view was picked last, also after it is closed. | Owner |
+
+## Selecting and removing
+
+| Choice | By |
+|---|---|
+| Nothing is preselected. Suggested parts and parts that grow back have "Select all". Your call doesn't, because each needs a look. | Default |
+| A part without an action has no checkbox. Applications have none yet. | Owner |
+| Selecting parts shows how much space would be free afterwards, before an action is picked. If that isn't certain, it says "up to". | Owner |
+| A branch shows no size, and deleting one promises no space. | Default |
+| The app can remove a large folder. An opened one has "Remove the folder", which leads to the same confirmation every time. It is never suggested or preselected, and there is no recovery file for it. The confirmation says so, and names the user's own work in repositories inside it. | Owner |
+| When something is in the way of an action, the screen says what, in place of the button. An example is a worktree inside a large folder. | Owner |
+| Large single files can only be viewed. | Owner |
+| Turning off the recovery file counts for that one removal. The next one starts with it on again. | Owner |
+| With the recovery file turned off, the list of what can't be undone names each commit, uncommitted change and `.env` file that would be lost. Ignored files that the recovery file doesn't hold are always named. | Owner |
+| The result says what became of each step: done, left out, didn't work, or not started. | Default |
+| The second click of a double click never opens, picks or confirms anything. It was meant for what was there before. | Default |
+| When newer data arrives, what is open and selected stays. If parts in a plan changed, the plan is dropped and the user has to look again. | Default |
+| While something is being removed, nothing else can be opened. | Default |
+
+## Moving around
+
+| Choice | By |
+|---|---|
+| Escape, a click next to the bubbles, and the names at the top go back. The list comes back at the same place, and the keyboard returns to what was open. | Default |
+| The ring is one stop for the Tab key. Arrow keys move from bubble to bubble, Page Up and Page Down from kind to kind, and Enter opens. The lists work the same way. | Default |
+| Every bubble, row and button has a name for screen readers. | Default |
+| Bubbles move straight to their new place. Labels fade out and come back at their new size, because text can't be scaled. | Default |
+| With reduced motion, everything is there at once. At rest nothing is drawn. | Default |
+
+## Looks
+
+The fonts are Sofia Sans and Sofia Sans Semi Condensed, under the SIL Open Font License. Other scripts and emoji come from the system's fonts. Text has a contrast of at least 4.5 to 1 with what is behind it, in light and in dark. The smallest window is 560 by 480 pixels.
+
+## Trying it
+
+`cargo run --example sample` opens the screen on a made-up disk. Removing something there only changes that disk in memory. [main.rs](../crates/screen/examples/sample/main.rs) lists the options, the other disks and the keys.
+
+`crates/screen/walk/walk.py OUT` walks through everything with real mouse and keyboard events on a virtual display, and saves pictures in OUT. It needs Linux with Xvfb, xauth and Mesa's software Vulkan driver.
+
+## Not checked
+
+The screen only ran on Linux, on a virtual display with a software graphics driver. On macOS nothing was built or run. Check there:
+
+- that it builds, and that fonts and scripts without glyphs in Sofia Sans look right,
+- that VoiceOver reads the bubbles and follows the arrow keys,
+- the reduced motion setting, which is only read when the app starts,
+- the look on a display with two device pixels per pixel, and how smooth movement is on a real graphics card.
