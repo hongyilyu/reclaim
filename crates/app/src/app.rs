@@ -46,6 +46,9 @@ impl<V: View> App<V> {
     }
 
     /// Does what the user wants. Whatever a view can ask for besides this belongs here too.
+    ///
+    /// A scan that was stopped counts as running until its result is here. So there is never more than one, and a
+    /// result can't be from another.
     fn on_event(&mut self, event: &Event, window: &mut Window, cx: &mut Context<Self>) {
         match (event, &self.shown.now) {
             (Event::Stop, Now::Running(progress)) => progress.cancel(),

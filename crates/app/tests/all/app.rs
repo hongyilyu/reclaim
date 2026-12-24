@@ -287,8 +287,8 @@ fn quitting_with_the_window_open_stops_the_scan_and_saves_the_last_one(cx: &mut 
     assert!(saved(&fixture.setup()).is_some());
 }
 
-/// Goes on for a while after the scan was stopped, like a program that a kind waits for.
-struct Slow;
+/// Goes on for a while after the scan was stopped, like a program that a kind waits for. Counts how often it started.
+struct Slow(AtomicUsize);
 
 impl Kind for Slow {
     fn name(&self) -> &'static str {
@@ -300,22 +300,29 @@ impl Kind for Slow {
     }
 
     fn find(&self, _: &Disk) -> Vec<Unit> {
+        self.0.fetch_add(1, Relaxed);
         thread::sleep(Duration::from_secs(6));
         Vec::new()
     }
 }
 
-/// Decision 88.
+/// No other one starts meanwhile, or its result could be taken for that of the new one. Quitting doesn't wait for it
+/// longer than decision 88 says.
 #[gpui_kit::test]
-fn quitting_waits_once_for_a_scan_that_does_not_end(cx: &mut TestAppContext) {
-    static KINDS: [&dyn Kind; 1] = [&Slow];
+fn a_stopped_scan_that_does_not_end_yet_is_still_the_only_one(cx: &mut TestAppContext) {
+    static SLOW: Slow = Slow(AtomicUsize::new(0));
+    static KINDS: [&dyn Kind; 1] = [&SLOW];
     let fixture = Fixture::new();
     let mut test = Test::open::<Plain>(cx, fixture.setup_with(&KINDS));
     test.see("now: Scanning. 12 files and folders found. Looking at: Slow");
+    test.click("Stop");
+    test.click("Scan");
+    test.see("now: Stopping the scan");
     let asked = Instant::now();
     test.quit();
     let took = asked.elapsed();
     assert!((2..4).contains(&took.as_secs()), "{took:?}");
+    assert_eq!(SLOW.0.load(Relaxed), 1);
 }
 
 /// A database of another program stays, and the app works without one.
