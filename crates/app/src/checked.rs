@@ -38,6 +38,12 @@ impl Checked {
         self.sizes().iter().any(|size| *size > 0)
     }
 
+    /// Whether this is the same scan, and not only one that found the same.
+    #[must_use]
+    pub fn is_same_as(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     /// Checks a scan.
     ///
     /// # Errors

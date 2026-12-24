@@ -20,7 +20,7 @@ use gpui_kit::{
 };
 use reclaim_app::{
     Checked, Event, Now, Setup, Shown, View,
-    store::{read, remember, save},
+    store::{read, save},
 };
 use reclaim_core::{Disk, Finding, Holder, Kind, Unit, Words};
 use reclaim_kinds::ALL;
@@ -31,7 +31,7 @@ use crate::{
 };
 
 /// Says everything in a few lines, with a button for each thing that the user can want.
-struct Plain(Shown);
+struct Plain(Option<Shown>);
 
 impl EventEmitter<Event> for Plain {}
 
@@ -46,28 +46,34 @@ impl View for Plain {
         Ok(())
     }
 
-    fn new(shown: Shown, _: &mut Window, cx: &mut Context<Self>) -> Self {
-        assert!(cx.has_global::<Prepared>());
-        Self(shown)
+    fn new(kinds: &'static [&'static dyn Kind], _: &mut Window, cx: &mut Context<Self>) -> Self {
+        assert!(cx.has_global::<Prepared>() && !kinds.is_empty());
+        Self(None)
     }
 
     fn show(&mut self, shown: Shown, _: &mut Window, cx: &mut Context<Self>) {
-        self.0 = shown;
+        self.0 = Some(shown);
+        cx.notify();
+    }
+
+    fn progressed(&mut self, cx: &mut Context<Self>) {
         cx.notify();
     }
 }
 
 impl Render for Plain {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut lines = vec![match &self.0.now {
+        let shown = self.0.as_ref().unwrap();
+        let mut lines = vec![match &shown.now {
             Now::Running(progress) => format!("now: {}", progress.text()),
             Now::Finished => "now: finished".to_owned(),
             Now::Stopped => "now: stopped".to_owned(),
             Now::Failed(reason) => format!("now: {reason}"),
         }];
-        lines.push(format!("trouble: {:?}", self.0.trouble));
-        lines.push(format!("remembered: {:?}, has read: {}", self.0.remembered, self.0.has_read));
-        lines.push(self.0.last.as_ref().map_or_else(|| "last: none".to_owned(), describe));
+        lines.push(format!("trouble: {:?}", shown.trouble));
+        lines.push(format!("forgets: {:?}", shown.forgets));
+        lines.push(format!("remembered: {:?}, has read: {}", shown.remembered, shown.has_read));
+        lines.push(shown.last.as_ref().map_or_else(|| "last: none".to_owned(), describe));
         let line = |line: String| div().id(line.clone()).role(Role::Label).aria_label(line).test_support().h_4();
         let button = |name: &'static str, event: Event| {
             let press = cx.listener(move |_, _, _, cx| cx.emit(event.clone()));
@@ -480,37 +486,37 @@ fn what_a_view_remembers_is_there_the_next_time(cx: &mut TestAppContext) {
     test.see("remembered: Some(\"two\"), has read: true");
 }
 
-/// A view can want to remember something before anything is read, and that is newer.
+/// What is wrong with the scans has nothing to do with what the view remembers, and each is told until it is over.
 #[gpui_kit::test]
-fn what_a_view_remembers_can_not_be_replaced_by_something_older(cx: &mut TestAppContext) {
-    let fixture = Fixture::new();
-    remember(&fixture.setup(), "one").unwrap();
-    let lock = File::open(fixture.path("data/lock")).unwrap();
-    lock.lock().unwrap();
-    let mut test = Test::open::<Plain>(cx, fixture.setup());
-    test.see("remembered: None, has read: false");
-    test.click("Two");
-    drop(lock);
-    test.click("Scan");
-    test.see("remembered: Some(\"two\"), has read: true");
-    drop(test);
-    assert_eq!(read(&fixture.setup()).unwrap().remembered.as_deref(), Some("two"));
-}
-
-/// What is wrong with the scans is still told after something else was saved.
-#[gpui_kit::test]
-fn a_view_that_can_not_remember_says_so(cx: &mut TestAppContext) {
+fn a_view_that_can_not_remember_says_so_until_it_can(cx: &mut TestAppContext) {
     let fixture = Fixture::new();
     let mut test = Test::open::<Plain>(cx, fixture.setup());
     test.see("now: finished");
-    test.see("trouble: None");
+    while saved(&fixture.setup()).is_none() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     let file = fixture.path("data/reclaim.sqlite");
     let allow = |mode| fs::set_permissions(&file, fs::Permissions::from_mode(mode)).unwrap();
+    let (forgets, unsaved) = (
+        "forgets: Some(\"What you picked is forgotten once the window is closed, because ",
+        "trouble: Some(\"This scan",
+    );
     allow(0o400);
     test.click("One");
-    test.see("trouble: Some(\"What you picked is forgotten once the window is closed, because ");
+    test.see(forgets);
+    test.see("trouble: None");
+    test.click("Scan");
+    test.see(unsaved);
+    test.see(forgets);
     allow(0o600);
     test.click("Two");
+    test.see("forgets: None");
+    test.see(unsaved);
+    allow(0o400);
+    test.click("One");
+    test.see(forgets);
+    allow(0o600);
     test.click("Scan");
     test.see("trouble: None");
+    test.see(forgets);
 }

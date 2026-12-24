@@ -37,8 +37,8 @@ fn everything_that_was_found_can_be_opened_and_nothing_can_be_selected(cx: &mut 
         "Applications, 0%",
         "Package caches, 22%",
         "Everything else, 0%",
-        "app, 7.0 MB, 78%",
-        "Node, 2.0 MB, 22%",
+        "app, 7.0 MB, project at ~/app, 78%",
+        "Node, 2.0 MB, Package caches, 22%",
     ];
     assert_eq!(rows, expected);
 
@@ -66,13 +66,13 @@ fn the_first_start_says_what_happens_until_there_is_something_to_show(cx: &mut T
         LazyLock::new(|| ALL.iter().copied().chain([&WAITS as &dyn Kind]).collect());
     let fixture = Fixture::new();
     let mut test = Test::open::<Ring>(cx, fixture.setup_with(&KINDS));
-    test.see("The first scan. Scanning. 12 files and folders found. Looking at: Waits");
+    test.see("The first scan. Scanning. 12 files and folders found. Looking at: Waits.");
     test.misses("Bubbles");
     test.click("Stop");
-    test.see("The first scan was stopped");
+    test.see("The scan was stopped");
     test.click("Scan again");
     // The numbers come from the scan itself, and the app only says that they changed.
-    test.see("The first scan. Scanning. 12 files and folders found. Looking at: Waits");
+    test.see("The first scan. Scanning. 12 files and folders found. Looking at: Waits.");
     WAITS.may_go_on.store(true, Relaxed);
     test.see("Git projects, 7.0 MB");
     test.see("Scanned on ");
@@ -118,7 +118,7 @@ fn the_last_scan_and_the_last_view_are_there_before_a_new_scan_ends(cx: &mut Tes
     test.click("Stop");
     test.see("Scan again");
     assert_eq!(test.spoken(), "Scan again", "it is still the same button");
-    assert!(test.see("Scanned on ").label().unwrap().ends_with(". The new scan was stopped"));
+    assert!(test.see("Scanned on ").label().unwrap().ends_with(". The new scan was stopped."));
     test.click("Bubbles");
     drop(test);
     let mut test = Test::open::<Ring>(cx, fixture.setup());
@@ -140,7 +140,7 @@ fn what_is_open_stays_open_when_a_scan_brings_something_new(cx: &mut TestAppCont
     test.see("Scan again");
     test.click("Scan again");
     test.see("Node isn't on the disk anymore.");
-    test.see("app, 7.0 MB, 100%");
+    test.see("app, 7.0 MB, project at ~/app, 100%");
 }
 
 #[gpui_kit::test]
@@ -193,6 +193,8 @@ fn a_kind_that_nobody_knows_has_a_place_of_its_own(cx: &mut TestAppContext) {
     let fixture = Fixture::new();
     let mut test = Test::open::<Ring>(cx, fixture.setup_with(&BOTH));
     test.see("First, 2.0 MB");
+    // Nobody looked for these.
+    test.misses("Git projects");
     test.see("Second, 7.0 MB");
     for (unit, part) in [("First unit", "First part"), ("Second unit", "Second part")] {
         test.click("List");

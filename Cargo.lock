@@ -7160,6 +7160,7 @@ dependencies = [
  "reclaim-kinds",
  "reclaim-screen",
  "rusqlite",
+ "rustix",
  "serde_json",
  "tempfile",
  "thiserror 2.0.24",

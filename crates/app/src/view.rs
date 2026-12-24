@@ -6,13 +6,13 @@
 //! To use another view, write a file with a type that implements [`View`], declare it in `lib.rs`, and make it the
 //! [`Chosen`](crate::Chosen) one there. A crate that it needs goes into `Cargo.toml`. If it can ask for something new,
 //! add that to [`Event`], and do it in `App::on_event`. What a kind can do with a part comes from the kind itself,
-//! which is in `reclaim_kinds::ALL` under the name that the unit has.
+//! which has the name that the unit has.
 
 use std::{path::PathBuf, sync::Arc, time::SystemTime};
 
 use gpui_kit::{App, Context, EventEmitter, Render, Window};
 use jiff::{Timestamp, tz::TimeZone};
-use reclaim_core::Progress;
+use reclaim_core::{Kind, Progress};
 
 use crate::Checked;
 
@@ -27,8 +27,9 @@ pub trait View: Render + EventEmitter<Event> {
         Ok(())
     }
 
-    /// Makes the view, when the window opens.
-    fn new(shown: Shown, window: &mut Window, cx: &mut Context<Self>) -> Self;
+    /// Makes the view, when the window opens. These are the kinds that the app can find. It has nothing to show yet,
+    /// and [`View::show`] comes right after this.
+    fn new(kinds: &'static [&'static dyn Kind], window: &mut Window, cx: &mut Context<Self>) -> Self;
 
     /// Shows something newer. What is open stays open, as far as it is still there.
     ///
@@ -36,10 +37,10 @@ pub trait View: Render + EventEmitter<Event> {
     /// whether it is another one. An answer to an [`Event`] comes this way too, so it needs a place in [`Shown`].
     ///
     /// [`Scan::made`]: reclaim_core::Scan::made
-    ///
-    /// While a scan runs, the numbers in its [`Progress`] change all the time. The app draws the view again for them,
-    /// and doesn't call this.
     fn show(&mut self, shown: Shown, window: &mut Window, cx: &mut Context<Self>);
+
+    /// The numbers in the [`Progress`] of the scan that runs can be different now. This comes several times a second.
+    fn progressed(&mut self, cx: &mut Context<Self>);
 }
 
 /// What the user wants.
@@ -64,12 +65,14 @@ pub struct Shown {
     /// Whether the last scan was looked for in the database. Until then nobody knows whether there is one, and nothing
     /// new comes into [`Shown::last`] either, because it can only replace what is known.
     pub has_read: bool,
-    /// What the view wanted to remember last. It is there with [`Shown::has_read`].
+    /// What the view wanted to remember last. It is there with [`Shown::has_read`], and a view can't change it before.
     pub remembered: Option<String>,
     /// What happens in the background.
     pub now: Now,
     /// Why scans can't be saved, or why the saved one couldn't be read.
     pub trouble: Option<String>,
+    /// Why what the view wanted to remember can't be saved.
+    pub forgets: Option<String>,
 }
 
 /// The state of the scan in the background.

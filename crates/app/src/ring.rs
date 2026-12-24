@@ -6,19 +6,19 @@
 use std::rc::Rc;
 
 use gpui_kit::{AppContext as _, Context, Entity, EventEmitter, IntoElement, Render, SharedString, Window};
-use reclaim_core::{Finding, FoundUnit, Holder, LargeFile, LargeFolder, Noun, Part, Words, text};
-use reclaim_kinds::ALL;
+use reclaim_core::{Finding, FoundUnit, Holder, Kind, LargeFile, LargeFolder, Noun, Part, Words, text};
 use reclaim_screen::{
     Screen, Start,
     data::{self, Action, Answers, Contents, Disk, Freed, Hue, News, Section, Selection},
-    size,
+    few, size,
 };
 
 use crate::{Checked, Event, Now, Shown, View, view::date};
 
 /// The screen, or what is there until something was scanned.
 pub struct Ring {
-    shown: Shown,
+    kinds: &'static [&'static dyn Kind],
+    shown: Option<Shown>,
     content: Content,
 }
 
@@ -34,46 +34,42 @@ impl View for Ring {
         Ok(reclaim_screen::init(cx)?)
     }
 
-    fn new(shown: Shown, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let start = cx.new(|cx| Start::new(news(&shown), cx));
+    fn new(kinds: &'static [&'static dyn Kind], window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let start = cx.new(|cx| Start::new(window, cx));
         cx.subscribe_in(&start, window, |_, _, event, _, cx| Self::pass_on(event, cx)).detach();
-        // While a scan runs, the app only says that there is something new to draw.
-        cx.observe_self(Self::tell).detach();
-        let mut ring = Self { shown: Shown { last: None, ..shown.clone() }, content: Content::Start(start) };
-        ring.show(shown, window, cx);
-        ring
+        Self { kinds, shown: None, content: Content::Start(start) }
     }
 
     fn show(&mut self, shown: Shown, window: &mut Window, cx: &mut Context<Self>) {
-        let made = |shown: &Shown| shown.last.as_ref().map(|scan| scan.made);
-        let is_newer = made(&self.shown) != made(&shown);
-        self.shown = shown;
-        if let Some(scan) = self.shown.last.clone().filter(|_| is_newer) {
-            let (disk, answers) = (disk(&scan), Rc::new(Known(scan)));
+        let before = self.shown.replace(shown.clone()).and_then(|before| before.last);
+        let is_newer = |scan: &Checked| before.is_none_or(|before| !before.is_same_as(scan));
+        if let Some(scan) = shown.last.clone().filter(is_newer) {
+            let (disk, answers) = (disk(&scan, self.kinds), Rc::new(Known(scan)));
             match &self.content {
                 Content::Screen(screen) => screen.update(cx, |screen, cx| screen.show(disk, answers, window, cx)),
                 Content::Start(_) => {
-                    let view = view_named(self.shown.remembered.as_deref());
-                    let news = news(&self.shown).unwrap_or_default();
-                    let screen = cx.new(|cx| Screen::new(disk, answers, news, view, window, cx));
+                    let view = view_named(shown.remembered.as_deref());
+                    let screen = cx.new(|cx| Screen::new(disk, answers, news(&shown), view, window, cx));
                     cx.subscribe_in(&screen, window, |_, _, event, _, cx| Self::pass_on(event, cx)).detach();
                     self.content = Content::Screen(screen);
+                    cx.notify();
                 }
             }
         }
-        cx.notify();
+        self.progressed(cx);
+    }
+
+    fn progressed(&mut self, cx: &mut Context<Self>) {
+        // Until the app has looked for an older scan, nobody knows whether this is the first one.
+        let Some(news) = self.shown.as_ref().filter(|shown| shown.has_read).map(news) else { return };
+        match &self.content {
+            Content::Start(start) => start.update(cx, |start, cx| start.tell(news, cx)),
+            Content::Screen(screen) => screen.update(cx, |screen, cx| screen.tell(news, cx)),
+        }
     }
 }
 
 impl Ring {
-    fn tell(&mut self, cx: &mut Context<Self>) {
-        let news = news(&self.shown);
-        match &self.content {
-            Content::Start(start) => start.update(cx, |start, cx| start.tell(news, cx)),
-            Content::Screen(screen) => screen.update(cx, |screen, cx| screen.tell(news.unwrap_or_default(), cx)),
-        }
-    }
-
     fn pass_on(event: &data::Event, cx: &mut Context<Self>) {
         cx.emit(match event {
             data::Event::Scan => Event::Scan,
@@ -108,15 +104,15 @@ fn view_named(name: Option<&str>) -> data::View {
     if name == Some(LIST) { data::View::List } else { data::View::Bubbles }
 }
 
-/// What to say about the scans. Nothing until it is known whether there is an older one.
-fn news(shown: &Shown) -> Option<News> {
+/// What to say about the scans.
+fn news(shown: &Shown) -> News {
     let about = match (&shown.last, &shown.now) {
         (Some(scan), _) => date(scan.made, "%-d %B %Y at %H:%M")
             .map_or_else(|| "An older scan".to_owned(), |when| format!("Scanned on {when}")),
-        (None, _) if !shown.has_read => return None,
-        (None, Now::Running(_)) => "The first scan".to_owned(),
-        (None, Now::Stopped) => "The first scan was stopped".to_owned(),
-        (None, _) => "Nothing was scanned yet".to_owned(),
+        // There can be an older one that can't be read.
+        (None, Now::Running(_)) => if shown.trouble.is_none() { "The first scan" } else { "A new scan" }.to_owned(),
+        (None, Now::Stopped) => "The scan was stopped".to_owned(),
+        (None, _) => "There is nothing to show yet".to_owned(),
     };
     let (about, scanning, problem) = match &shown.now {
         Now::Running(progress) => (about, Some(progress.text().into()), None),
@@ -125,8 +121,9 @@ fn news(shown: &Shown) -> Option<News> {
         Now::Stopped => (about, None, None),
         Now::Failed(reason) => (about, None, Some(format!("The scan didn't work: {reason}."))),
     };
-    let problems = problem.into_iter().chain(shown.trouble.as_ref().map(|trouble| format!("{trouble}.")));
-    Some(News { about: about.into(), scanning, problems: problems.map(Into::into).collect() })
+    let others = [&shown.trouble, &shown.forgets].into_iter().flatten().map(|trouble| format!("{trouble}."));
+    let problems = problem.into_iter().chain(others);
+    News { about: about.into(), scanning, problems: problems.map(Into::into).collect() }
 }
 
 /// Answers from the scan itself, without the disk.
@@ -159,33 +156,32 @@ impl Known {
 /// The key of everything that no kind claims, and its name.
 const REST: &str = "Everything else";
 
-/// The color of each kind, by its place in the list of kinds. More kinds than this get the same ones again.
-const HUES: [Hue; 5] = [Hue::Amber, Hue::Blue, Hue::Pink, Hue::Teal, Hue::Violet];
+/// The colors of the kinds, in their order on the ring. More kinds than this get the same ones again.
+const HUES: [Hue; 5] = [Hue::Blue, Hue::Pink, Hue::Amber, Hue::Teal, Hue::Violet];
 
-/// Everything the screen shows about a scan.
-fn disk(scan: &Checked) -> Disk {
-    let units = Units::new(scan);
-    // A kind that found nothing says so, and the others keep their colors.
-    let mut kinds: Vec<(&str, Words)> = ALL.iter().map(|kind| (kind.name(), kind.words())).collect();
-    for found in &scan.units {
-        if kinds.iter().all(|(name, _)| *name != found.kind) {
-            kinds.push((&found.kind, found.words.clone()));
-        }
+/// Where a kind is on the ring, by its place in the list of kinds. That starts with the package caches, but what people
+/// make and install themselves comes first here.
+fn place_of(kind: usize) -> usize {
+    match kind {
+        0 => 2,
+        1 | 2 => kind - 1,
+        _ => kind,
     }
-    let kind = |(at, (name, of_kind)): (usize, (&str, Words))| {
-        let found = scan.units.iter().filter(|found| found.kind == name);
-        Section {
-            key: name.to_owned().into(),
-            name: name.to_owned().into(),
-            hue: HUES[at % HUES.len()],
-            words: words(&of_kind),
-            units: found.map(|found| units.unit(found)).collect(),
-        }
+}
+
+/// Everything the screen shows about a scan. A kind that found nothing is there too, so the others keep their colors.
+fn disk(scan: &Checked, kinds: &[&dyn Kind]) -> Disk {
+    let units = Units { scan, sizes: scan.sizes(), shared: scan.shared_sizes() };
+    let mut kinds: Vec<_> = kinds.iter().enumerate().map(|(at, kind)| (place_of(at), kind)).collect();
+    kinds.sort_by_key(|(place, _)| *place);
+    let section = |(place, kind): (usize, &&dyn Kind)| Section {
+        key: kind.name().into(),
+        name: kind.name().into(),
+        hue: HUES[place % HUES.len()],
+        words: words(&kind.words()),
+        units: scan.units.iter().filter(|found| found.kind == kind.name()).map(|found| units.unit(found)).collect(),
     };
-    let mut sections: Vec<_> = kinds.into_iter().enumerate().map(kind).collect();
-    // What people make themselves comes first.
-    sections.sort_by_key(|section| section.hue as usize);
-    sections.push(units.rest());
+    let sections = kinds.into_iter().map(section).chain([units.rest()]).collect();
 
     let unreadable = scan
         .unreadable
@@ -234,13 +230,7 @@ struct Units<'a> {
     shared: Vec<u64>,
 }
 
-impl<'a> Units<'a> {
-    fn new(scan: &'a Checked) -> Self {
-        let mut only_shared = (**scan).clone();
-        only_shared.held.retain(|held| held.holders.len() > 1);
-        Self { scan, sizes: scan.sizes(), shared: only_shared.sizes() }
-    }
-
+impl Units<'_> {
     fn unit(&self, found: &FoundUnit) -> data::Unit {
         let parts = found.unit.parts.iter().zip(found.holders()).map(|(part, holder)| self.part(part, holder));
         data::Unit {
@@ -304,16 +294,13 @@ impl<'a> Units<'a> {
 
     /// Which units have a part inside of a large folder.
     fn inside(&self, folder: &LargeFolder) -> Option<SharedString> {
-        const FEW: usize = 3;
-        let mut names: Vec<_> =
-            folder.units_inside.iter().map(|unit| self.scan.units[*unit].unit.name.clone()).collect();
-        let are = if names.len() == 1 { "is" } else { "are" };
-        if names.len() > FEW + 1 {
-            let more = names.split_off(FEW).len();
-            names.push(format!("{more} more"));
-        }
-        let last = names.pop()?;
-        let names = if names.is_empty() { last } else { format!("{} and {last}", names.join(", ")) };
+        let names: Vec<_> = folder.units_inside.iter().map(|unit| self.scan.units[*unit].unit.name.clone()).collect();
+        let are = match names.len() {
+            0 => return None,
+            1 => "is",
+            _ => "are",
+        };
+        let names = few(names);
         Some(format!("{names} {are} inside, and not counted here.").into())
     }
 }
@@ -345,12 +332,36 @@ mod tests {
 
     use reclaim_core::{BIGGEST, Frees, Held, Rank, Scan, Space, Unasked, Unit, Unreadable, Warning};
 
+    use reclaim_kinds::ALL;
+
     use super::*;
 
     const GB: u64 = 1_000_000_000;
 
-    /// A project whose parts have the numbers 0 to 3, a package cache with number 4, a unit of a kind that isn't in the
-    /// list, two large folders and a large file.
+    /// A kind that nobody has thought of yet.
+    struct New(&'static str);
+
+    impl Kind for New {
+        fn name(&self) -> &'static str {
+            self.0
+        }
+
+        fn words(&self) -> Words {
+            Words::default()
+        }
+
+        fn find(&self, _: &reclaim_core::Disk) -> Vec<Unit> {
+            Vec::new()
+        }
+    }
+
+    /// Those of the app, and three new ones.
+    fn kinds() -> Vec<&'static dyn Kind> {
+        ALL.iter().copied().chain([&New("Games") as &dyn Kind, &New("Fonts"), &New("Models")]).collect()
+    }
+
+    /// A project whose parts have the numbers 0 to 3, a package cache with number 4, a unit of a new
+    /// kind, two large folders and a large file.
     fn scan() -> Scan {
         let part = |key: &str, what: &(&'static str, &'static str), paths: &[&str], finding| Part {
             key: key.to_owned(),
@@ -378,7 +389,7 @@ mod tests {
         };
         let mut first = 0;
         let mut unit = |kind: &str, name: &str, place: Option<&str>, parts: Vec<Part>| {
-            let words = ALL.iter().find(|other| other.name() == kind).map(|kind| kind.words()).unwrap_or_default();
+            let words = kinds().iter().find(|other| other.name() == kind).unwrap().words();
             let unit = Unit { key: name.to_owned(), name: name.to_owned(), place: place.map(Into::into), parts };
             first += unit.parts.len();
             FoundUnit { kind: kind.to_owned(), words, can_be_cleared: true, first: first - unit.parts.len(), unit }
@@ -432,6 +443,10 @@ mod tests {
         Checked::new(scan).unwrap()
     }
 
+    fn disk_of(scan: Scan) -> Disk {
+        disk(&checked(scan), &kinds())
+    }
+
     /// Every unit with its section, its size in GB and what is written below its name.
     fn say(disk: &Disk) -> Vec<String> {
         let unit = |section: &Section, unit: &data::Unit| {
@@ -448,7 +463,7 @@ mod tests {
     #[test]
     fn everything_in_a_scan_is_on_the_screen_with_its_size() {
         let scan = checked(scan());
-        let disk = disk(&scan);
+        let disk = disk(&scan, &kinds());
         let expected = [
             "Git projects: app 60",
             "Package caches: Node 5",
@@ -472,7 +487,7 @@ mod tests {
 
     #[test]
     fn a_part_says_what_is_known_about_it() {
-        let disk = disk(&checked(scan()));
+        let disk = disk_of(scan());
         let say = |part: &data::Part| {
             let size = part.size.map_or_else(|| "no size".to_owned(), |size| (size / GB).to_string());
             format!("{} | {} {size} | {}", part.heading, part.name, part.note.clone().unwrap_or_default())
@@ -491,23 +506,28 @@ mod tests {
     }
 
     #[test]
-    fn every_kind_has_a_color_that_stays() {
-        let colors = |scan: Scan| -> Vec<(String, Hue)> {
-            let of = |section: Section| (section.name.to_string(), section.hue);
-            disk(&checked(scan)).sections.into_iter().map(of).collect()
-        };
-        let known = [("Git projects", Hue::Blue), ("Applications", Hue::Pink), ("Package caches", Hue::Amber)];
-        let known = known.map(|(name, hue)| (name.to_owned(), hue));
-        let rest = (REST.to_owned(), Hue::Gray);
-        assert_eq!(colors(scan()), [&known[..], &[("Games".to_owned(), Hue::Teal), rest.clone()]].concat());
-        // Also when nothing of a kind was found.
+    fn every_kind_has_a_color_and_a_place_that_stay() {
+        let expected = [
+            ("Git projects", Hue::Blue),
+            ("Applications", Hue::Pink),
+            ("Package caches", Hue::Amber),
+            ("Games", Hue::Teal),
+            ("Fonts", Hue::Violet),
+            ("Models", Hue::Blue),
+            (REST, Hue::Gray),
+        ];
+        // Also when nothing was found.
         let nothing = Scan { units: vec![], large_folders: vec![], large_files: vec![], held: vec![], ..scan() };
-        assert_eq!(colors(nothing), [&known[..], &[rest]].concat());
+        for scan in [scan(), nothing] {
+            let disk = disk_of(scan);
+            let colors: Vec<_> = disk.sections.iter().map(|section| (section.name.as_ref(), section.hue)).collect();
+            assert_eq!(colors, expected);
+        }
     }
 
     #[test]
     fn a_folder_has_its_name_and_is_not_compared_with_the_disk() {
-        let of = |root: &str, is_whole_disk| disk(&checked(Scan { root: root.into(), is_whole_disk, ..scan() }));
+        let of = |root: &str, is_whole_disk| disk_of(Scan { root: root.into(), is_whole_disk, ..scan() });
         assert_eq!(of("/", true).name, "This computer");
         let folder = of("/home/ada/two\nlines", false);
         assert_eq!((folder.name.as_ref(), folder.is_whole_disk), (r"two\u{a}lines", false));
@@ -548,8 +568,7 @@ mod tests {
             scan.large_folders.truncate(1);
             (scan.large_folders[0].holder, scan.large_folders[0].units_inside) = (count, (0..count).collect());
             scan.large_files.clear();
-            let disk = disk(&checked(scan));
-            say(&disk).pop().unwrap().split_once(" | ").unwrap().1.to_owned()
+            say(&disk_of(scan)).pop().unwrap().split_once(" | ").unwrap().1.to_owned()
         };
         assert_eq!(inside(2), "game 0 and game 1 are inside, and not counted here.");
         assert_eq!(inside(4), "game 0, game 1, game 2 and game 3 are inside, and not counted here.");
@@ -563,21 +582,30 @@ mod tests {
 
     #[test]
     fn the_news_say_what_is_there_and_what_went_wrong() {
-        let say = |last: bool, now: Now, trouble: Option<&str>| {
-            let last = last.then(|| checked(scan()));
-            let trouble = trouble.map(str::to_owned);
-            let news = news(&Shown { last, has_read: true, remembered: None, now, trouble }).unwrap();
+        let shown = |now| Shown { last: None, has_read: true, remembered: None, now, trouble: None, forgets: None };
+        let last = || Some(checked(scan()));
+        let say = |shown: &Shown| {
+            let news = news(shown);
             let all = std::iter::once(news.about).chain(news.scanning).chain(news.problems);
             all.map(|text| text.to_string()).collect::<Vec<_>>()
         };
         let running = || Now::Running(std::sync::Arc::default());
-        assert_eq!(say(false, running(), None), ["The first scan", "Scanning. 0 files and folders found"]);
-        assert_eq!(say(false, Now::Stopped, None), ["The first scan was stopped"]);
-        let failed = say(true, Now::Failed("it is gone".to_owned()), Some("This scan isn't saved"));
-        assert!(failed[0].starts_with("Scanned on 1 January 1970 at "), "{failed:?}");
-        assert_eq!(failed[1..], ["The scan didn't work: it is gone.", "This scan isn't saved."]);
-        // Nobody knows yet whether there is a last scan.
-        let shown = Shown { last: None, has_read: false, remembered: None, now: running(), trouble: None };
-        assert_eq!(news(&shown), None);
+        assert_eq!(say(&shown(running())), ["The first scan", "Scanning. 0 files and folders found"]);
+        assert_eq!(say(&shown(Now::Stopped)), ["The scan was stopped"]);
+        let unread = Shown { trouble: Some("The last scan can't be shown".to_owned()), ..shown(running()) };
+        assert_eq!(say(&unread)[0], "A new scan");
+        let stopped = say(&Shown { last: last(), ..shown(Now::Stopped) });
+        assert!(
+            stopped[0].starts_with("Scanned on 1 January 1970 at ")
+                && stopped[0].ends_with(". The new scan was stopped")
+        );
+        let failed = Shown {
+            last: last(),
+            trouble: Some("This scan isn't saved".to_owned()),
+            forgets: Some("What you picked is forgotten".to_owned()),
+            ..shown(Now::Failed("it is gone".to_owned()))
+        };
+        let problems = ["The scan didn't work: it is gone.", "This scan isn't saved.", "What you picked is forgotten."];
+        assert_eq!(say(&failed)[1..], problems);
     }
 }
