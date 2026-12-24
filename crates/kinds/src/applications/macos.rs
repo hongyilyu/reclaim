@@ -36,7 +36,7 @@ impl Kind for OnMacos<'_> {
             [folders(disk.home(), USERS_APPLICATIONS), folders(Path::new(self.root), SYSTEMS_APPLICATIONS)].concat();
         let mut bundles: Vec<_> = folders.iter().flat_map(|folder| bundles_in(folder)).collect();
         // One of them can be a link to another, and then it isn't a second application.
-        bundles.sort_by_key(|bundle| bundle.is_symlink());
+        bundles.sort_by_key(|bundle| !is_no_link(bundle));
         let mut seen = HashSet::new();
         bundles.retain(|bundle| bundle.canonicalize().is_ok_and(|bundle| seen.insert(bundle)));
         let mut applications: Vec<_> = bundles.into_iter().map(|bundle| application(bundle, &places)).collect();
@@ -67,13 +67,19 @@ fn application(bundle: PathBuf, places: &Places) -> Application {
         let settings = format!("Library/Preferences/{identifier}.plist");
         application.add(Role::Data, Evidence::Identifier, places.find(settings, Metadata::is_file));
     }
-    let is_own = !bundle.is_symlink();
+    let is_own = is_no_link(&bundle);
     application.add_program(bundle, is_own, places);
     application
 }
 
+/// Whether no link leads to the bundle, neither itself nor a folder around it.
+fn is_no_link(bundle: &Path) -> bool {
+    bundle.canonicalize().is_ok_and(|target| target == bundle)
+}
+
+/// The bundle identifier. One without a dot is only a name, and that is no evidence (74).
 fn identifier(bundle: &Path) -> Option<String> {
     let information = Value::from_reader(Cursor::new(read_file(&bundle.join("Contents/Info.plist"))?)).ok()?;
     let identifier = information.as_dictionary()?.get("CFBundleIdentifier")?.as_string()?;
-    is_name(identifier).then(|| identifier.to_owned())
+    (is_name(identifier) && identifier.contains('.')).then(|| identifier.to_owned())
 }

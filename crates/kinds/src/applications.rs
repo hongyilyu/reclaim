@@ -26,7 +26,7 @@ pub(crate) const HERE: &dyn Kind =
 
 const NAME: &str = "Applications";
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
 enum Role {
     Program,
     Data,
@@ -48,7 +48,7 @@ enum Evidence {
 }
 
 /// An application that its names don't describe well enough.
-#[derive(Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Eq, Ord, PartialEq, PartialOrd)]
 struct Known {
     /// What its programs are called on Linux, and its bundle identifier on macOS.
     names: &'static [&'static str],
@@ -74,10 +74,14 @@ const KNOWN: &[Known] = &[
         ],
     },
     Known {
-        names: &["steam"],
+        names: &["steam", "com.valvesoftware.steam"],
         title: "Steam",
-        // The first has the games, and isn't written like the program.
-        own: &[(Role::Data, ".local/share/Steam"), (Role::Data, ".steam")],
+        // The games are in the first on Linux and in the last on macOS. Neither has a name of the program.
+        own: &[
+            (Role::Data, ".local/share/Steam"),
+            (Role::Data, ".steam"),
+            (Role::Data, "Library/Application Support/Steam"),
+        ],
     },
 ];
 
@@ -197,9 +201,9 @@ const SHARED: &[&str] = &[
     "xml", "zoneinfo",
     // The desktop specifications, and services that every desktop has.
     "Trash", "applications", "autostart", "backgrounds", "dbus-1", "dconf", "desktop-directories", "fonts", "icons",
-    "keyrings", "menus", "mime", "sounds", "systemd", "themes", "thumbnails", "wallpapers",
+    "keyrings", "menus", "mime", "pulse", "session", "sounds", "systemd", "themes", "thumbnails", "wallpapers",
     // What applications are made with, when they have no folder of their own. `var` is Flatpak's.
-    "Electron", "electron", "com.github.Electron", "java", "love", "renpy", "var",
+    "Electron", "electron", "com.github.Electron", "java", "love", "renpy", "unity3d", "var",
 ];
 
 /// Whether this can be the name of an application's own folder. Names come from files that anyone can
@@ -220,17 +224,18 @@ impl<'a> Places<'a> {
     fn new(disk: &'a Disk) -> Self {
         let home = disk.home();
         let mut shared = folders(home, &XDG.map(|(_, folder)| folder));
-        // Games made with this engine keep their data in the folder of its editor.
-        shared.extend(folders(home, &["", ".local", ".local/share/godot/app_userdata"]));
+        // Games made with Godot keep their data in the folder of its editor.
+        let godot = [".godot/app_userdata", ".local/share/godot/app_userdata"];
+        shared.extend(folders(home, &["", ".local", godot[0], godot[1]]));
         Self { home, caches: cache_folders(disk), shared }
     }
 
-    /// Finds something of the right type below the home folder. A link never is, because it can lead to
-    /// the user's own files.
+    /// Finds something of the right type below the home folder. If a link leads there, also from a folder
+    /// around it, it isn't the application's, because it can be the user's own files.
     fn find(&self, path: impl AsRef<Path>, is_right: fn(&Metadata) -> bool) -> Option<PathBuf> {
         let path = self.home.join(path);
-        let is_right = fs::symlink_metadata(&path).is_ok_and(|metadata| is_right(&metadata));
-        is_right.then(|| self.resolve(&path)).flatten()
+        let is_right = fs::metadata(&path).is_ok_and(|metadata| is_right(&metadata));
+        self.resolve(&path).filter(|target| is_right && *target == path)
     }
 
     /// The path without links in it. Returns nothing for what is in a checkout, because that belongs to

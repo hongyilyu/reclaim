@@ -89,6 +89,22 @@ fn an_application_with_a_window_named_t3_does_not_get_the_folder() {
     assert_eq!(found.everything_else(), 2);
 }
 
+/// Then no program is called `t3`, and the folder is still T3 Code's.
+#[test]
+fn an_application_with_a_window_named_t3_does_not_get_the_folder_of_the_desktop_application() {
+    let fixture = Fixture::new();
+    fixture.program("opt/T3 Code/t3code", 0);
+    let program = fixture.path("opt/T3 Code/t3code").display().to_string();
+    fixture.entry("t3code", &format!("Name=T3 Code\nExec=\"{program}\" %U"));
+    fixture.program("home/bin/pad", 0);
+    fixture.entry("pad", "Exec=pad\nStartupWMClass=t3");
+    fixture.fill("home/.t3/scratch/conversation/file", 1);
+    fixture.fill("home/.t3/userdata/file", 2);
+    let found = fixture.on_linux();
+    assert_eq!(found.applications(), ["t3"]);
+    assert_eq!(found.everything_else(), 1);
+}
+
 /// The folder goes to neither, and that leaves the script without data.
 #[test]
 fn a_script_named_like_a_folder_in_the_table_is_no_application() {
@@ -101,4 +117,14 @@ fn a_script_named_like_a_folder_in_the_table_is_no_application() {
     let found = fixture.on_linux();
     assert_eq!(found.applications(), ["t3"]);
     assert_eq!(found.sizes("t3"), ["data:known: 2"]);
+}
+
+/// It can have been removed, and the worktrees and scratch folders are still there.
+#[test]
+fn an_application_with_a_window_named_t3_does_not_get_a_folder_that_was_left_behind() {
+    let fixture = Fixture::new();
+    fixture.program("home/bin/pad", 0);
+    fixture.entry("pad", "Exec=pad\nStartupWMClass=t3");
+    fixture.fill("home/.t3/scratch/conversation/file", 1);
+    assert_eq!(fixture.on_linux().applications(), [""; 0]);
 }

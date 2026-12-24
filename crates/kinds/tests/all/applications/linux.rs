@@ -199,6 +199,62 @@ fn a_script_gets_nothing_from_an_application_that_a_service_or_an_entry_starts()
     assert_eq!(found.everything_else(), 2);
 }
 
+/// What starts the other program can be called anything. It is still a program with this name.
+#[test]
+fn a_program_that_something_else_starts_makes_a_name_doubtful() {
+    let other = |fixture: &Fixture, program: &str, entry: Option<&str>, class: &str| {
+        fixture.program(program, 0);
+        let path = fixture.path(program).display().to_string();
+        match entry {
+            Some(id) => fixture.entry(id, &format!("Exec={path} %U\nStartupWMClass={class}")),
+            None => fixture.service("something", &path),
+        }
+    };
+    for (program, entry, class) in [
+        ("home/apps/notes-1.4/notes", Some("notes-app"), ""),
+        ("home/apps/notes-1.4/notes", None, ""),
+        // An AppImage has its version in the name, and only its window is called like this.
+        ("home/apps/Notes-1.4.AppImage", Some("notes-app"), "notes"),
+    ] {
+        let fixture = Fixture::new();
+        other(&fixture, program, entry, class);
+        fixture.program("home/bin/notes", 0);
+        fixture.fill("home/.local/share/notes/file", 1);
+        assert_eq!(fixture.on_linux().applications(), [""; 0], "{program}");
+    }
+
+    let fixture = Fixture::new();
+    other(&fixture, "home/apps/one/tool", Some("tool"), "");
+    other(&fixture, "home/apps/two/tool", Some("other-tool"), "");
+    fixture.fill("home/.config/tool/file", 1);
+    assert_eq!(fixture.on_linux().applications(), [""; 0]);
+}
+
+/// The user's entry is the only one that shows, but both programs are there.
+#[test]
+fn a_program_of_an_entry_that_was_replaced_makes_a_name_doubtful() {
+    let fixture = Fixture::new();
+    for program in ["opt/maker/viewer", "home/apps/viewer"] {
+        fixture.program(program, 0);
+    }
+    let of_system = format!("[Desktop Entry]\nExec={}\n", fixture.path("opt/maker/viewer").display());
+    fixture.write("usr/share/applications/viewer.desktop", &of_system);
+    fixture.entry("viewer", &format!("Exec={}", fixture.path("home/apps/viewer").display()));
+    fixture.fill("home/.viewer/file", 1);
+    assert_eq!(fixture.on_linux().applications(), [""; 0]);
+}
+
+/// The entry is called like what it opens, and that is the same program.
+#[test]
+fn an_entry_that_starts_a_program_in_a_terminal_leaves_it_its_folder() {
+    let fixture = Fixture::new();
+    fixture.program("usr/bin/terminal", 0);
+    fixture.program("home/bin/monitor", 1);
+    fixture.entry("monitor", "Exec=terminal -e monitor\nName=Monitor");
+    fixture.fill("home/.config/monitor/file", 2);
+    assert_eq!(fixture.on_linux().sizes("monitor"), ["program:itself: 1", "data:program-name: 2"]);
+}
+
 /// A name in an entry can belong to a program that only another entry starts.
 #[test]
 fn a_window_named_like_another_application_leaves_the_folder_to_neither() {
@@ -240,6 +296,31 @@ fn programs_whose_names_differ_only_in_case_have_keys_of_their_own() {
     assert_eq!(found.sizes("editor.desktop"), ["data:program-name: 1"]);
 }
 
+/// Desktops ask for this before they start one from a folder. It is an entry all the same.
+#[test]
+fn an_entry_that_can_be_executed_is_no_program() {
+    let fixture = Fixture::new();
+    fixture.program("home/bin/pad", 0);
+    fixture.entry("org.example.pad", "Exec=pad");
+    fixture.program("home/bin/org.example.pad.desktop", 0);
+    fixture.fill("home/.config/pad/file", 1);
+    fixture.fill("home/.config/org.example.pad.desktop/file", 2);
+    let found = fixture.on_linux();
+    assert_eq!(found.applications(), ["org.example.pad.desktop"]);
+    assert_eq!(found.sizes("org.example.pad.desktop"), ["data:program-name: 1"]);
+}
+
+/// 79. It has its data somewhere else, so the folder is that of another one.
+#[test]
+fn a_snap_is_not_recognized() {
+    let fixture = Fixture::new();
+    fixture.program("usr/bin/snap", 1);
+    fixture.link("snap/bin/editor", "usr/bin/snap");
+    fixture.service("editor", &fixture.path("snap/bin/editor").display().to_string());
+    fixture.fill("home/.config/editor/file", 2);
+    assert_eq!(fixture.on_linux().applications(), [""; 0]);
+}
+
 /// Then the id is about the script, however it is written.
 #[test]
 fn an_entry_or_service_for_a_script_is_not_about_what_runs_it() {
@@ -250,6 +331,10 @@ fn an_entry_or_service_for_a_script_is_not_about_what_runs_it() {
         ("org.example.bash", "bash %h/scripts/backup.sh"),
         ("org.example.bash", "bash -c 'date; ls'"),
         ("org.example.bash", "bash /scripts/backup"),
+        ("org.example.bash", "bash backup"),
+        ("backup.bash", "bash -c backup"),
+        ("backup.bash", "bash -cbackup"),
+        ("backup.bash", "bash --init-file=backup"),
     ];
     for (id, command) in commands {
         let fixture = Fixture::new();
@@ -263,7 +348,7 @@ fn an_entry_or_service_for_a_script_is_not_about_what_runs_it() {
 
 #[test]
 fn an_entry_with_options_is_about_its_program() {
-    for arguments in ["", " %U", " --new-window %F", " start --cwd .", " --class=org.example.terminal"] {
+    for arguments in ["", " %U", " --new-window %F", " -b --verbose %u"] {
         let fixture = Fixture::new();
         fixture.program("usr/bin/terminal", 1);
         fixture.entry("org.example.terminal", &format!("Exec=terminal{arguments}"));
@@ -511,6 +596,20 @@ fn a_folder_that_only_looks_similar_is_not_matched() {
     assert_eq!(found.everything_else(), others.len() as u64 + 2);
 }
 
+/// It can lead to the user's own files, wherever it is on the way.
+#[test]
+fn a_folder_behind_a_link_is_not_matched() {
+    for link in [".config", ".local", ".local/share", ".cache"] {
+        let fixture = Fixture::new();
+        fixture.program("home/bin/editor", 0);
+        for folder in ["editor", "share/editor"] {
+            fixture.fill(&format!("home/documents/{folder}/file"), 1);
+        }
+        fixture.link(&format!("home/{link}"), "home/documents");
+        assert_eq!(fixture.on_linux().applications(), [""; 0], "{link}");
+    }
+}
+
 #[test]
 fn a_folder_that_two_applications_could_claim_stays_with_neither() {
     let fixture = Fixture::new();
@@ -543,6 +642,9 @@ fn what_is_not_installed_or_has_no_data_is_no_application() {
         fixture.fill(&format!("home/.config/{name}/file"), 1);
     }
     fixture.program("home/.local/bin/small-tool", 1);
+    // Only a folder counts, and this one can hold the user's passwords.
+    fixture.program("home/.local/bin/env", 0);
+    fixture.fill("home/.env", 1);
     fixture.link("home/.local/bin/gone", "opt/gone");
     fixture.entry("removed", &format!("Name=Removed\nExec={} %F", fixture.path("opt/removed").display()));
     fixture.service("removed", "/opt/not/there/removed");
@@ -554,7 +656,7 @@ fn what_is_not_installed_or_has_no_data_is_no_application() {
     fixture.write("home/.local/share/applications/broken.desktop", "\u{0}\n==\n[Desktop Entry\nExec");
     let found = fixture.on_linux();
     assert_eq!(found.applications(), [""; 0]);
-    assert_eq!(found.everything_else(), 8);
+    assert_eq!(found.everything_else(), 9);
 }
 
 /// Several programs write to each of these themselves, whatever started them. The name decides, because
@@ -599,7 +701,9 @@ fn a_folder_that_many_programs_write_to_is_nobodys() {
         // Applications have their data here because of what they are made with.
         "Electron",
         "electron",
-        "electron",
+        "pulse",
+        "session",
+        "unity3d",
         "java",
         "love",
         "renpy",
@@ -614,6 +718,7 @@ fn a_folder_that_many_programs_write_to_is_nobodys() {
     }
     fixture.program("home/bin/godot", 0);
     fixture.fill("home/.local/share/godot/app_userdata/A Game/file", 1);
+    fixture.fill("home/.godot/app_userdata/An Old Game/file", 1);
     assert_eq!(fixture.on_linux().applications(), [""; 0]);
 }
 
@@ -665,6 +770,19 @@ fn steam_owns_its_games() {
     assert_eq!(found.applications(), ["steam"]);
     assert_eq!(found.names("steam")[0], "Steam");
     assert_eq!(found.sizes("steam"), ["program:itself: 1", "data:known: 6"]);
+}
+
+#[test]
+fn a_link_with_another_name_to_steam_is_steam() {
+    let fixture = Fixture::new();
+    fixture.program("usr/games/steam", 1);
+    fixture.link("home/bin/steam-beta", "usr/games/steam");
+    fixture.entry("A Game", "Name=A Game\nExec=steam-beta steam://rungameid/7");
+    fixture.fill("home/.config/A Game/file", 2);
+    fixture.fill("home/.local/share/Steam/file", 4);
+    let found = fixture.on_linux();
+    assert_eq!(found.applications(), ["steam"]);
+    assert_eq!(found.sizes("steam"), ["program:itself: 1", "data:known: 4"]);
 }
 
 /// Without a game in there, the folder has only what the engine itself keeps.
@@ -733,9 +851,8 @@ fn what_is_in_a_checkout_belongs_to_the_project() {
 #[test]
 fn a_git_folder_with_nothing_in_it_makes_no_checkout() {
     let fixture = Fixture::new();
-    fs::create_dir_all(fixture.path("home/.settings/.git")).unwrap();
-    fixture.fill("home/.settings/config/editor/file", 2);
-    fixture.link("home/.config", "home/.settings/config");
+    fs::create_dir_all(fixture.path("home/.config/.git")).unwrap();
+    fixture.fill("home/.config/editor/file", 2);
     fs::create_dir_all(fixture.path("home/bin/.git")).unwrap();
     fixture.program("home/bin/editor", 1);
     let found = fixture.on_linux();
