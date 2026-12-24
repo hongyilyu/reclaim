@@ -61,6 +61,7 @@ fn is_evidence_with(file: &str, text: &str) -> bool {
     for link in ["home/apps/current", "usr/bin/start-it"] {
         fixture.link(link, "home/apps/Notes-1.4.AppImage");
     }
+    fixture.link("home/link", "home");
     fixture.fill("home/.config/notes/file", 2);
     let file = match file.rsplit_once('.') {
         _ if file.contains('/') => file.to_owned(),
@@ -95,11 +96,17 @@ fn a_command_that_can_only_mean_this_program_leaves_a_name_as_it_is() {
         // Other names, and addresses.
         "opener https://example.com/notes",
         "opener notes2 3notes footnotes notesapp",
+        // The start of this path isn't the start of a word.
+        "opener data@HOME@/apps/current ./data@HOME@/apps/current",
         "opener\t@HOME@/bin/notes",
         // It starts this program, and what it gets is its own.
         "@HOME@/bin/notes --file=data/notes @HOME@/.config/notes notes",
         "@HOME@/bin/notes --helper=@HOME@/apps/notes-helper",
     ] {
+        assert!(is_evidence_with("something.desktop", &format!("[Desktop Entry]\nExec={command}")), "{command}");
+    }
+    for separator in " ;&|<>()`,=:".chars() {
+        let command = format!("sh -c 'x{separator}@HOME@/bin/notes{separator}x'");
         assert!(is_evidence_with("something.desktop", &format!("[Desktop Entry]\nExec={command}")), "{command}");
     }
     // An entry can have the name and start it through something else.
@@ -109,6 +116,9 @@ fn a_command_that_can_only_mean_this_program_leaves_a_name_as_it_is() {
     ));
     // What an own service does before and after with the names and folders of the program.
     let service = "[Service]\nExecStartPre=mkdir -p @HOME@/.config/notes\nExecStart=%h/bin/notes\nExecStop=rm @HOME@/.config/notes/lock";
+    assert!(is_evidence_with("notes.service", service));
+    // The same through a link to a folder above.
+    let service = "[Service]\nExecStartPre=mkdir -p @HOME@/link/.config/notes\nExecStart=%h/bin/notes";
     assert!(is_evidence_with("notes.service", service));
     // Each of these starts the program too, and has its name in its own.
     let service = "[D-BUS Service]\nName=org.example.Notes\nExec=@HOME@/bin/notes --gapplication-service";
@@ -302,6 +312,8 @@ fn a_command_that_could_mean_another_program_makes_a_name_doubtful() {
         ("notes.service", "[Service]\nExecStart=%h/bin/notes\nExecStartPre=opener %h/apps/current"),
         ("notes.service", "[Service]\nExecStart=%h/bin/notes\nExecStartPre=python3 %h/apps/notes"),
         ("notes.service", "[Service]\nExecStart=%h/bin/notes --with=%h/apps/notes-1.4/notes"),
+        // For a service, this is the end of the first command.
+        ("notes.service", "[Service]\nType=oneshot\nExecStart=%h/bin/notes ; @ROOT@/usr/bin/start-it"),
         // A folder or a setting that a service gets can have the name.
         ("something.service", "[Service]\nExecStart=/usr/bin/python3 %h/srv/main.py\nStateDirectory=notes"),
         (
@@ -311,6 +323,11 @@ fn a_command_that_could_mean_another_program_makes_a_name_doubtful() {
         ("something.service", "[Service]\nExecStart=/usr/bin/python3 %h/srv/main.py\nEnvironment=A=%h/.config/notes/a"),
         ("something.service", "[Service]\nExecStart=/usr/bin/python3 %h/srv/main.py\nDescription=Notes"),
         ("home/.local/share/dbus-1/services/a.service", "[D-BUS Service]\nName=org.example.Notes\nExec=/usr/bin/start"),
+        // Systemd writes some characters like this, also in the names of files.
+        ("start\\x2dnotes.service", "[Service]\nExecStart=/usr/bin/python3 %h/srv/main.py"),
+        ("something.service", "[Service]\nExecStart=/usr/bin/python3 main.py\nWorkingDirectory=/srv/my\\x20notes"),
+        ("something.service", "[Service]\nExecStart=/usr/bin/python3 main.py\nEnvironment=A=C:\\notes"),
+        ("something.service", "[Service]\nExecStart=/usr/bin/python3 /srv/start\\x2dnotes"),
         // These end the line, so the next one counts.
         ("something.service", "[Service]\nEnvironment=A=\\\\\nExecStart=%h/apps/notes-1.4/notes"),
         ("something.service", "[Service]\nEnvironment=A=1 \\ \nExecStart=%h/apps/notes-1.4/notes"),
@@ -394,8 +411,12 @@ fn a_service_that_starts_several_programs_makes_no_application() {
     fixture.program("usr/bin/notes", 1);
     fixture.fill("home/.config/notes/file", 2);
     let [other, program] = ["true", "notes"].map(|name| fixture.path(&format!("usr/bin/{name}")).display().to_string());
-    fixture.service("notes", &format!("{other}\nExecStart={program}"));
-    assert_eq!(fixture.on_linux().applications(), [""; 0]);
+    for (first, second) in [(&other, &program), (&program, &other)] {
+        for between in ["\nExecStart=", " ; "] {
+            fixture.service("notes", &format!("{first}{between}{second}"));
+            assert_eq!(fixture.on_linux().applications(), [""; 0], "{first}{between}{second}");
+        }
+    }
     fixture.service("notes", &program);
     assert_eq!(fixture.on_linux().applications(), ["notes"]);
 }
@@ -433,11 +454,24 @@ fn a_link_in_a_command_makes_the_name_of_its_program_doubtful() {
             r#"sh -c 'exec @HOME@/my" apps/painter"'"#,
             r#"sh -c '"@HOME@/ap"ps/painter'"#,
             r#"sh -c 'exec @HOME@/ap"ps/painter"'"#,
+            r#"opener "--exec=@HOME@/my apps/painter""#,
+            r#"opener "file://@HOME@/my apps/painter""#,
+            r#"opener "x=@HOME@/a&b/painter""#,
+            r#"opener "--run=@HOME@/a, b (c)/painter""#,
+            "sh -c 'opener -e${HOME}/apps/painter'",
+            "opener @HOME@/a:/painter",
+            "opener --all=@HOME@/a:b/painter,@HOME@/x",
+            "opener @HOME@/x:@HOME@/a=b/painter:@HOME@/y",
+            "sh -c 'opener @HOME@/wide\u{a0}space/painter'",
             "opener @HOME@/a:b/painter",
             "sh -c '{@HOME@/apps/painter,--now}'",
+            r#"sh -c "sh -c \\"sh -c \\\\\\"opener @HOME@/my\\\\\\\\\\\\\\\\ apps/painter\\\\\\"\\"""#,
+            "sh -c '${BROWSER:-@HOME@/apps/painter} start.html'",
+            "opener @HOME@/x:y/painter",
             "opener a+@HOME@/apps/painter",
+            "terminal -e%h/apps/painter",
+            "sh -c 'terminal -e$HOME/apps/painter'",
             r#"sh -c "exec @HOME@/ap"ps/painter"#,
-            r#"sh -c "exec @HOME@/my"" apps/painter""#,
             r#"opener "@HOME@/my"" apps/painter""#,
             "opener\t@HOME@/apps/painter\t",
         ]
@@ -453,12 +487,39 @@ fn a_link_in_a_command_makes_the_name_of_its_program_doubtful() {
             fixture.program(program, 0);
         }
         fixture.link("home/apps/painter", "home/apps/notes-1.4/notes");
-        let folders = ["my apps", "a&b", "a:b", "a=b", "a, b (c)", "Alice's Apps", "a\"b", "a\\b", "a\tb"];
-        for folder in folders {
+        let folders = ["my apps", "x:y", "a&b", "a:b", "a:", "a=b", "a, b (c)", "Alice's Apps", "a\"b", "a\\b", "a\tb"];
+        for folder in folders.into_iter().chain(["wide\u{a0}space"]) {
             fixture.link(&format!("home/{folder}/painter"), "home/apps/notes-1.4/notes");
+        }
+        // The first part of a path can be there too, and be something else.
+        for file in ["home/my", "home/Alice", "home/a"] {
+            fixture.program(file, 0);
         }
         fixture.fill("home/.config/notes/file", 1);
         fixture.entry("something", &format!("Exec={}", in_fixture(&fixture, &command)));
+        assert_eq!(fixture.on_linux().applications(), [""; 0], "{command}");
+    }
+
+    // A service starts its programs without a shell, so `;` and the like end no word. And it reads a `\` in its
+    // own way, also between single quotes.
+    for (folder, command) in [
+        ("R&D", "%h/R&D/painter"),
+        ("old(1)", "%h/old(1)/painter"),
+        ("a;b", "%h/a;b/painter"),
+        ("a|b", "%h/a|b/painter"),
+        ("my apps", r"'%h/my\x20apps/painter'"),
+        ("Bob's", r"'%h/Bob\'s/painter'"),
+        (r"a\qb", r"%h/a\qb/painter"),
+        (r"a\qb", r"%h/a\\qb/painter"),
+        ("a;", "%h/a;/painter"),
+    ] {
+        let fixture = Fixture::new();
+        for program in ["home/bin/notes", "home/apps/notes-1.4/notes"] {
+            fixture.program(program, 0);
+        }
+        fixture.link(&format!("home/{folder}/painter"), "home/apps/notes-1.4/notes");
+        fixture.fill("home/.config/notes/file", 1);
+        fixture.service("something", &format!("/usr/bin/nice {command}"));
         assert_eq!(fixture.on_linux().applications(), [""; 0], "{command}");
     }
 
@@ -632,40 +693,82 @@ fn a_name_with_other_letters_than_ascii_is_no_evidence() {
     assert_eq!(fixture.on_linux().applications(), [""; 0]);
 }
 
-/// It could lead to a program with any name. So no name counts, and the user has to know why.
+/// How real programs and people write them. The files can be there or not.
 #[test]
-fn a_path_that_can_not_be_read_for_sure_gives_one_warning() {
-    let fixture = Fixture::new();
-    fixture.program("home/bin/notes", 1);
-    fixture.fill("home/.config/notes/file", 2);
-    fixture.write("home/it's mine/file", "");
-    for command in [
-        "opener \"/opt/my apps/a\" '/opt/b' /opt/c:/opt/d,/opt/e",
-        "opener /opt/a: /opt/b, c=/opt/d=",
-        r#"sh -c "exec \"/opt/a b\" --now""#,
-        r#"sh -c "exec \"/opt/a\" --now""#,
-        r#"sh -c 'exec bash -c "exec /opt/a"'"#,
-        r#"sh -c 'exec bash -c "/opt/a"'"#,
-        // These have odd characters, and are there.
-        "opener \"@HOME@/it's mine/file\"",
-        "sh -c \"@HOME@/bin/notes 'a b'\"",
-    ] {
-        fixture.entry("plain", &in_fixture(&fixture, &format!("Exec={command}")));
-        let found = fixture.on_linux();
-        assert_eq!(found.applications(), ["notes"], "{command}");
-        assert_eq!(found.scan.warnings, [], "{command}");
+fn launchers_of_other_programs_leave_an_application_its_folders() {
+    let launchers = [
+        // Wine: up to version 6, 8 to 10, and now.
+        r#"env WINEPREFIX="@HOME@/.wine" wine C:\\\\windows\\\\command\\\\start.exe /Unix @HOME@/.wine/dosdevices/c:/ProgramData/Microsoft/Windows/Start\\ Menu/Programs/Foo.lnk"#,
+        r#"env WINEPREFIX="@HOME@/.wine" wine C:\\\\ProgramData\\\\Microsoft\\\\Windows\\\\Start\\ Menu\\\\Programs\\\\Foo.lnk"#,
+        r#"env "WINEPREFIX=@HOME@/.wine" wine "C:\\\\ProgramData\\\\Microsoft\\\\Windows\\\\Start Menu\\\\Programs\\\\Foo.lnk""#,
+        r#"env "WINEPREFIX=@HOME@/.wine" wine "C:\\\\Foo\\\\foo.exe" "/open \\"C:\\\\x y\\"""#,
+        // Folders with a space, a bracket or an apostrophe, by tools and by hand.
+        r#""@HOME@/Apps/My App.AppImage" --no-sandbox %U"#,
+        r"@HOME@/Apps/My\\ App.AppImage %U",
+        r"@HOME@/Apps/My\ App.AppImage %U",
+        r"@HOME@/Apps/My\sApp.AppImage %U",
+        r#""@HOME@/Apps/Foo (beta)/foo" %U"#,
+        r#""@HOME@/Bob's Apps/foo" %U"#,
+        // Game launchers, tools with a start script, and web apps of a browser.
+        "steam steam://rungameid/570",
+        "env LUTRIS_SKIP_INIT=1 lutris lutris:rungameid/5",
+        r#""@HOME@/.local/share/JetBrains/apps/idea/bin/idea" %u"#,
+        r#"/usr/lib/virtualbox/VirtualBoxVM --comment "Win 10" --startvm "{1-2}""#,
+        r#"/opt/google/chrome/google-chrome "--profile-directory=Profile 1" --app-id=abc"#,
+        "xdg-open https://example.com/a?b=c&d='e'",
+        "foo --file /home/a@b/x",
+        "xdg-open http://localhost:631/",
+        "chromium --app=https://example.com/?tab=inbox",
+        "/usr/bin/podman run --rm -v %h/db:/var/lib/db:Z -v /srv/x:/x:ro --mount type=bind,source=/srv/data,target=/data img",
+        "restic -r rest:https://backup.example.com:8000/me backup %h/Documents",
+        "java -javaagent:/opt/agent/agent.jar=port=9404 -jar /opt/server.jar",
+        r#"terminal -e "@HOME@/Alice's Apps/gone""#,
+        r#"/bin/sh -c 'exec "$HOME"/.local/lib/sync/run --quiet'"#,
+        // What someone writes for a shell or another interpreter.
+        r#"bash -c 'cd "@HOME@/My Folder" && ./start.sh; exec bash'"#,
+        r#"bash -c "cd @HOME@/games/foo && ./start.sh""#,
+        r#"sh -c '"$HOME/.local/bin/foo" "$@"'"#,
+        r#"sh -c "\\$HOME/.local/bin/foo --x""#,
+        r#"sh -c "/usr/bin/foo 'a b' it\\'s""#,
+        r#"python3 -c "import os; os.execv('/usr/bin/foo', ['foo'])""#,
+        // Here a `/` starts no path.
+        r#"sh -c "u=\\$(echo \\"\\$1\\" | sed 's/[\\\\\\\"]/\\\\\\\\&/g'); exec foo --eval \\"(mail \\\\\\\"\\$u\\\\\\\")\\"" sh %u"#,
+        r#"sh -c "sed s/\\/old\\//new/ /opt/a | awk '/default/ {print \\"x\\"}'""#,
+    ];
+    for files in
+        [vec![], vec!["Apps/My App.AppImage", "Apps/My", "Bob's Apps/foo", "Apps/Foo (beta)/foo", ".local/bin/foo"]]
+    {
+        let fixture = Fixture::new();
+        fixture.program("home/.local/bin/notes", 1);
+        fixture.entry("notes", &in_fixture(&fixture, "Exec=@HOME@/.local/bin/notes %U\nName=Notes"));
+        fixture.fill("home/.config/notes/file", 2);
+        files.iter().for_each(|file| fixture.program(&format!("home/{file}"), 0));
+        for (index, launcher) in launchers.iter().enumerate() {
+            let entry = in_fixture(&fixture, &format!("Name=Foo\nExec={launcher}"));
+            fixture.entry(&format!("foo-{index}"), &entry);
+            fixture.service(&format!("foo-{index}"), &in_fixture(&fixture, launcher));
+            assert_eq!(
+                fixture.on_linux().sizes("notes.desktop"),
+                ["program:itself: 1", "data:program-name: 2"],
+                "{launcher}"
+            );
+        }
     }
+}
 
-    for id in ["odd", "odd-too"] {
-        fixture.entry(id, r"Exec=opener /opt/my\ apps/a");
+/// The desktop reads its signs first, and then the quotes. A service has other signs.
+#[test]
+fn a_program_with_a_space_in_its_path_can_have_a_launcher() {
+    for command in [r#""@ROOT@/opt/my apps/notes""#, r"@ROOT@/opt/my\\ apps/notes", r"@ROOT@/opt/my\ apps/notes"] {
+        let fixture = Fixture::new();
+        fixture.program("opt/my apps/notes", 0);
+        fixture.fill("home/.config/notes/file", 2);
+        fixture.entry("notes", &in_fixture(&fixture, &format!("Exec={command} %U")));
+        assert_eq!(fixture.on_linux().sizes("notes.desktop"), ["data:program-name: 2"], "{command}");
     }
-    let found = fixture.on_linux();
-    assert_eq!(found.applications(), [""; 0]);
-    let [warning] = &found.scan.warnings[..] else { panic!("{:?}", found.scan.warnings) };
-    assert_eq!(warning.path, Some(fixture.path("home/.local/share/applications/odd-too.desktop")));
-    assert_eq!(
-        warning.message,
-        "A command in this launcher has a path that can't be read for sure, and could start any program. So no \
-         application gets the folders with its name"
-    );
+    let fixture = Fixture::new();
+    fixture.program("opt/my apps/notes", 0);
+    fixture.fill("home/.config/notes/file", 2);
+    fixture.service("notes", &in_fixture(&fixture, r"@ROOT@/opt/my\x20apps/notes"));
+    assert_eq!(fixture.on_linux().sizes("notes"), ["data:program-name: 2"]);
 }

@@ -12,7 +12,7 @@ use std::{
 
 use reclaim_core::{Disk, Kind, Unit, read_file, text};
 
-use self::launchers::{Command, Launcher, WrittenPath, has_name, without_home};
+use self::launchers::{Command, Launcher, has_name, without_home};
 use super::{Application, Evidence, Known, NAME, Places, Role, XDG, drop_disputed, folders, is_name, known, list};
 
 /// Finds applications the way Linux keeps them.
@@ -107,8 +107,6 @@ struct Start {
     started: Option<Found>,
     /// Every program that the command has the path of.
     leads_to: Vec<Found>,
-    /// Whether it is certain where each path in it leads.
-    is_certain: bool,
 }
 
 /// The folders to look in, without links in their paths.
@@ -155,12 +153,6 @@ impl Kind for OnLinux<'_> {
         let files = [launchers::files(&everywhere, true), launchers::files(&desktops(home), false)].concat();
         let launchers: Vec<_> = files.into_iter().map(|file| search.resolve(Launcher::read(file))).collect();
         let programs = search.programs(&launchers, &[services, entries].concat());
-        // One is enough to say why applications are without their folders.
-        if let Some(odd) = launchers.iter().find(|resolved| resolved.commands.iter().any(|start| !start.is_certain)) {
-            let message = "A command in this launcher has a path that can't be read for sure, and could start any \
-                           program. So no application gets the folders with its name";
-            disk.warn(Some(&odd.launcher.file), message);
-        }
         let rivals = Rivals { folders: &search, origins: search.origins(), launchers };
         let mut applications: Vec<_> =
             programs.iter().map(|(program, starts)| rivals.application(program, starts)).collect();
@@ -185,7 +177,7 @@ fn desktops(home: &Path) -> Vec<PathBuf> {
 
 impl Resolved {
     fn main(&self) -> Option<&Start> {
-        self.launcher.main.map(|main| &self.commands[main])
+        self.commands.iter().find(|start| start.command.is_main)
     }
 }
 
@@ -222,15 +214,8 @@ impl Folders<'_> {
     fn resolve(&self, mut launcher: Launcher) -> Resolved {
         let commands = std::mem::take(&mut launcher.commands).into_iter().map(|command| {
             let started = self.started_by(&command, launcher.is_entry);
-            let (mut leads_to, mut is_certain) = (Vec::from_iter(started.clone()), true);
-            for WrittenPath { word, quoted, is_certain: is_plain } in command.paths() {
-                let [word, quoted] = [Some(word), quoted].map(|path| self.path(path?));
-                // An odd path that is there is no riddle.
-                let is_there = quoted.as_ref().is_some_and(|path| path.exists());
-                is_certain &= is_plain || is_there || word.as_ref().is_some_and(|path| path.is_file());
-                leads_to.extend([word, quoted].into_iter().flatten().filter_map(|path| self.found(path)));
-            }
-            Start { command, started, leads_to, is_certain }
+            let leads_to = started.iter().cloned().chain(command.paths().flat_map(|path| self.leads(path))).collect();
+            Start { started, leads_to, command }
         });
         Resolved { commands: commands.collect(), launcher }
     }
@@ -239,6 +224,9 @@ impl Folders<'_> {
     /// knows. A name alone can lead to any program with it, so there has to be just one, and a service has
     /// folders of its own to look in.
     fn started_by(&self, command: &Command, is_entry: bool) -> Option<Found> {
+        if command.has_two() {
+            return None;
+        }
         if command.program.contains('/') {
             return self.found(self.path(&command.program)?);
         }
@@ -246,6 +234,15 @@ impl Folders<'_> {
         let mut found = bin.filter_map(|bin| self.found(bin.join(&command.program)));
         let first = found.next()?;
         found.all(|other| other.origin == first.origin).then_some(first)
+    }
+
+    /// Every program at the start of a text. That can be a list of paths, and a path can have a `:` in it as
+    /// well. So each of these can be its end, until a folder isn't there.
+    fn leads(&self, text: &str) -> impl Iterator<Item = Found> {
+        let ends = text.match_indices([',', ':', '=', '}']).map(|(end, _)| end).chain([text.len()]);
+        let paths = ends.map(|end| self.path(&text[..end]));
+        let paths = paths.map_while(|path| path.filter(|path| path.parent().is_none_or(Path::is_dir)));
+        paths.filter_map(|path| self.found(path))
     }
 
     fn found(&self, file: PathBuf) -> Option<Found> {
@@ -310,14 +307,11 @@ impl Rivals<'_> {
     /// that is no sign that it starts nothing.
     fn could_mean_another(&self, resolved: &Resolved, name: &str, origin: &Path, folders: &[PathBuf]) -> bool {
         let is_this = |found: &Found| found.origin == origin;
-        let starts_this = |start: &Start| start.started.as_ref().is_some_and(is_this);
-        let is_own = resolved.commands.iter().any(starts_this);
+        let is_start = |start: &Start| start.started.as_ref().is_some_and(is_this);
+        let is_own = resolved.commands.iter().any(is_start);
         let mut means_this = is_own;
         for start in &resolved.commands {
-            let starts_this = starts_this(start);
-            if !start.is_certain {
-                return true;
-            }
+            let starts_this = is_start(start);
             // What the program itself gets can be a part of it, unless that has the same name. Any other command is
             // judged for itself, because one launcher can start several programs.
             let is_called_so = |other: &str| if starts_this { other == name } else { has_name(other, name) };
@@ -327,9 +321,11 @@ impl Rivals<'_> {
             for word in start.command.mentions(name).filter(|_| !starts_this) {
                 let path = self.folders.path(word);
                 // What an own launcher does before and after can be about the folders of the program.
-                let is_own_folder = |path: &PathBuf| is_own && folders.iter().any(|folder| path.starts_with(folder));
+                let is_own_folder = |path: &Path| is_own && folders.iter().any(|folder| path.starts_with(folder));
                 let is_harmless = path.is_some_and(|path| {
-                    is_own_folder(&path) || self.folders.found(path).is_some_and(|found| is_this(&found))
+                    is_own_folder(&path)
+                        || path.canonicalize().is_ok_and(|path| is_own_folder(&path))
+                        || self.folders.found(path).is_some_and(|found| is_this(&found))
                 });
                 if !is_harmless {
                     return true;
