@@ -66,6 +66,7 @@ Unchecked, because it needs a Mac or programs this machine doesn't have:
 - Everything about real applications on macOS. The same code is tested on made-up bundles with text and binary property lists, and it runs on Linux too.
 - iPad applications on a Mac. Their bundles have no `Contents/Info.plist`, so they show only the program.
 - Whether macOS asks the user before the app may look into the containers of other applications.
+- T3 Code's desktop application. Its names and folders are from its source code, and only its command runs here.
 - Applications on Linux whose folders have the name of the desktop entry and not of the program (72). None is installed here, so only made-up ones are tested.
 
 ## 5. Cleaning up

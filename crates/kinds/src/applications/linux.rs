@@ -3,28 +3,30 @@
 
 use std::{
     collections::{BTreeMap, HashMap},
-    fs,
-    os::unix::fs::PermissionsExt,
+    fs::{self, Metadata},
+    os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 
-use reclaim_core::{Disk, Kind, Unit, read_start};
+use reclaim_core::{Disk, Kind, Unit, read_start, text};
 
-use super::{Application, Evidence, NAME, Places, Role, drop_disputed, is_name, known, list};
+use super::{Application, Evidence, NAME, Places, Role, XDG, drop_disputed, is_name, known, list};
 
 /// Finds applications the way Linux keeps them.
-pub struct OnLinux;
+pub struct OnLinux<'a> {
+    /// Where the system starts, which is `/` outside of tests.
+    pub root: &'a str,
+}
 
-/// Where a command without a path is looked for. A path that isn't absolute is below the home folder,
-/// here and in the lists below.
-const BIN: [&str; 5] = [".local/bin", "bin", "/usr/local/bin", "/usr/bin", "/bin"];
-const USERS_BIN: &[&str] = &[BIN[0], BIN[1]];
-const ENTRIES: &[&str] = &[".local/share/applications", "/usr/local/share/applications", "/usr/share/applications"];
-/// Not those of the system, which are parts of it and no applications.
+// Folders of the user are below the home folder, and those of the system below its root.
+const USERS_BIN: &[&str] = &[".local/bin", "bin"];
+const SYSTEMS_BIN: &[&str] = &["usr/local/bin", "usr/bin"];
+/// Where a package gets a folder of its own.
+const INSTALLED: &[&str] = &["opt", "usr/lib", "usr/lib64", "usr/share", "usr/local/lib", "usr/local/share"];
+const USERS_ENTRIES: &[&str] = &[".local/share/applications"];
+const SYSTEMS_ENTRIES: &[&str] = &["usr/local/share/applications", "usr/share/applications"];
+/// Those of the system are parts of it, and no applications.
 const USERS_SERVICES: &[&str] = &[".config/systemd/user", ".local/share/systemd/user"];
-/// Where the XDG base directory specification puts an application's folders.
-const PLACES: [(Role, &str); 4] =
-    [(Role::Data, ".local/share"), (Role::Data, ".config"), (Role::Data, ".local/state"), (Role::Cache, ".cache")];
 
 /// What starts a program, for each program's name.
 type Programs = BTreeMap<String, Starts>;
@@ -37,15 +39,15 @@ struct Starts {
     names: Vec<String>,
 }
 
-impl Kind for OnLinux {
+impl Kind for OnLinux<'_> {
     fn name(&self) -> &'static str {
         NAME
     }
 
     fn find(&self, disk: &Disk) -> Vec<Unit> {
-        let places = Places::new(disk);
+        let places = Places::new(disk, self.root);
         let mut applications: Vec<_> =
-            programs(disk.home()).into_iter().map(|(name, starts)| application(name, starts, &places)).collect();
+            programs(&places).into_iter().map(|(name, starts)| application(&name, starts, &places)).collect();
         // Without this the list is full of small tools, and they could dispute what is another's.
         applications.retain(Application::has_data);
         drop_disputed(&mut applications);
@@ -54,99 +56,116 @@ impl Kind for OnLinux {
     }
 }
 
-fn programs(home: &Path) -> Programs {
-    let files = |folders: &[&str], extension: &str| -> Vec<PathBuf> {
-        let files = folders.iter().flat_map(|folder| list(&home.join(folder)));
-        files.filter(|file| file.extension().unwrap_or_default() == extension).collect()
-    };
+fn programs(places: &Places) -> Programs {
     let mut programs = Programs::new();
-    for file in USERS_BIN.iter().flat_map(|folder| list(&home.join(folder))).filter(|file| is_program(file)) {
+    for file in places.folders(USERS_BIN, &[]).iter().flat_map(|folder| list(folder)).filter(|file| is_program(file)) {
         add(&mut programs, file);
     }
-    for service in files(USERS_SERVICES, "service") {
-        let Some(settings) = settings(&service, "Service") else { continue };
-        // These can stand before the path, and `%h` is the home folder.
-        let command =
-            settings.get("ExecStart").map(|command| command.trim_start_matches(['-', '@', ':', '+', '!', '|']));
-        let command = command.map(|command| command.replace("%h", &home.to_string_lossy()));
-        if let Some(file) = command.and_then(|command| started_by(&command, home)) {
-            add(&mut programs, file);
-        }
+    for service in descriptions(&places.folders(USERS_SERVICES, &[]), "service", "Service", "ExecStart", places) {
+        add(&mut programs, service.program);
     }
-    for entry in files(ENTRIES, "desktop") {
-        let Some(settings) = settings(&entry, "Desktop Entry") else { continue };
-        let Some(file) = settings.get("Exec").and_then(|command| started_by(command, home)) else { continue };
-        // An entry can also start a web app through a browser, or a game through a launcher. Its names
-        // are those of the program only if it is called like the program, as in `org.example.editor`.
-        let Some(id) = entry.file_stem().and_then(|id| id.to_str()) else { continue };
-        let last = id.rsplit('.').next().unwrap_or(id);
-        let is_called_so = |file: &Path| file.file_name().is_some_and(|name| name.eq_ignore_ascii_case(last));
-        let is_about_program = is_called_so(&file) || file.canonicalize().is_ok_and(|file| is_called_so(&file));
-        let Some(starts) = add(&mut programs, file).filter(|_| is_about_program) else { continue };
-        let names = ["Name", "StartupWMClass"].map(|key| settings.get(key).cloned());
-        if starts.title.is_none() {
-            starts.title.clone_from(&names[0]);
-        }
-        starts.names.push(id.to_owned());
-        starts.names.extend(names.into_iter().flatten().filter(|name| is_name(name)));
+    let entries = places.folders(USERS_ENTRIES, SYSTEMS_ENTRIES);
+    for mut entry in descriptions(&entries, "desktop", "Desktop Entry", "Exec", places) {
+        let Some(starts) = add(&mut programs, entry.program) else { continue };
+        let title = entry.settings.remove("Name").filter(|title| !title.is_empty());
+        starts.names.push(entry.id);
+        starts.names.extend(title.iter().cloned().chain(entry.settings.remove("StartupWMClass")));
+        starts.title = starts.title.take().or(title);
     }
     programs
 }
 
 fn add(programs: &mut Programs, file: PathBuf) -> Option<&mut Starts> {
-    let starts = programs.entry(file.file_name()?.to_str()?.to_owned()).or_default();
+    let name = file.file_name()?.to_str()?;
+    // Such an application can have several programs.
+    let name = known(name).map_or(name, |known| known.names[0]);
+    let starts = programs.entry(name.to_owned()).or_default();
     starts.files.push(file);
     Some(starts)
 }
 
-fn application(name: String, starts: Starts, places: &Places) -> Application {
-    let title = starts.title.unwrap_or_else(|| name.clone());
-    let mut application = Application::new(name.clone(), title, None);
-    if let Some(known) = known(&name) {
+/// A desktop entry or a service.
+struct Description {
+    id: String,
+    program: PathBuf,
+    settings: HashMap<String, String>,
+}
+
+/// The entries or services that are about the program they start. Any other can start a web app through a
+/// browser, or a script through an interpreter, and says nothing about either. One that is about its
+/// program is called like it, as `org.example.Editor` is for `editor`.
+fn descriptions(folders: &[PathBuf], extension: &str, group: &str, command: &str, places: &Places) -> Vec<Description> {
+    let files = folders.iter().flat_map(|folder| list(folder));
+    let files = files.filter(|file| file.extension().is_some_and(|found| found == extension));
+    let description = |file: PathBuf| {
+        let settings = settings(&file, group)?;
+        let program = started_by(settings.get(command)?, places)?;
+        let id = file.file_stem()?.to_str()?.to_owned();
+        let last = id.rsplit('.').next()?;
+        let is_called_so = |file: &Path| file.file_name().is_some_and(|name| name.eq_ignore_ascii_case(last));
+        let is_about_program = is_called_so(&program)
+            || program.canonicalize().is_ok_and(|program| is_called_so(&program))
+            || known(program.file_name()?.to_str()?).is_some();
+        is_about_program.then_some(Description { id, program, settings })
+    };
+    files.filter_map(description).collect()
+}
+
+fn application(name: &str, starts: Starts, places: &Places) -> Application {
+    // Names come from files that anyone can write, and end up in a terminal.
+    let title = text(Path::new(starts.title.as_deref().unwrap_or(name)));
+    let mut application = Application::new(text(Path::new(name)), title, None);
+    if let Some(known) = known(name) {
         application.add_known(known, places);
     } else {
-        let names = [(Evidence::ProgramName, &name)].into_iter();
-        for (evidence, name) in names.chain(starts.names.iter().map(|name| (Evidence::EntryName, name))) {
-            for (role, place) in PLACES {
-                application.add(role, evidence, places.find(Path::new(place).join(name)));
+        let names = starts.names.iter().map(|name| (Evidence::EntryName, name.as_str()));
+        let names = [(Evidence::ProgramName, name)].into_iter().chain(names);
+        for (evidence, name) in names.filter(|(_, name)| is_name(name)) {
+            for (role, place) in XDG {
+                application.add(role, evidence, places.find(Path::new(place).join(name), Metadata::is_dir));
             }
-            application.add(Role::Data, evidence, places.find(format!(".{name}")));
+            application.add(Role::Data, evidence, places.find(format!(".{name}"), Metadata::is_dir));
         }
     }
     for file in starts.files.iter().filter_map(|file| file.canonicalize().ok()) {
-        if let Some(file) = places.resolve(&file).filter(|file| is_own(file, &application, places)) {
-            application.add(Role::Program, Evidence::AroundProgram, around(&file, &name, places));
-            application.add(Role::Program, Evidence::Itself, Some(file));
-        } else {
-            application.elsewhere.insert(file);
-        }
+        add_program(&mut application, file, name, places);
     }
     application
 }
 
-/// Whether a program is the application's own. In the home folder that takes the user's `bin` folder or
-/// a folder of the application. Anything else there belongs to the user, or to the tool that installed
-/// the program, and claiming a file inside would take that folder apart.
-fn is_own(file: &Path, application: &Application, places: &Places) -> bool {
-    let is_in = |folder: &Path| file.starts_with(folder);
-    !is_in(places.home)
-        || USERS_BIN.iter().any(|folder| is_in(&places.home.join(folder)))
-        || application.owns.iter().any(|(.., folder)| is_in(folder))
+/// Claims a program that is in a `bin` folder, in a folder of the application, or installed in a folder
+/// with its name. Anywhere else it is in a folder of the user, or of the tool that installed it, and a
+/// claim in there would take that folder apart.
+fn add_program(application: &mut Application, file: PathBuf, name: &str, places: &Places) {
+    let is_in_bin = places.folders(USERS_BIN, SYSTEMS_BIN).iter().any(|bin| file.parent() == Some(bin));
+    let is_in_own_folder = application.owns.iter().any(|(.., folder)| file.starts_with(folder));
+    let installed = places.folders(&[], INSTALLED).into_iter().map(|folder| folder.join(name));
+    let installed = installed.into_iter().find(|folder| file.starts_with(folder));
+    let is_own = is_in_bin || is_in_own_folder || installed.is_some();
+    if is_own && is_on_disk_of_home(&file, places) && places.resolve(&file).is_some() {
+        application.add(Role::Program, Evidence::Installed, installed);
+        application.add(Role::Program, Evidence::Itself, Some(file));
+    } else {
+        application.not_counted.insert(file);
+    }
 }
 
-/// The folder around a program that has its name, such as `/opt/editor` for `/opt/editor/bin/editor`.
-fn around(file: &Path, name: &str, places: &Places) -> Option<PathBuf> {
-    places.resolve(file.ancestors().skip(1).find(|folder| folder.ends_with(name))?)
+/// The scan leaves out any other disk. Often the home folder has one of its own.
+fn is_on_disk_of_home(file: &Path, places: &Places) -> bool {
+    let device = |path: &Path| fs::metadata(path).map(|metadata| metadata.dev()).ok();
+    device(file) == device(places.home)
 }
 
 /// The program that a command line starts, if it is there.
-fn started_by(command: &str, home: &Path) -> Option<PathBuf> {
+fn started_by(command: &str, places: &Places) -> Option<PathBuf> {
+    // In a service, the first says to ignore a failure, and `%h` is the home folder.
+    let command = command.trim_start_matches('-').replace("%h", places.home.to_str()?);
     let first = match command.strip_prefix('"') {
-        Some(quoted) => quoted.split('"').next(),
-        None => command.split_whitespace().next(),
+        Some(quoted) => quoted.split('"').next()?,
+        None => command.split_whitespace().next()?,
     };
-    let first = first?;
-    BIN.iter().map(|folder| home.join(folder).join(first)).find(|file| is_program(file))
+    // An absolute path replaces the folder.
+    places.folders(USERS_BIN, SYSTEMS_BIN).iter().map(|bin| bin.join(first)).find(|file| is_program(file))
 }
 
 fn is_program(file: &Path) -> bool {

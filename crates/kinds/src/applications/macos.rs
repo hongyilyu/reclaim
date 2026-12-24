@@ -2,6 +2,7 @@
 
 use std::{
     collections::BTreeSet,
+    fs::Metadata,
     io::Cursor,
     path::{Path, PathBuf},
 };
@@ -12,26 +13,27 @@ use reclaim_core::{Disk, Kind, Unit, read_file, text};
 use super::{Application, Evidence, NAME, Places, Role, drop_disputed, is_name, known, list};
 
 /// Finds applications the way macOS keeps them.
-pub struct OnMacos;
+pub struct OnMacos<'a> {
+    /// Where the system starts, which is `/` outside of tests.
+    pub root: &'a str,
+}
 
-/// The second is below the home folder.
-const FOLDERS: [&str; 3] = ["/Applications", "Applications", "/System/Applications"];
-/// Where Apple documents that an application's own things go, with what stands after its identifier.
-const PLACES: [(Role, &str, &str); 4] = [
-    (Role::Data, "Library/Application Support", ""),
-    (Role::Data, "Library/Containers", ""),
-    (Role::Data, "Library/Preferences", ".plist"),
-    (Role::Cache, "Library/Caches", ""),
-];
+/// Below the home folder.
+const USERS_APPLICATIONS: &[&str] = &["Applications"];
+const SYSTEMS_APPLICATIONS: &[&str] = &["Applications", "System/Applications"];
+/// Where Apple documents that an application's folders go, by its identifier.
+const PLACES: [(Role, &str); 3] =
+    [(Role::Data, "Library/Application Support"), (Role::Data, "Library/Containers"), (Role::Cache, "Library/Caches")];
 
-impl Kind for OnMacos {
+impl Kind for OnMacos<'_> {
     fn name(&self) -> &'static str {
         NAME
     }
 
     fn find(&self, disk: &Disk) -> Vec<Unit> {
-        let places = Places::new(disk);
-        let bundles = FOLDERS.iter().flat_map(|folder| bundles_in(&disk.home().join(folder)));
+        let places = Places::new(disk, self.root);
+        let folders = places.folders(USERS_APPLICATIONS, SYSTEMS_APPLICATIONS);
+        let bundles = folders.iter().flat_map(|folder| bundles_in(folder));
         // One of them can be a link to another.
         let bundles: BTreeSet<_> = bundles.filter_map(|bundle| places.resolve(&bundle)).collect();
         let mut applications: Vec<_> = bundles.into_iter().map(|bundle| application(bundle, &places)).collect();
@@ -55,10 +57,12 @@ fn application(bundle: PathBuf, places: &Places) -> Application {
         if let Some(known) = known(&identifier) {
             application.add_known(known, places);
         }
-        for (role, place, extension) in PLACES {
-            let path = Path::new(place).join(format!("{identifier}{extension}"));
-            application.add(role, Evidence::Identifier, places.find(path));
+        for (role, place) in PLACES {
+            let folder = Path::new(place).join(&identifier);
+            application.add(role, Evidence::Identifier, places.find(folder, Metadata::is_dir));
         }
+        let settings = format!("Library/Preferences/{identifier}.plist");
+        application.add(Role::Data, Evidence::Identifier, places.find(settings, Metadata::is_file));
     }
     application.add(Role::Program, Evidence::Itself, Some(bundle));
     application

@@ -8,7 +8,8 @@ mod macos;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
-    fs,
+    fs::{self, Metadata},
+    mem,
     path::{Component, Path, PathBuf},
 };
 
@@ -20,7 +21,8 @@ pub use linux::OnLinux;
 pub use macos::OnMacos;
 
 /// The kind for the system this runs on. Both work on either, so both can be tested on fixtures.
-pub(crate) const HERE: &dyn Kind = if cfg!(target_os = "macos") { &OnMacos } else { &OnLinux };
+pub(crate) const HERE: &dyn Kind =
+    if cfg!(target_os = "macos") { &OnMacos { root: "/" } } else { &OnLinux { root: "/" } };
 
 const NAME: &str = "Applications";
 
@@ -36,8 +38,8 @@ enum Role {
 enum Evidence {
     /// It is the program: a bundle, or the file that is started.
     Itself,
-    /// The folder around the program has the program's name.
-    AroundProgram,
+    /// The program is installed in this folder, and the folder has its name.
+    Installed,
     ProgramName,
     EntryName,
     Identifier,
@@ -47,22 +49,24 @@ enum Evidence {
 
 /// An application whose folder also holds the user's work, so that only some of it is its own.
 struct Known {
-    /// The program's name on Linux, and the bundle identifier on macOS.
-    names: [&'static str; 2],
+    /// What its programs are called on Linux, and its bundle identifier on macOS.
+    names: &'static [&'static str],
     title: &'static str,
     /// Below the home folder.
     own: &'static [(Role, &'static str)],
 }
 
 const KNOWN: &[Known] = &[Known {
-    names: ["t3", "com.t3tools.t3code"],
+    names: &["t3", "t3code", "com.t3tools.t3code"],
     title: "T3 Code",
-    // Next to these are the worktrees of projects, and a scratch folder for each conversation.
+    // Next to those in `.t3` are the worktrees of projects, and a scratch folder for each conversation.
     own: &[
         (Role::Program, ".t3/runtime"),
         (Role::Program, ".t3/tools"),
         (Role::Data, ".t3/userdata"),
         (Role::Data, ".t3/ssh-launch"),
+        (Role::Data, ".config/t3code-v2"),
+        (Role::Data, "Library/Application Support/t3code-v2"),
         (Role::Cache, ".t3/caches"),
         (Role::Cache, ".cache/t3code"),
     ],
@@ -78,13 +82,13 @@ struct Application {
     place: Option<PathBuf>,
     /// Each path once, with the first evidence for it.
     owns: Vec<(Role, Evidence, PathBuf)>,
-    /// Programs in a folder that is another's. They are listed, and their space stays with that folder.
-    elsewhere: BTreeSet<PathBuf>,
+    /// Programs whose space isn't the application's. They are listed all the same.
+    not_counted: BTreeSet<PathBuf>,
 }
 
 impl Application {
     fn new(key: String, title: String, place: Option<PathBuf>) -> Self {
-        Self { key, title, place, owns: Vec::new(), elsewhere: BTreeSet::new() }
+        Self { key, title, place, owns: Vec::new(), not_counted: BTreeSet::new() }
     }
 
     fn add(&mut self, role: Role, evidence: Evidence, path: Option<PathBuf>) {
@@ -96,7 +100,7 @@ impl Application {
     fn add_known(&mut self, known: &Known, places: &Places) {
         known.title.clone_into(&mut self.title);
         for (role, folder) in known.own {
-            self.add(*role, Evidence::Known, places.find(folder));
+            self.add(*role, Evidence::Known, places.find(folder, Metadata::is_dir));
         }
     }
 
@@ -118,9 +122,9 @@ impl Application {
             };
             let (key, reason) = match evidence {
                 Evidence::Itself => ("itself", ""),
-                Evidence::AroundProgram => ("around-program", ", in a folder named like the program"),
+                Evidence::Installed => ("installed", ", installed in a folder named like it"),
                 Evidence::ProgramName => ("program-name", ", named like the program"),
-                Evidence::EntryName => ("entry-name", ", named like its desktop entry"),
+                Evidence::EntryName => ("entry-name", ", named in its desktop entry"),
                 Evidence::Identifier => ("identifier", ", named by its bundle identifier"),
                 Evidence::Known => ("known", ", in a place known for this application"),
             };
@@ -132,56 +136,84 @@ impl Application {
                 finding: (role == Role::Cache).then_some(Finding::GrowsBack),
             }
         };
-        let elsewhere = self.elsewhere.iter().map(|program| Part {
-            key: format!("program:elsewhere:{}", text(program)),
-            name: format!("Program, counted with the folder it is in: {}", text(program)),
-            rank: Rank::Application,
-            paths: Vec::new(),
-            finding: None,
-        });
-        let parts = elsewhere.chain(parts.into_iter().map(part)).collect();
+        let mut parts: Vec<_> = parts.into_iter().map(part).collect();
+        if !self.not_counted.is_empty() {
+            let programs: Vec<_> = self.not_counted.iter().map(|program| text(program)).collect();
+            let not_counted = Part {
+                key: "program:not-counted".to_owned(),
+                name: format!("Program, not counted here: {}", programs.join(", ")),
+                rank: Rank::Application,
+                paths: Vec::new(),
+                finding: None,
+            };
+            parts.insert(0, not_counted);
+        }
         Unit { key: self.key, name: self.title, place: self.place, parts }
     }
 }
 
-/// Takes away every path that several applications could claim. It stays with none of them.
+/// Takes away every path that several applications could claim. It stays with none of them, and a
+/// program is still listed.
 fn drop_disputed(applications: &mut [Application]) {
     let mut claims: HashMap<PathBuf, usize> = HashMap::new();
     for (.., path) in applications.iter().flat_map(|application| &application.owns) {
         *claims.entry(path.clone()).or_default() += 1;
     }
     for application in applications {
-        application.owns.retain(|(.., path)| claims[path] == 1);
+        let owns = mem::take(&mut application.owns);
+        let (owns, disputed): (Vec<_>, Vec<_>) = owns.into_iter().partition(|(.., path)| claims[path] == 1);
+        application.owns = owns;
+        let programs = disputed.into_iter().filter(|(_, evidence, _)| *evidence == Evidence::Itself);
+        application.not_counted.extend(programs.map(|(.., path)| path));
     }
 }
+
+/// Where the XDG base directory specification puts an application's folders, below the home folder.
+const XDG: [(Role, &str); 4] =
+    [(Role::Data, ".local/share"), (Role::Data, ".config"), (Role::Data, ".local/state"), (Role::Cache, ".cache")];
+/// More folders that hold something of many applications, starting with the home folder itself.
+const SHARED: [&str; 6] = [
+    "",
+    ".config/autostart",
+    ".local/share/applications",
+    ".local/share/fonts",
+    ".local/share/icons",
+    ".local/share/themes",
+];
 
 /// Says which files and folders can be an application's at all.
 struct Places<'a> {
     home: &'a Path,
+    /// Where the system starts, which is `/` outside of tests.
+    root: &'a Path,
     caches: Vec<PathBuf>,
 }
 
-/// Folders below the home folder that hold something of every application, starting with itself.
-const SHARED: [&str; 5] = ["", ".local/share", ".local/state", ".config", ".cache"];
-
 impl<'a> Places<'a> {
-    fn new(disk: &'a Disk) -> Self {
-        Self { home: disk.home(), caches: cache_folders(disk) }
+    fn new(disk: &'a Disk, root: &'a str) -> Self {
+        Self { home: disk.home(), root: Path::new(root), caches: cache_folders(disk) }
     }
 
-    /// Finds something an application would keep under this path, which is below the home folder unless
-    /// it is absolute. A link isn't followed, because it can lead to the user's own files.
-    fn find(&self, path: impl AsRef<Path>) -> Option<PathBuf> {
+    /// The paths of some folders of the user, and then of some folders of the system.
+    fn folders(&self, users: &[&str], systems: &[&str]) -> Vec<PathBuf> {
+        let users = users.iter().map(|folder| self.home.join(folder));
+        users.chain(systems.iter().map(|folder| self.root.join(folder))).collect()
+    }
+
+    /// Finds something of the right type below the home folder. A link never is, because it can lead to
+    /// the user's own files.
+    fn find(&self, path: impl AsRef<Path>, is_right: fn(&Metadata) -> bool) -> Option<PathBuf> {
         let path = self.home.join(path);
-        fs::symlink_metadata(&path).ok().filter(|metadata| !metadata.is_symlink())?;
-        self.resolve(&path)
+        let is_right = fs::symlink_metadata(&path).is_ok_and(|metadata| is_right(&metadata));
+        is_right.then(|| self.resolve(&path)).flatten()
     }
 
     /// The path without links in it. Returns nothing for what is in a checkout, because that belongs to
     /// the project, for what is in a package cache, and for folders that hold more than one application.
     fn resolve(&self, path: &Path) -> Option<PathBuf> {
         let path = path.canonicalize().ok()?;
-        let is_shared = SHARED.iter().any(|shared| self.home.join(shared).starts_with(&path));
+        let mut shared = XDG.iter().map(|(_, folder)| folder).chain(&SHARED);
+        let is_shared = shared.any(|folder| self.home.join(folder).starts_with(&path));
         // A home folder that is a checkout owns only its history (41).
         let mut around = path.ancestors().skip(1).take_while(|folder| !self.home.starts_with(folder));
         let is_in_checkout = around.any(|folder| folder.join(".git").exists());
