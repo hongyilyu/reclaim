@@ -1,7 +1,8 @@
 //! Draws one row of a list.
 
 use gpui_kit::{
-    AnyElement, Context, Div, FontWeight, IntoElement, Role, SharedString, Window, div, prelude::*, px, relative,
+    AnyElement, ClipboardItem, Context, Div, FontWeight, IntoElement, Role, SharedString, Window, div, prelude::*, px,
+    relative,
 };
 
 use crate::{
@@ -39,12 +40,18 @@ impl Screen {
         Some(match rows.row(at)? {
             Row::Item(id) => use_with(self.item_row(id, theme, cx)?).into_any_element(),
             Row::Group(group, size, can_select) => {
-                let all = can_select.then(|| use_with(self.all_link(*group, theme, cx)));
+                let all = group.filter(|_| *can_select).map(|group| use_with(self.all_link(group, theme, cx)));
                 self.group_row(*group, *size, theme, window)?.children(all).into_any_element()
             }
             Row::Part(key, can_select) => use_with(self.part_row(key, *can_select, theme, cx)?).into_any_element(),
             Row::Reveal => div().flex().child(use_with(self.reveal_button(theme, cx))).into_any_element(),
             Row::Recovery(is_on, about) => use_with(recovery_row(*is_on, about, theme, cx)).into_any_element(),
+            Row::Restore(command) => {
+                let copy = div().flex().child(use_with(copy_button(command, theme, cx)));
+                let command = text::message(command);
+                let command = line(Role::ListItem, command.to_string(), small(command));
+                div().px(px(8.)).flex().flex_col().gap(px(4.)).child(command).child(copy).into_any_element()
+            }
             Row::Step(at, step, progress) => self.step_row(*at, step, progress, theme),
             Row::Heading(name) => line(Role::Heading, name.to_string(), heading(name.clone(), which)),
             Row::Note(note) => {
@@ -127,25 +134,30 @@ impl Screen {
         Some(row)
     }
 
-    fn group_row(&self, group: Group, size: Option<u64>, theme: &Theme, window: &Window) -> Option<Div> {
+    fn group_row(&self, group: Option<Group>, size: Option<u64>, theme: &Theme, window: &Window) -> Option<Div> {
         let (_, item) = self.opened()?;
         let section = self.shown.section_of(item);
         let name: SharedString = match group {
-            Group::Suggested => "Suggested".into(),
-            Group::YourCall => "Your call".into(),
-            Group::GrowsBack => section.words.grows_back.clone(),
+            Some(Group::Suggested) => "Suggested".into(),
+            Some(Group::YourCall) => "Your call".into(),
+            Some(Group::GrowsBack) => section.words.grows_back.clone(),
+            None => "The rest stays".into(),
         };
         let size = size.map(|size| match !self.has_stage() {
             true => format!("{}, {}", text::size(size), text::share(size, item.size)),
             false => text::size(size),
         });
         // Next to the ring, it shows which slices these are.
-        let swatch = self.has_stage().then(|| widgets::swatch(group, theme.shades(section.hue), window.scale_factor()));
+        let swatch = self.has_stage().then(|| widgets::swatch(group, section.hue, theme, window.scale_factor()));
         let says = size.as_ref().map_or_else(|| name.to_string(), |size| format!("{name}, {size}"));
-        let title = widgets::told(("group", group as usize), self.role(Which::Page, Role::Heading), says)
-            .font_weight(FontWeight::BOLD)
-            .text_size(px(18.))
-            .child(name);
+        let title = widgets::told(
+            ("group", group.map_or(usize::MAX, |group| group as usize)),
+            self.role(Which::Page, Role::Heading),
+            says,
+        )
+        .font_weight(FontWeight::BOLD)
+        .text_size(px(18.))
+        .child(name);
         let row = div()
             .flex()
             .items_center()
@@ -314,6 +326,21 @@ fn recovery_row(is_on: bool, about: &SharedString, theme: &Theme, cx: &mut Conte
         )
         .on_press(cx, |screen, _, cx| screen.toggle_recovery(cx))
 }
+
+/// Copies the command that undoes a removal, exactly as it has to be typed.
+fn copy_button(command: &SharedString, theme: &Theme, cx: &mut Context<Screen>) -> Control {
+    let command = command.to_string();
+    widgets::control("copy", Role::Button, COPY, theme)
+        .px(px(10.))
+        .py(px(5.))
+        .rounded(px(8.))
+        .bg(theme.hover)
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(COPY)
+        .on_press(cx, move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(command.clone())))
+}
+
+const COPY: &str = "Copy this command";
 
 fn heading(name: SharedString, which: Which) -> Div {
     let heading = div().px(px(8.)).pb(px(2.)).font_weight(FontWeight::SEMIBOLD).child(name);

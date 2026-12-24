@@ -179,9 +179,11 @@ impl Job {
         Progress::Done
     }
 
-    /// What was achieved.
-    pub fn result(&self, sample: &Sample) -> RunResult {
-        RunResult { freed: self.freed, free: sample.disk.free }
+    /// Says what was achieved.
+    pub fn finish(&self, sample: &Sample, run: &mut Run) {
+        let written = self.recovery.as_ref().filter(|_| run.recovery == Some(Progress::Done));
+        let restore = written.map(|file| format!("reclaim restore {}", file.path.display()).into());
+        run.result = Some(RunResult { freed: self.freed, free: sample.disk.free, restore });
     }
 }
 

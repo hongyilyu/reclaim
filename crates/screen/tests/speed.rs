@@ -20,7 +20,7 @@ use gpui_kit::{
 };
 use reclaim_screen::{
     Screen,
-    data::{Action, Answers, Freed, Selection, View},
+    data::{Action, Answers, Freed, News, Selection, View},
 };
 
 /// Nothing can be done with anything, so only the screen itself is measured.
@@ -74,7 +74,8 @@ fn speed() {
         let start = Instant::now();
         let window: AnyWindowHandle = cx
             .open_window(size(px(900.), px(680.)), |window, cx| {
-                let opened = cx.new(|cx| Screen::new(sample.disk.clone(), Rc::new(Nothing), view, window, cx));
+                let opened =
+                    cx.new(|cx| Screen::new(sample.disk.clone(), Rc::new(Nothing), News::default(), view, window, cx));
                 *screen.borrow_mut() = Some(opened.clone());
                 cx.new(|cx| Root::new(opened, window, cx))
             })

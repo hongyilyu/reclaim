@@ -450,8 +450,9 @@ impl Screen {
         let arcs = shown.sections.iter().map(|section| self.ring.arc(section.items.clone())).enumerate();
         let (sections, arcs): (Vec<_>, Vec<_>) = arcs.filter(|(_, arc)| arc.end > arc.start).unzip();
         let free = shown.free_share();
-        let inside = around::free_inside(free);
-        let spots = around::spots(&arcs, camera, room.height - room.below, inside.is_none());
+        let inside = free.and_then(around::free_inside);
+        let is_free_above = free.is_some() && inside.is_none();
+        let spots = around::spots(&arcs, camera, room.height - room.below, is_free_above);
 
         let alpha = self.labels.drawn.names;
         let mut around: Vec<_> = sections
@@ -459,7 +460,7 @@ impl Screen {
             .zip(spots)
             .map(|(section, spot)| self.section_name(theme, room, section, spot, alpha, cx))
             .collect();
-        around.push(match inside {
+        around.extend(free.map(|free| match inside {
             Some(circle) => {
                 let font_size = (circle.r * camera.r * 0.6).max(16.);
                 let (x, y) = (camera.x + circle.x * camera.r, camera.y + circle.y * camera.r);
@@ -500,7 +501,7 @@ impl Screen {
                     .child(div().mt(px(17.)).w(px(10.)).h(px(18.)).border_t_1().border_r_1().border_color(theme.ink2))
                     .into_any_element()
             }
-        });
+        }));
         around.extend(self.scan_note(theme, cx).map(|note| {
             div().absolute().occlude().left(px(16.)).bottom(px(6.)).opacity(alpha).child(note).into_any_element()
         }));

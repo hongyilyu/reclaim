@@ -53,11 +53,11 @@ fn a_movement_starts_where_things_are(cx: &mut TestAppContext) {
     assert_eq!(test.starting("lantern, 187 GB").bounds(), before);
     test.press(&["escape"]);
 
-    // An opened unit has 500 of the 900 pixels for its ring, and 636 below the title.
+    // An opened unit has 500 of the 900 pixels for its ring, and 602 between the title and the bar.
     test.click("lantern");
     test.in_window(|window, cx| window.press("escape", cx));
     let middle = test.starting("lantern, 187 GB").bounds().center();
-    assert_eq!(middle, point(px(250.), px(44. + 318.)));
+    assert_eq!(middle, point(px(250.), px(44. + 301.)));
 }
 
 #[gpui_kit::test]

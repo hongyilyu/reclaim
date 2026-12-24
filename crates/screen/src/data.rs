@@ -1,7 +1,7 @@
 //! Everything that goes into the screen and everything that comes out of it.
 //!
-//! The app hands over a [`Disk`] and something that [`Answers`] what a selection frees. The screen reports what the
-//! user wants as an [`Event`]. It never adds up what a selection frees, never works out a step, and never removes
+//! The app hands over a [`Disk`], the [`News`] about its scans, and something that [`Answers`] what a selection frees. The
+//! screen reports what the user wants as an [`Event`]. It never adds up what a selection frees, never works out a step, and never removes
 //! anything.
 //!
 //! # Limits
@@ -26,12 +26,14 @@ pub const BIGGEST: u64 = 1 << 50;
 /// What takes the space on a disk.
 ///
 /// Space that no unit accounts for isn't part of this. The screen works it out, so what it shows always adds up to
-/// the size of the disk. For a scan of one folder, `size` is what the folder has and `free` is 0. Otherwise the screen
-/// says that everything outside of it couldn't be read.
+/// the size of the disk.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Disk {
-    /// What the user calls this computer, such as "This laptop".
+    /// What the user calls this computer, such as "This laptop", or the name of the folder.
     pub name: SharedString,
+    /// Whether all of the disk was scanned. If it was only one folder, the ring and every share are about that folder,
+    /// and nothing says what else is on the disk. `size` and `free` are those of the disk all the same.
+    pub is_whole_disk: bool,
     /// How big the disk is, in bytes.
     pub size: u64,
     /// What can still be filled, in bytes.
@@ -45,6 +47,18 @@ pub struct Disk {
     pub warnings: Vec<Warning>,
     /// The user's home folder, which paths show as `~`.
     pub home: PathBuf,
+}
+
+/// What the app says about its scans. The screen shows it at the bottom of the window, with a button that starts a scan
+/// or stops the one that runs.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct News {
+    /// Which scan is on the screen, such as "From 24 December 2026 at 10:12".
+    pub about: SharedString,
+    /// How far the scan is that runs. `None` if none does.
+    pub scanning: Option<SharedString>,
+    /// What went wrong, each in a sentence or two.
+    pub problems: Vec<SharedString>,
 }
 
 /// A stretch of the ring with its own name and color. It is a kind of unit, or everything else.
@@ -62,13 +76,15 @@ pub struct Section {
     pub units: Vec<Unit>,
 }
 
-/// The colors a section can have. Each has a light and a dark version.
+/// The colors a section can have. Each has a light and a dark version. Gray is for everything else.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[expect(missing_docs, reason = "the names say it")]
 pub enum Hue {
     Blue,
     Pink,
     Amber,
+    Teal,
+    Violet,
     Gray,
 }
 
@@ -270,8 +286,12 @@ pub enum Event {
     /// The user confirmed. Carry the plan out and pass each change to `Screen::show_run`. This is sent once for
     /// each confirmation. Show newer data once the disk has changed.
     Run(Confirmed),
-    /// The user wants to see this file where it is.
+    /// The user wants to see this file or folder where it is.
     Reveal(PathBuf),
+    /// Scan the disk again, and show what is found.
+    Scan,
+    /// Stop the scan that runs.
+    Stop,
 }
 
 /// The two ways to look at a disk.
@@ -402,6 +422,9 @@ pub struct RunResult {
     pub freed: Freed,
     /// What can be filled now, in bytes, asked after the last step. The newer data can come before or after this.
     pub free: u64,
+    /// The command that brings back what the recovery file holds, exactly as it has to be typed. `None` if there is no
+    /// recovery file, or no command.
+    pub restore: Option<SharedString>,
 }
 
 impl Confirmed {

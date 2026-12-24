@@ -446,7 +446,7 @@ mod tests {
     }
 
     fn done(request: RequestId) -> Run {
-        let result = RunResult { freed: Freed::default(), free: 0 };
+        let result = RunResult { freed: Freed::default(), free: 0, restore: None };
         Run { request, recovery: Some(Progress::Done), steps: vec![Progress::Done], result: Some(result) }
     }
 

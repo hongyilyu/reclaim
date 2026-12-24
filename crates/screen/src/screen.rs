@@ -12,7 +12,8 @@ use gpui_kit::{
 };
 
 use crate::{
-    data::{Action, Answers, Disk, Event, Freed, Plan, RequestId, Run, Selection, UnitId, View},
+    data::{Action, Answers, Disk, Event, Freed, News, Plan, RequestId, Run, Selection, UnitId, View},
+    news,
     pages::{self, Page, Row, Stop},
     panel::Which,
     ring::{Camera, Glide, Hit, Level, MOVE, Ring},
@@ -39,6 +40,7 @@ pub struct Screen {
     pub(crate) answers: Rc<dyn Answers>,
     pub(crate) state: State,
     pub(crate) view: View,
+    news: News,
     appearance: Appearance,
 
     pub(crate) ring: Ring,
@@ -103,7 +105,14 @@ impl EventEmitter<Event> for Screen {}
 
 impl Screen {
     /// Shows a disk, starting with the view the user picked last.
-    pub fn new(disk: Disk, answers: Rc<dyn Answers>, view: View, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        disk: Disk,
+        answers: Rc<dyn Answers>,
+        news: News,
+        view: View,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let now = cx.background_executor().now();
         let ring_focus = cx.focus_handle().tab_stop(true);
         let subscriptions = [
@@ -118,6 +127,7 @@ impl Screen {
             answers,
             state: State::new(),
             view,
+            news,
             appearance: Appearance::default(),
             ring: Ring::new(now),
             labels: Labels::default(),
@@ -167,6 +177,14 @@ impl Screen {
         }
         if let Some(request) = request {
             cx.emit(Event::Prepare(request));
+        }
+    }
+
+    /// Shows something newer about the scans, such as how far one is.
+    pub fn tell(&mut self, news: News, cx: &mut Context<Self>) {
+        if self.news != news {
+            self.news = news;
+            cx.notify();
         }
     }
 
@@ -485,7 +503,7 @@ impl Screen {
     }
 
     fn page_rows(&self) -> Vec<Row> {
-        pages::rows(&self.shown, &self.state, !self.has_stage())
+        pages::rows(&self.shown, &self.state)
     }
 
     /// Fills the list with what is open. It comes back as it was left.
@@ -522,9 +540,14 @@ impl Screen {
 
     pub(crate) fn room(&self, window: &Window) -> Room {
         let size = window.viewport_size();
-        let has_note = !self.shown.disk.warnings.is_empty() && self.state.level(&self.shown) == Level::Disk;
+        let has_note = self.shown.notes() > 0 && self.state.level(&self.shown) == Level::Disk;
         let below = if has_note { NOTE } else { 0. } + if self.state.notice.is_some() { NOTICE } else { 0. };
-        Room::new(size.width.into(), size.height.into(), self.state.open().is_some(), below)
+        let (width, height) = (f32::from(size.width), f32::from(size.height));
+        Room::new(width, height - self.bar_height(window), self.state.open().is_some(), below)
+    }
+
+    fn bar_height(&self, window: &Window) -> f32 {
+        news::height(&self.news, window.viewport_size().width.into(), window)
     }
 
     /// The role of something on the page. While a plan covers the page, screen readers don't find it.
@@ -705,9 +728,19 @@ impl Render for Screen {
             .font_family(SANS)
             .text_size(px(15.))
             .line_height(relative(1.35))
-            .child(title)
-            .children(stage)
-            .children(panel)
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .bottom(px(self.bar_height(window)))
+                    .overflow_hidden()
+                    .child(title)
+                    .children(stage)
+                    .children(panel),
+            )
+            .child(news::bar(&self.news, &theme, cx))
             .children(tip)
     }
 }
@@ -741,7 +774,7 @@ mod tests {
         // The second one can grow a lot once the first one is gone.
         let sizes = |first| disk(1_000, 0, &[&[first, 200, 35, 15]]);
         let screen = |window: &mut Window, cx: &mut Context<Screen>| {
-            Screen::new(sizes(750), Rc::new(Nothing), View::Bubbles, window, cx)
+            Screen::new(sizes(750), Rc::new(Nothing), News::default(), View::Bubbles, window, cx)
         };
         let window = cx.open_window(size(px(900.), px(680.)), screen);
         let screen = window.root(cx).unwrap();
@@ -785,7 +818,7 @@ mod tests {
         }));
         disk.sections[0].units[0].contents = Contents::Parts(parts);
         let window = cx.open_window(size(px(900.), px(680.)), |window, cx| {
-            let mut screen = Screen::new(disk, Rc::new(Nothing), View::Bubbles, window, cx);
+            let mut screen = Screen::new(disk, Rc::new(Nothing), News::default(), View::Bubbles, window, cx);
             cx.set_reduce_motion(true);
             screen.go_to_item(&screen.shown.items[0].id.clone(), window, cx);
             screen

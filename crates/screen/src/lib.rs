@@ -1,11 +1,13 @@
 //! The window's content: a ring of bubbles, a list, and the last look before anything is removed.
 //!
-//! [`data`] has everything that goes in and comes out. [`Screen`] is the view.
+//! [`data`] has everything that goes in and comes out. [`Screen`] shows a disk, and [`Start`] is there until the app has
+//! one.
 
 mod around;
 pub mod data;
 mod label;
 mod lines;
+mod news;
 mod pack;
 mod pages;
 mod paint;
@@ -20,6 +22,7 @@ mod text;
 mod theme;
 mod widgets;
 
+pub use news::Start;
 pub use screen::{SMALLEST, Screen};
 pub use theme::Appearance;
 

@@ -1,0 +1,166 @@
+//! What the app says about its scans: a bar at the bottom of the screen, and the whole window until there is a disk.
+
+use gpui_kit::{
+    Context, EventEmitter, FontWeight, IntoElement, Render, Role, SharedString, TextRun, Window, div, prelude::*, px,
+    relative,
+};
+
+use crate::{
+    data::{Event, News},
+    text,
+    theme::{Appearance, SANS, Theme, sans},
+    widgets::{self, Control, ControlExt as _},
+};
+
+/// The height of the first line of the bar, with the line above it.
+const BAR: f32 = 34.;
+/// The height of a line of text about a problem, and the space below the last one.
+const LINE: f32 = 19.;
+const BELOW: f32 = 8.;
+/// The space on both sides.
+const BESIDE: f32 = 16.;
+const FONT_SIZE: f32 = 14.;
+/// A path can be very long. More of it than this would leave no room for the disk.
+const MOST_LINES: usize = 4;
+
+/// How high the bar is in a window of this width. The ring needs to know that before anything is laid out.
+pub(crate) fn height(news: &News, width: f32, window: &Window) -> f32 {
+    let lines = |problem: &SharedString| {
+        let text = text::message(problem);
+        let run = TextRun {
+            len: text.len(),
+            font: sans(FontWeight::NORMAL),
+            color: gpui_kit::Hsla::default(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let width = px(width - 2. * BESIDE);
+        let lines = window.text_system().shape_text(text, px(FONT_SIZE), &[run], Some(width), None);
+        lines.map_or(1, |lines| lines.iter().map(|line| line.wrap_boundaries().len() + 1).sum::<usize>())
+    };
+    let problems: usize = news.problems.iter().map(|problem| lines(problem).min(MOST_LINES)).sum();
+    BAR + if problems > 0 { problems as f32 * LINE + BELOW } else { 0. }
+}
+
+/// The bar. Its first line says which scan this is and how far a new one is, and the others what went wrong.
+pub(crate) fn bar<V: EventEmitter<Event>>(news: &News, theme: &Theme, cx: &Context<V>) -> impl IntoElement + use<V> {
+    let about = text::message(&news.about);
+    let scanning = news.scanning.as_ref().map(|scanning| text::message(scanning));
+    let first = div()
+        .h(px(BAR - 1.))
+        .flex()
+        .items_center()
+        .gap(px(14.))
+        .child(div().flex_none().max_w(relative(0.6)).truncate().child(about))
+        .child(
+            div().flex_1().min_w_0().flex().justify_end().children(scanning.map(|text| div().truncate().child(text))),
+        )
+        .child(scan_button(news, theme, cx).rounded(px(4.)).child(widgets::underlined(name_of_button(news).into())));
+    div().absolute().left_0().right_0().bottom_0().bg(theme.ground).border_t_1().border_color(theme.line).child(
+        widgets::told("news", Role::Status, says(news))
+            .px(px(BESIDE))
+            .text_size(px(FONT_SIZE))
+            .line_height(px(LINE))
+            .text_color(theme.ink2)
+            .child(first)
+            .children(problems(news, theme)),
+    )
+}
+
+/// Everything there is to say, for screen readers.
+fn says(news: &News) -> String {
+    let all = std::iter::once(&news.about).chain(&news.scanning).chain(&news.problems);
+    all.map(|text| text::message(text).to_string()).filter(|text| !text.is_empty()).collect::<Vec<_>>().join(". ")
+}
+
+fn problems(news: &News, theme: &Theme) -> Vec<gpui_kit::Div> {
+    let ink = theme.ink;
+    let problem = |problem: &SharedString| {
+        div().text_color(ink).line_clamp(MOST_LINES).text_ellipsis().child(text::message(problem))
+    };
+    news.problems.iter().map(problem).collect()
+}
+
+fn name_of_button(news: &News) -> &'static str {
+    if news.scanning.is_some() { "Stop" } else { "Scan again" }
+}
+
+/// The button that starts a scan, or stops the one that runs. It is the same one, so it keeps the keyboard.
+fn scan_button<V: EventEmitter<Event>>(news: &News, theme: &Theme, cx: &Context<V>) -> Control {
+    let is_running = news.scanning.is_some();
+    let button = widgets::button("scan", name_of_button(news), theme).flex_none().text_color(theme.ink);
+    button.on_press(cx, move |_, _, cx| cx.emit(if is_running { Event::Stop } else { Event::Scan }))
+}
+
+/// What the window shows until there is a disk: how far the first scan is, or why there is nothing to show.
+pub struct Start {
+    news: Option<News>,
+}
+
+impl EventEmitter<Event> for Start {}
+
+impl Start {
+    /// Without news the window stays empty, for the moment in which the app looks for an older scan.
+    #[must_use]
+    pub fn new(news: Option<News>) -> Self {
+        Self { news }
+    }
+
+    /// Shows something newer.
+    pub fn tell(&mut self, news: Option<News>, cx: &mut Context<Self>) {
+        if self.news != news {
+            self.news = news;
+            cx.notify();
+        }
+    }
+
+    fn content(&self, news: &News, theme: &Theme, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let is_running = news.scanning.is_some();
+        let promise = "The first scan takes the longest, up to a few minutes. It only reads, and changes nothing on the \
+                       disk.";
+        let button = scan_button(news, theme, cx).px(px(14.)).py(px(7.)).rounded(px(9.)).bg(theme.hover);
+        let about = text::message(&news.about);
+        let small = || div().text_size(px(FONT_SIZE)).text_color(theme.ink2);
+        div()
+            .w_full()
+            .max_w(px(500.))
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(px(10.))
+            .child(
+                widgets::told("news", Role::Status, says(news))
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .child(
+                        div().font_weight(FontWeight::BOLD).text_size(px(25.)).line_height(relative(1.2)).child(about),
+                    )
+                    // Its numbers get longer all the time, and nothing else should move for that.
+                    .children(news.scanning.as_ref().map(|text| div().truncate().child(text::message(text))))
+                    .children(problems(news, theme)),
+            )
+            .children(is_running.then(|| small().child(widgets::told("promise", Role::Note, promise).child(promise))))
+            .child(button.mt(px(6.)).font_weight(FontWeight::SEMIBOLD).child(name_of_button(news)))
+    }
+}
+
+impl Render for Start {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::new(Appearance::System, window.appearance());
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(px(24.))
+            .bg(theme.ground)
+            .text_color(theme.ink)
+            .font_family(SANS)
+            .text_size(px(15.))
+            .line_height(relative(1.35))
+            .children(self.news.as_ref().map(|news| self.content(news, &theme, cx)))
+    }
+}

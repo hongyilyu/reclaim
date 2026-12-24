@@ -98,12 +98,17 @@ impl Screen {
             Some(section) => {
                 let count = text::count(section.items.len(), &section.words.unit);
                 let share = shown.share(section.size);
-                (section.name.clone(), format!("{} in {count}, {share} of the disk", text::size(section.size)))
+                let whole = shown.whole();
+                (section.name.clone(), format!("{} in {count}, {share} of the {whole}", text::size(section.size)))
             }
             None => {
                 let used = shown.used();
                 let share = shown.share(used);
-                (shown.disk.name.clone(), format!("{} used, {share} of the disk", text::size(used)))
+                let about = match shown.disk.is_whole_disk {
+                    true => format!("{} used, {share} of the disk", text::size(used)),
+                    false => format!("{} in this folder", text::size(used)),
+                };
+                (shown.disk.name.clone(), about)
             }
         };
         let inset = self.inset(window);
@@ -136,7 +141,7 @@ impl Screen {
             self.head(theme, inset, name, about.into(), window),
             div().flex().px(px(18. + inset)).children(note.map(|note| note.mb(px(8.)))).into_any_element(),
             kinds.into_any_element(),
-            self.columns(theme, inset, "Of disk".into()),
+            self.columns(theme, inset, format!("Of {}", shown.whole()).into()),
         ];
         if self.page.is_empty() {
             let empty = widgets::told("empty", Role::Note, NOTHING);
@@ -257,7 +262,8 @@ impl Screen {
         let is_wide = !self.has_stage();
         // Notes about a scan don't take any space.
         let mut about: Vec<_> = item.is_listed.then(|| text::size(item.size)).into_iter().collect();
-        about.extend((is_wide && item.is_listed).then(|| format!("{} of the disk", shown.share(item.size))));
+        let share = || format!("{} of the {}", shown.share(item.size), shown.whole());
+        about.extend((is_wide && item.is_listed).then(share));
         about.extend(item.place().map(|place| shown.path(place).to_string()));
         let mut content = vec![self.head(theme, inset, item.name.clone(), about.join(", ").into(), window)];
         if is_wide && !item.parts().is_empty() {
@@ -431,7 +437,7 @@ impl Screen {
 
     /// What the scan has to say, for the first screen. It leads to the details.
     pub(crate) fn scan_note(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<Control> {
-        let count = self.shown.disk.warnings.len();
+        let count = self.shown.notes();
         let unread = self.shown.unread()?.id.clone();
         let name = match count {
             0 => return None,

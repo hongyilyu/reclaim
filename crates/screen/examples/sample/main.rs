@@ -16,7 +16,7 @@ use gpui_kit::{
 };
 use reclaim_screen::{
     Appearance, SMALLEST, Screen,
-    data::{Confirmed, Event, Run, View},
+    data::{Confirmed, Event, News, Run, View},
 };
 
 use crate::{
@@ -35,7 +35,7 @@ cargo run --example sample -- [DISK] [--list] [--light | --dark] [--still] [--an
   --still          reduce motion
   --answer         answer each line on the standard input with everything on the screen, for walk.py
 
-F5 brings newer data. It is prepared for the disks big and crowd. For the others, for every other F5 and after a removal
+F5 brings newer data, and so does \"Scan again\". It is prepared for the disks big and crowd. For the others, for every other F5 and after a removal
 it is the same data again. While something is being removed, F5 does nothing.
 F8 prints how many frames were drawn. Everything the screen asks for is printed too.
 ";
@@ -167,7 +167,8 @@ impl Around {
     fn new(options: &Options, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let sample = Rc::new((options.disk)(false));
         let screen = cx.new(|cx| {
-            let mut screen = Screen::new(sample.disk.clone(), sample.clone(), options.view, window, cx);
+            let news = News { about: "Nothing here is real".into(), ..News::default() };
+            let mut screen = Screen::new(sample.disk.clone(), sample.clone(), news, options.view, window, cx);
             screen.set_appearance(options.appearance, cx);
             screen
         });
@@ -188,6 +189,9 @@ impl Around {
         match event {
             Event::ViewChanged(view) => println!("view: {view:?}"),
             Event::Reveal(path) => println!("reveal: {}", path.display()),
+            Event::Scan => self.show_newer(window, cx),
+            // A made-up scan takes no time.
+            Event::Stop => {}
             Event::Prepare(request) => {
                 println!("prepare: {} ({} parts)", request.action.name, request.selection.parts.len());
                 let request = request.clone();
@@ -224,7 +228,7 @@ impl Around {
                 })?;
             }
             app.update_in(cx, |app, window, cx| {
-                run.result = Some(job.result(&app.sample));
+                job.finish(&app.sample, &mut run);
                 app.show(window, cx);
                 app.show_run(&run, window, cx);
                 app.is_running = false;
@@ -234,13 +238,17 @@ impl Around {
         .detach();
     }
 
+    fn show_newer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_running {
+            println!("newer data");
+            self.sample = self.newer.take().map_or_else(|| self.sample.clone(), Rc::new);
+            self.show(window, cx);
+        }
+    }
+
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event.keystroke.key.as_str() {
-            "f5" if !self.is_running => {
-                println!("newer data");
-                self.sample = self.newer.take().map_or_else(|| self.sample.clone(), Rc::new);
-                self.show(window, cx);
-            }
+            "f5" => self.show_newer(window, cx),
             "f8" => println!("frames: {}", self.frames),
             _ => {}
         }

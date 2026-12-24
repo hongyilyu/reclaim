@@ -448,7 +448,7 @@ fn spans(shown: &Shown, level: Level) -> Vec<Span> {
 fn circles(shown: &Shown, level: Level, spans: &[Span]) -> Vec<Option<Circle>> {
     let mut circles = vec![None; shown.items.len()];
     let (items, whole, taken) = match level {
-        Level::Disk => (0..shown.items.len(), shown.total, crate::around::free_inside(shown.free_share())),
+        Level::Disk => (0..shown.items.len(), shown.total, shown.free_share().and_then(crate::around::free_inside)),
         Level::Section(section) => (shown.sections[section].items.clone(), shown.sections[section].size, None),
         Level::Item(item) => {
             circles[item] = Some(Circle { x: 0., y: 0., r: OPENED });

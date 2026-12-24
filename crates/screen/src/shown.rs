@@ -23,7 +23,8 @@ pub(crate) struct Shown {
     pub sections: Vec<Stretch>,
     /// Every unit, in the order of the ring.
     pub items: Vec<Item>,
-    /// What the whole ring stands for. It is the size of the disk, unless the files add up to more than that.
+    /// What the whole ring stands for. It is the size of the disk, unless the files add up to more than that. For one
+    /// folder it is what that has.
     pub total: u64,
     index: HashMap<UnitId, usize>,
 }
@@ -88,11 +89,16 @@ impl Shown {
         let known: u64 = sections.iter().flat_map(|section| &section.units).map(Unit::size).sum();
         let unread = disk.size.saturating_sub(disk.free).saturating_sub(known);
         let total = known + unread + disk.free;
-        if total > disk.size && has_true_size {
-            let message = "The files and the free space add up to more than the size of the disk. Percentages are \
-                           still shares of the disk, but the slices of the ring are a bit too small."
-                .into();
-            disk.warnings.push(Warning { path: None, message });
+        // Nobody knows how big a folder should be, so what is found in it can't be too little or too much.
+        let (unread, total) = if disk.is_whole_disk { (unread, total) } else { (0, known) };
+        if disk.is_whole_disk && total > disk.size && has_true_size {
+            let more = text::size(total - disk.size);
+            let message = format!(
+                "The files and the free space add up to {more} more than the size of the disk. Something was counted \
+                 twice, or changed during the scan. Percentages are still shares of the disk, but the slices of the \
+                 ring are a bit too small."
+            );
+            disk.warnings.push(Warning { path: None, message: message.into() });
         }
 
         let names = names(&disk.home, &sections);
@@ -135,7 +141,7 @@ impl Shown {
     }
 
     fn add_unread(&mut self, size: u64) {
-        let is_listed = size > 0 || !self.disk.unreadable.is_empty();
+        let is_listed = size > 0;
         let name: SharedString = if is_listed { "Couldn't be read" } else { "About this scan" }.into();
         let start = self.items.len();
         let id = UnitId { section: UNREAD.into(), unit: UNREAD.into() };
@@ -195,19 +201,30 @@ impl Shown {
         &self.sections[item.section]
     }
 
+    /// How many things there are to know about the scan that nothing else on the first screen leads to.
+    pub(crate) fn notes(&self) -> usize {
+        let has_folders = !self.disk.unreadable.is_empty() && self.unread().is_some_and(|unread| !unread.is_listed);
+        self.disk.warnings.len() + usize::from(has_folders)
+    }
+
     /// What couldn't be read, or what the scan has to say.
     pub(crate) fn unread(&self) -> Option<&Item> {
         self.items.last().filter(|item| item.unit.is_none())
     }
 
-    /// A share of the disk.
+    /// A share of the disk, or of the folder.
     pub(crate) fn share(&self, bytes: u64) -> String {
-        text::share(bytes, self.disk.size)
+        text::share(bytes, if self.disk.is_whole_disk { self.disk.size } else { self.total })
     }
 
-    /// The part of the ring that is free, from 0 to 1.
-    pub(crate) fn free_share(&self) -> f32 {
-        (self.disk.free as f64 / self.total.max(1) as f64) as f32
+    /// What shares are of.
+    pub(crate) fn whole(&self) -> &'static str {
+        if self.disk.is_whole_disk { "disk" } else { "folder" }
+    }
+
+    /// The part of the ring that is free, from 0 to 1. `None` for one folder, because no part of the disk is its own.
+    pub(crate) fn free_share(&self) -> Option<f32> {
+        self.disk.is_whole_disk.then(|| (self.disk.free as f64 / self.total.max(1) as f64) as f32)
     }
 
     /// What is on the disk, without the free space.
@@ -349,6 +366,7 @@ pub(crate) mod tests {
         };
         Disk {
             name: "This laptop".into(),
+            is_whole_disk: true,
             size,
             free,
             sections: sections.iter().enumerate().map(section).collect(),
@@ -378,9 +396,20 @@ pub(crate) mod tests {
         let shown = Shown::new(disk(1_000, 300, &[&[900]]));
         assert_eq!(shown.total, 1_200, "the ring has room for all of it");
         assert_eq!(shown.share(900), "90%");
-        assert_eq!(shown.disk.warnings.len(), 1);
+        assert!(shown.disk.warnings[0].message.contains(" add up to 200 B more than "), "{:?}", shown.disk.warnings);
         let about = shown.unread().unwrap();
         assert_eq!((about.name.as_ref(), about.is_listed), ("About this scan", false));
+    }
+
+    #[test]
+    fn a_folder_is_the_whole_ring_and_nothing_is_said_about_the_rest_of_the_disk() {
+        let shown = Shown::new(Disk { is_whole_disk: false, ..disk(1_000, 300, &[&[100, 200], &[50]]) });
+        assert_eq!((shown.used(), shown.total, shown.free_share()), (350, 350, None));
+        assert_eq!((shown.share(200), shown.whole()), ("57%".to_owned(), "folder"));
+        assert!(shown.unread().is_none());
+        // It can have more than fits on the disk, when copies share their space and nothing says so.
+        let shown = Shown::new(Disk { is_whole_disk: false, ..disk(1_000, 300, &[&[900]]) });
+        assert!(shown.disk.warnings.is_empty() && shown.unread().is_none());
     }
 
     #[test]

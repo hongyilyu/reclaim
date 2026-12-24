@@ -39,6 +39,8 @@ pub(crate) struct Theme {
     pub blue: Shades,
     pub pink: Shades,
     pub amber: Shades,
+    pub teal: Shades,
+    pub violet: Shades,
     pub gray: Shades,
     /// For what couldn't be read.
     pub unread: Shades,
@@ -77,6 +79,8 @@ impl Theme {
                 blue: shades(0x4668e4, 0x22376f, 0xffffff),
                 pink: shades(0xc64779, 0x54233c, 0xffffff),
                 amber: shades(0xc99230, 0x4b3916, 0x171003),
+                teal: shades(0x4cc0b0, 0x1c4a45, 0x061f1b),
+                violet: shades(0xa583e0, 0x42345f, 0x150a26),
                 gray: shades(0x4d6375, 0x24394a, 0xffffff),
                 unread: shades(0x637888, 0x162734, 0xe9f1f7),
             }
@@ -95,6 +99,8 @@ impl Theme {
                 blue: shades(0x2f55d4, 0xc5d2f6, 0xffffff),
                 pink: shades(0xcf3f74, 0xf3cbda, 0xffffff),
                 amber: shades(0xdd9a1c, 0xf5dfb0, 0x1e1604),
+                teal: shades(0x0a6b60, 0xbfe0db, 0xffffff),
+                violet: shades(0x5b2c8f, 0xdccdee, 0xffffff),
                 gray: shades(0x9db0bc, 0xd0dce5, 0x14222e),
                 unread: shades(0x8a9caa, 0xeef3f7, 0x14222e),
             }
@@ -106,6 +112,8 @@ impl Theme {
             Some(Hue::Blue) => self.blue,
             Some(Hue::Pink) => self.pink,
             Some(Hue::Amber) => self.amber,
+            Some(Hue::Teal) => self.teal,
+            Some(Hue::Violet) => self.violet,
             Some(Hue::Gray) => self.gray,
             None => self.unread,
         }
@@ -183,7 +191,8 @@ mod tests {
                 check(format!("ink on {name}"), theme.ink, behind, 4.5);
                 check(format!("ink2 on {name}"), theme.ink2, behind, 4.5);
             }
-            for hue in [Some(Hue::Blue), Some(Hue::Pink), Some(Hue::Amber), Some(Hue::Gray), None] {
+            let hues = [Hue::Blue, Hue::Pink, Hue::Amber, Hue::Teal, Hue::Violet, Hue::Gray];
+            for hue in hues.map(Some).into_iter().chain([None]) {
                 let shades = theme.shades(hue);
                 let behind = if hue.is_some() { shades.full } else { shades.soft };
                 check(format!("a label on {hue:?}"), shades.on, behind, 4.5);

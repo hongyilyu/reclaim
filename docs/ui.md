@@ -11,8 +11,13 @@ What the main screen shows and how it behaves. **Owner** means the project's own
 | An exact ring shows each share of the disk, with the bubbles inside it next to their slice. Opening something turns its slice into the whole ring, and going back reverses it. | Owner |
 | Free space is the empty part of the ring, with its number written there. It is not a bubble. | Owner |
 | What couldn't be read, or what the file system uses, has a striped slice, a bubble that looks empty, and its own row in the list. Opening it explains it, and names the folders and warnings of the scan. Nothing in it can be selected. The screen works its size out itself, as what is left of the disk. | Default |
-| If the files and the free space add up to more than the size of the disk, the note about the scan says so. Percentages stay shares of the disk, and only the slices get a bit too small. | Default |
+| If the files and the free space add up to more than the size of the disk, the note about the scan says so, and by how much. Percentages stay shares of the disk, and only the slices get a bit too small. | Default |
+| For a scan of one folder, the ring is that folder, and percentages are shares of it. Nothing says what else is on the disk, but the free space at the top is still that of the disk. Folders in it that couldn't be read have no size that anybody knows, so the note about the scan leads to them. | Default |
+| A bar at the bottom says which scan is on the screen, how far a new one is, and what went wrong. It has a button that starts a scan or stops the one that runs. A problem is shown with up to four lines, and the ring and the lists get out of its way. | Default |
+| Until there is a scan to show, the window says how far the first one is. It stays empty for the short time in which the app looks for an older one. | Default |
 | An opened project has three groups: suggested, your call and build output. Build output is separate because it comes back when you build, but it isn't finished work. Suggested always means the work is done. | Owner |
+| What is in none of these groups is listed below them as the rest, which stays. | Default |
+| Every part says where it is, after what is known about it. If it has more than four places, the first three are named. | Default |
 | A project opened from the bubbles keeps its ring next to the list of its parts. In a window of up to 620 pixels, the list is below the ring. | Owner |
 | Large folders that no project, application or cache owns are shown by name in everything else, like large single files. | Owner |
 | The path of a large folder or file is shown with it: in every list, once it is open, and in its bubble if that has room. Otherwise it is next to the pointer or the keyboard. | Default |
@@ -45,6 +50,7 @@ What the main screen shows and how it behaves. **Owner** means the project's own
 | Large single files can only be viewed. | Owner |
 | Turning off the recovery file counts for that one removal. The next one starts with it on again. | Owner |
 | With the recovery file turned off, the list of what can't be undone names each commit, uncommitted change and `.env` file that would be lost. Ignored files that the recovery file doesn't hold are always named. | Owner |
+| If there is a command that brings back what the recovery file holds, the result shows it, with a button that copies it. | Default |
 | The result says what became of each step: done, left out, didn't work, or not started. It also has the free space from after the last step. If the recovery file couldn't be written, it says what helps, because on a full disk trying again doesn't. | Default |
 | While something is being removed, the list goes along with the steps, until the user scrolls away from the current one. | Default |
 | The second click of a double click does nothing, whatever is there by then. It was meant for what was there before. A double click on a part selects it once. | Default |
@@ -67,7 +73,7 @@ What the main screen shows and how it behaves. **Owner** means the project's own
 
 ## Looks
 
-The fonts are Sofia Sans and Sofia Sans Semi Condensed, under the SIL Open Font License. Other scripts and emoji come from the system's fonts. Text has a contrast of at least 4.5 to 1 with what is behind it, in light and in dark. The smallest window is 560 by 600 pixels. In a low window the ring gets smaller, because the list needs the space more.
+The fonts are Sofia Sans and Sofia Sans Semi Condensed, under the SIL Open Font License. Other scripts and emoji come from the system's fonts. Text has a contrast of at least 4.5 to 1 with what is behind it, in light and in dark. There are colors for five kinds, and gray for everything else. Some people can't tell all of them apart, so a color never says something that a name doesn't. The smallest window is 560 by 600 pixels. In a low window the ring gets smaller, because the list needs the space more.
 
 ## Trying it
 

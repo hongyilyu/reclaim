@@ -116,9 +116,31 @@ fn names_that_try_to_hide_something_are_written_out(cx: &mut TestAppContext) {
 fn what_stays_has_its_share_in_the_list(cx: &mut TestAppContext) {
     let mut test = Test::open(cx, "big", View::List);
     test.click("Phone Simulator, 41.3 GB");
-    test.see("The rest stays: the application 12.4 GB (30%).");
+    test.see("The rest stays, 12.4 GB, 30%");
+    test.see("the application, 12.4 GB, 30%, /opt/Phone Simulator");
     test.click("Bubbles");
-    test.see("The rest stays: the application 12.4 GB.");
+    test.see("The rest stays, 12.4 GB");
+    test.see("the application, 12.4 GB, /opt/Phone Simulator");
+}
+
+#[gpui_kit::test]
+fn one_folder_is_not_compared_with_the_disk(cx: &mut TestAppContext) {
+    let mut test = Test::open(cx, "big", View::List);
+    let mut sample = (*test.sample).clone();
+    sample.disk.is_whole_disk = false;
+    test.show(sample);
+    test.see("638 GB in this folder");
+    test.see("lantern, 187 GB, 71.8 GB suggested, 29%");
+    // How much is free is true all the same.
+    test.see("329 GB free of 994 GB");
+    // Nobody knows how big the folders are that couldn't be read, so they have no row.
+    assert!(!test.labels().iter().any(|label| label.starts_with("Couldn't be read")));
+    test.click("There are 2 things to know about this scan");
+    test.see("About this scan");
+    test.starting("/var/lib/containers. Permission denied");
+    test.press(&["escape"]);
+    test.click("Bubbles");
+    test.see("Projects, 308 GB");
 }
 
 #[gpui_kit::test]
