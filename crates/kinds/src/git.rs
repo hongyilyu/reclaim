@@ -3,11 +3,13 @@
 
 mod command;
 mod edits;
+mod index;
 mod repository;
 
 use std::{
     collections::{BTreeMap, HashMap},
     iter,
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
 };
 
@@ -46,7 +48,7 @@ impl Kind for GitProjects {
         let mut repositories = find_repositories(disk);
         if identities.is_some() {
             let not_cancelled = repositories.par_iter_mut().filter(|_| !disk.is_cancelled());
-            not_cancelled.for_each(|repository| set_submodule_aside(repository, disk));
+            not_cancelled.for_each(|repository| find_submodules(repository, disk));
         }
         let submodules = repositories.iter().flat_map(|repository| repository.submodules.clone()).collect();
         // Only one with worktrees elsewhere is more than a part of the checkout around it.
@@ -63,25 +65,32 @@ impl Kind for GitProjects {
     }
 }
 
-/// Moves the main checkout of a repository to its submodules if the checkout around it has it as one.
-fn set_submodule_aside(repository: &mut Repository, disk: &Disk) {
-    let Some((around, path)) = checkout_around(repository, disk) else { return };
-    match has_submodule(&around, &path) {
-        Ok(true) => {
-            repository.checkouts.retain(|checkout| checkout.path != path);
-            repository.submodules.push(path);
-        }
-        Ok(false) => {}
-        Err(error) => disk.warn(
-            Some(&around.join(".gitmodules")),
-            &format!("Git can't read this file, so submodules may count as repositories of their own: {error}"),
-        ),
+/// Finds out which checkouts of a repository are submodules although it has a Git folder of its own.
+fn find_submodules(repository: &mut Repository, disk: &Disk) {
+    repository.is_submodule |= repository.unseen_checkout().is_some_and(|folder| is_submodule(folder, disk));
+    for checkout in repository.checkouts.extract_if(.., |checkout| is_submodule(&checkout.path, disk)) {
+        repository.is_submodule |= !checkout.is_linked;
+        repository.submodules.push(checkout.path);
     }
+}
+
+/// Whether the checkout around the one in this folder has it as a submodule.
+fn is_submodule(checkout: &Path, disk: &Disk) -> bool {
+    let Some(around) = checkout_around(checkout, disk) else { return false };
+    has_submodule(around, checkout).unwrap_or_else(|error| {
+        let effect = "so submodules may count as repositories of their own";
+        disk.warn(Some(&around.join(".gitmodules")), &format!("Git can't read this file, {effect}: {error}"));
+        false
+    })
 }
 
 /// Decision 31. A repository in a hidden folder or in a cache is most likely a program's own. Without
 /// `identities` nothing can show that it isn't, because Git doesn't run.
 fn is_project(repository: &Repository, identities: Option<&[String]>, disk: &Disk) -> bool {
+    // What is left of a submodule are the worktrees that someone added to it (52).
+    if repository.is_submodule {
+        return true;
+    }
     let place = repository.place();
     let is_hidden =
         place.ancestors().skip(1).filter_map(Path::file_name).any(|name| name.as_encoded_bytes().starts_with(b"."));
@@ -91,10 +100,8 @@ fn is_project(repository: &Repository, identities: Option<&[String]>, disk: &Dis
     let Some(identities) = identities else { return false };
     let holds_own_work = || {
         let remotes = remotes(repository)?;
-        let on_a_network = remotes.iter().any(|(_, url)| !is_on_this_disk(url));
-        // Git gives this name to what it cloned. A backup has another, and doesn't make this a copy (50).
-        let is_clone = remotes.iter().any(|(name, _)| name == "origin");
-        if is_clone && !on_a_network {
+        let on_a_network = remotes.iter().any(|(_, url)| !is_path(url));
+        if !on_a_network && has_origin_here(repository, &remotes) {
             return Ok(false);
         }
         let committed = iter::once_with(|| has_commit_by(repository, identities));
@@ -109,8 +116,19 @@ fn is_project(repository: &Repository, identities: Option<&[String]>, disk: &Dis
     })
 }
 
+/// Whether a repository was cloned from another one on this disk (50). Git calls that one `origin`. A
+/// backup has another name.
+fn has_origin_here(repository: &Repository, remotes: &[(String, String)]) -> bool {
+    let disk_of = |path: &Path| path.metadata().map(|metadata| metadata.dev()).ok();
+    remotes.iter().filter(|(name, url)| name == "origin" && is_path(url)).any(|(_, url)| {
+        let original = repository.place().join(url.strip_prefix("file://").unwrap_or(url));
+        // One that is gone by now was most likely on this disk.
+        disk_of(&original).is_none_or(|disk| Some(disk) == disk_of(&repository.git_folder))
+    })
+}
+
 /// Git reads `host:path` as a place on a network, unless a slash comes before the colon.
-fn is_on_this_disk(url: &str) -> bool {
+fn is_path(url: &str) -> bool {
     url.starts_with("file://") || url.split_once(':').is_none_or(|(host, _)| host.contains('/'))
 }
 

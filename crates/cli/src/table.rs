@@ -56,6 +56,7 @@ pub(crate) fn write(output: &mut String, scan: &Scan, with_parts: bool, selectio
     }
     output.push_str(&row(scan.space.size, "", "Size of the disk"));
     writeln!(output, "\n\"{FREES}\" is less than the size where something else holds the same files.")?;
+    writeln!(output, "An amount after \"up to\" is rounded up.")?;
 
     if let Some(selection) = selection {
         writeln!(output, "\nClearing the selection frees {}.", freed(selection))?;
@@ -227,6 +228,7 @@ mod tests {
    20.0 GB                            Size of the disk
 
 \"Clearing it frees\" is less than the size where something else holds the same files.
+An amount after \"up to\" is rounded up.
 
 Clearing the selection frees 650.0 MB.
 

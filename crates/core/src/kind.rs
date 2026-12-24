@@ -153,11 +153,14 @@ impl Disk<'_> {
         self.kept_whole.lock().unwrap_or_else(PoisonError::into_inner).push(folder);
     }
 
-    /// Adds a warning to the result, on one line.
+    /// Adds a warning to the result, on one line and only once.
     pub fn warn(&self, path: Option<&Path>, message: &str) {
         let message = message.replace(changes_terminal, " ");
         let warning = Warning { path: path.map(Path::to_path_buf), message };
-        self.warnings.lock().unwrap_or_else(PoisonError::into_inner).push(warning);
+        let mut warnings = self.warnings.lock().unwrap_or_else(PoisonError::into_inner);
+        if !warnings.contains(&warning) {
+            warnings.push(warning);
+        }
     }
 
     /// Whether the user stopped the scan. A kind with a lot to do should then return early.

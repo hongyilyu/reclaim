@@ -68,16 +68,25 @@ impl Tree {
 /// else, because reading a pipe never ends, and reading a file that is only in iCloud downloads it.
 #[must_use]
 pub fn read_start(path: &Path) -> Option<Vec<u8>> {
+    let mut start = Vec::new();
+    open_file(path)?.take(64 * 1024).read_to_end(&mut start).ok()?;
+    Some(start)
+}
+
+/// Reads all of a file. Returns nothing for the same things as [`read_start`].
+#[must_use]
+pub fn read_file(path: &Path) -> Option<Vec<u8>> {
+    let mut content = Vec::new();
+    open_file(path)?.read_to_end(&mut content).ok()?;
+    Some(content)
+}
+
+fn open_file(path: &Path) -> Option<fs::File> {
     // Opening a pipe would wait too.
     let flags = rustix::fs::OFlags::NONBLOCK.bits() as i32;
     let file = fs::OpenOptions::new().read(true).custom_flags(flags).open(path).ok()?;
     let metadata = file.metadata().ok()?;
-    if !metadata.is_file() || is_online_only(&metadata) {
-        return None;
-    }
-    let mut start = Vec::new();
-    file.take(64 * 1024).read_to_end(&mut start).ok()?;
-    Some(start)
+    (metadata.is_file() && !is_online_only(&metadata)).then_some(file)
 }
 
 /// Reading something in iCloud that isn't on this Mac can download it.

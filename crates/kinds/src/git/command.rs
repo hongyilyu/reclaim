@@ -3,8 +3,9 @@
 use std::{
     collections::BTreeSet,
     env,
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     io,
+    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -20,11 +21,9 @@ pub(crate) enum GitError {
     System(#[from] io::Error),
     #[error("{0}")]
     Failed(String),
-    /// See [`super::edits::has_index`].
-    #[error("Git would change it by reading its index, which is split or sparse")]
+    /// See [`super::index::is_safe_to_read`].
+    #[error("its index can't be read, or not without a change to the repository")]
     UnsafeIndex,
-    #[error("Git was told to ignore changes to {0}, and the scan can't compare it")]
-    Ignored(String),
 }
 
 /// Whether one of the answers is yes. One is enough, so a question without an answer only counts when
@@ -82,10 +81,12 @@ pub(crate) fn git<S: AsRef<OsStr>>(
 }
 
 /// Keys and values as `git config --list -z` prints them.
-pub(crate) fn entries(output: &[u8]) -> Vec<(String, String)> {
-    let output = String::from_utf8_lossy(output);
-    let entries = output.split('\0').filter_map(|entry| entry.split_once('\n'));
-    entries.map(|(key, value)| (key.to_owned(), value.to_owned())).collect()
+pub(crate) fn entries(output: &[u8]) -> Vec<(String, OsString)> {
+    let entry = |entry: &[u8]| {
+        let end = entry.iter().position(|byte| *byte == b'\n')?;
+        Some((String::from_utf8_lossy(&entry[..end]).into_owned(), OsStr::from_bytes(&entry[end + 1..]).to_owned()))
+    };
+    output.split(|byte| *byte == 0).filter_map(entry).collect()
 }
 
 pub(crate) fn check_git(folder: &Path) -> Result<(), GitError> {
@@ -115,9 +116,10 @@ pub(crate) fn identities(disk: &Disk) -> Vec<String> {
         };
         for (key, value) in entries(&output) {
             if matches!(key.as_str(), "user.email" | "author.email" | "committer.email") {
-                emails.push(value);
+                emails.push(value.to_string_lossy().into_owned());
             } else if key == "include.path" || (key.starts_with("includeif.") && key.ends_with(".path")) {
-                let path = value.strip_prefix("~/").map_or_else(|| PathBuf::from(&value), |path| home.join(path));
+                let path =
+                    Path::new(&value).strip_prefix("~").map_or_else(|_| PathBuf::from(&value), |path| home.join(path));
                 files.push(file.parent().unwrap_or(home).join(path));
             }
         }
@@ -125,14 +127,14 @@ pub(crate) fn identities(disk: &Disk) -> Vec<String> {
     emails
 }
 
-/// The names and addresses of a repository's remotes.
+/// The names of a repository's remotes, and where Git fetches from.
 pub(crate) fn remotes(repository: &Repository) -> Result<Vec<(String, String)>, GitError> {
-    let output = ask(repository, &["config", "--list", "-z"])?;
-    let remote = |(key, url): (String, String)| {
-        let name = key.strip_prefix("remote.")?.strip_suffix(".url")?;
-        Some((name.to_owned(), url))
+    let output = ask(repository, &["remote", "--verbose"])?;
+    let remote = |line: &str| {
+        let (name, url) = line.split_once('\t')?;
+        Some((name.to_owned(), url.rsplit_once(" (fetch)")?.0.to_owned()))
     };
-    Ok(entries(&output).into_iter().filter_map(remote).collect())
+    Ok(String::from_utf8_lossy(&output).lines().filter_map(remote).collect())
 }
 
 /// Whether anything in the repository was written or committed by one of these people.
@@ -159,10 +161,26 @@ pub(crate) fn has_submodule(checkout: &Path, folder: &Path) -> Result<bool, GitE
     let arguments = ["config".as_ref(), "--file".as_ref(), list.as_os_str(), "--list".as_ref(), "-z".as_ref()];
     let output = git(checkout, None, &[], &arguments)?;
     let is_path = |key: &str| key.starts_with("submodule.") && key.ends_with(".path");
-    let is_folder = |path: &str| folder.strip_prefix(checkout).is_ok_and(|folder| folder.to_string_lossy() == path);
+    let is_folder = |path: &OsStr| folder.strip_prefix(checkout).is_ok_and(|folder| folder == path);
     Ok(entries(&output).iter().any(|(key, value)| is_path(key) && is_folder(value)))
 }
 
 fn ask<S: AsRef<OsStr>>(repository: &Repository, arguments: &[S]) -> Result<Vec<u8>, GitError> {
     git(&repository.git_folder, Some(&repository.git_folder), &[], arguments)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two names can look the same as text.
+    #[test]
+    fn a_submodule_is_known_by_the_bytes_of_its_name() -> Result<(), GitError> {
+        let folder = tempfile::tempdir()?;
+        std::fs::write(folder.path().join(".gitmodules"), "[submodule \"one\"]\n\tpath = name-\u{fffd}\n")?;
+        let is_submodule = |name: &[u8]| has_submodule(folder.path(), &folder.path().join(OsStr::from_bytes(name)));
+        assert!(is_submodule("name-\u{fffd}".as_bytes())?);
+        assert!(!is_submodule(b"name-\xff")?);
+        Ok(())
+    }
 }

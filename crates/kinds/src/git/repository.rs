@@ -17,6 +17,8 @@ pub(crate) struct Repository {
     pub(crate) checkouts: Vec<Checkout>,
     /// Checkouts that are submodules. They are part of the checkout around them, and not in the other list.
     pub(crate) submodules: Vec<PathBuf>,
+    /// Whether its main checkout is a submodule, also when that is outside the scanned folder.
+    pub(crate) is_submodule: bool,
 }
 
 pub(crate) struct Checkout {
@@ -32,8 +34,16 @@ pub(crate) struct Checkout {
 }
 
 impl Repository {
+    /// The folder of its main checkout, if that isn't on the scanned disk but known from the Git folder.
+    pub(crate) fn unseen_checkout(&self) -> Option<&Path> {
+        let is_seen = !self.submodules.is_empty() || self.checkouts.iter().any(|checkout| !checkout.is_linked);
+        self.git_folder.parent().filter(|_| !is_seen && self.git_folder.ends_with(".git"))
+    }
+
     fn new(git_folder: PathBuf) -> Self {
-        Self { git_folder, checkouts: Vec::new(), submodules: Vec::new() }
+        // Git keeps the history of a submodule that it cloned in the repository around it.
+        let is_submodule = !git_folder.ends_with(".git") && is_inside_git_folder(&git_folder);
+        Self { git_folder, checkouts: Vec::new(), submodules: Vec::new(), is_submodule }
     }
 
     /// Its Git folder and all of its checkouts.
@@ -51,15 +61,14 @@ impl Repository {
     }
 }
 
-/// Finds every repository with something on the scanned disk. A submodule that Git cloned is known by its
-/// history, which the repository around it keeps.
+/// Finds every repository with something on the scanned disk. A submodule with a Git folder of its own
+/// still looks like any other repository.
 pub(crate) fn find_repositories(disk: &Disk) -> Vec<Repository> {
     let mut found: BTreeMap<PathBuf, Repository> = BTreeMap::new();
     for dot_git in disk.named(".git") {
         let Some((git_folder, checkout)) = read_checkout(dot_git) else { continue };
-        let is_submodule = !checkout.is_linked && !dot_git.is_dir() && is_inside_git_folder(&git_folder);
         let repository = found.entry(git_folder.clone()).or_insert_with(|| Repository::new(git_folder));
-        if is_submodule {
+        if repository.is_submodule && !checkout.is_linked {
             repository.submodules.push(checkout.path);
         } else if !disk.home().starts_with(&checkout.path) {
             // A home folder can be a checkout, to keep settings in Git. It holds far more than that.
@@ -79,12 +88,10 @@ pub(crate) fn find_repositories(disk: &Disk) -> Vec<Repository> {
     repositories
 }
 
-/// The folder of the checkout around a repository, and of the repository's own main one.
-pub(crate) fn checkout_around(repository: &Repository, disk: &Disk) -> Option<(PathBuf, PathBuf)> {
-    let main = repository.checkouts.first().filter(|checkout| !checkout.is_linked)?;
-    let has_git = |folder: &&Path| folder.join(".git").symlink_metadata().is_ok();
-    let around = main.path.ancestors().skip(1).find(has_git).filter(|folder| !disk.home().starts_with(folder))?;
-    Some((around.to_path_buf(), main.path.clone()))
+/// The folder of the checkout around the one in this folder.
+pub(crate) fn checkout_around<'a>(checkout: &'a Path, disk: &Disk) -> Option<&'a Path> {
+    let folders = checkout.ancestors().skip(1).take_while(|folder| !disk.home().starts_with(folder));
+    folders.into_iter().find(|folder| read_checkout(&folder.join(".git")).is_some())
 }
 
 /// Follows a `.git` folder, or a `.git` file as worktrees have, to the repository's Git folder.

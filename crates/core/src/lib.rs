@@ -18,7 +18,7 @@ pub use kind::{Action, Disk, Finding, Kind, Part, Rank, Step, Unit, Warning};
 pub use ledger::{Frees, Held, Holder};
 pub use progress::Progress;
 pub use scan::{FoundUnit, Freed, LargeFile, LargeFolder, Options, Scan, Space, Unasked, Unreadable, scan};
-pub use walk::read_start;
+pub use walk::{read_file, read_start};
 
 /// Why a scan has no result.
 #[derive(Debug, thiserror::Error)]

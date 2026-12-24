@@ -1,6 +1,6 @@
 //! Which repositories are projects, and what belongs to them.
 
-use std::{fs, path::Path};
+use std::fs;
 
 use crate::fixture::{Fixture, MIB, OWNER, STRANGER};
 
@@ -242,128 +242,72 @@ fn an_edit_in_any_checkout_counts() {
     assert_eq!(fixture.scan().projects(), ["home/.data/app"]);
 }
 
-/// Git says nothing about changes to files with these marks (trap 4).
+/// Decision 51. Git says nothing about changes to files with these marks (trap 4).
 #[test]
-fn an_edit_that_git_was_told_to_ignore_counts() {
-    use std::os::unix::fs::{PermissionsExt, symlink};
-
-    let executable = |path: &Path| fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
-    let link = |path: &Path, target: &str| {
-        fs::remove_file(path).unwrap();
-        symlink(target, path).unwrap();
-    };
-    let replace = |path: &Path, content: &str| {
-        fs::remove_file(path).unwrap();
-        fs::write(path, content).unwrap();
-    };
-    // What is committed as `tracked`, what happens to it after it is marked, and a setting of the
-    // repository.
-    type Step<'a> = &'a dyn Fn(&Path);
-    let cases: [(&str, Step, Step, &[&str]); 12] = [
-        ("same", &|_| {}, &|_| {}, &[]),
-        ("same-link", &|path| link(path, "first"), &|_| {}, &[]),
-        ("edited", &|_| {}, &|path| fs::write(path, "changed\n").unwrap(), &[]),
-        ("executable", &|_| {}, &|path| executable(path), &[]),
-        ("link", &|path| link(path, "first"), &|path| link(path, "second"), &[]),
-        ("link-as-file", &|path| link(path, "first"), &|path| replace(path, "first"), &[]),
-        ("removed", &|_| {}, &|path| fs::remove_file(path).unwrap(), &[]),
-        ("left-out", &|_| {}, &|path| fs::remove_file(path).unwrap(), &["core.sparseCheckout", "true"]),
-        // As on file systems without these.
-        ("no-modes", &|_| {}, &|path| executable(path), &["core.fileMode", "no"]),
-        ("no-links", &|path| link(path, "first"), &|path| replace(path, "first"), &["core.symlinks", "no"]),
-        ("no-links-edited", &|path| link(path, "first"), &|path| replace(path, "other"), &["core.symlinks", "no"]),
-        ("no-links-longer", &|path| link(path, "first"), &|path| replace(path, "first one"), &["core.symlinks", "no"]),
-    ];
+fn a_file_that_git_was_told_to_ignore_counts_as_edited() {
     for mark in ["--assume-unchanged", "--skip-worktree"] {
         let fixture = Fixture::new();
-        for (name, before, after, setting) in &cases {
+        for name in ["here", "removed", "left-out", "unmarked"] {
             let folder = format!("home/.data/{name}");
             fixture.downloaded_repository(&folder);
-            before(&fixture.path(&folder).join("tracked"));
-            fixture.git(&folder, &["commit", "--quiet", "--all", "--allow-empty", "--message=second"]);
-            fixture.git(&folder, &["update-index", mark, "tracked"]);
-            after(&fixture.path(&folder).join("tracked"));
-            if !setting.is_empty() {
-                fixture.git(&folder, &[&["config"], *setting].concat());
+            if name != "unmarked" {
+                fixture.git(&folder, &["update-index", mark, "tracked"]);
+            }
+            if name == "removed" || name == "left-out" {
+                fs::remove_file(fixture.path(&folder).join("tracked")).unwrap();
             }
         }
+        fixture.git("home/.data/left-out", &["config", "core.sparseCheckout", "yes"]);
 
         let found = fixture.scan();
-        let mut edited =
-            vec!["edited", "executable", "link", "link-as-file", "no-links-edited", "no-links-longer", "removed"];
-        // Git can also be told not to look at a file that a sparse checkout wouldn't leave out.
-        edited.extend((mark == "--assume-unchanged").then_some("left-out"));
-        edited.sort_unstable();
-        assert_eq!(found.projects(), edited.iter().map(|name| format!("home/.data/{name}")).collect::<Vec<_>>());
-        assert_eq!(found.scan.warnings, [], "{mark}");
+        let edited: &[_] = if mark == "--skip-worktree" {
+            &["home/.data/here", "home/.data/removed"]
+        } else {
+            // A sparse checkout doesn't use this mark.
+            &["home/.data/here", "home/.data/left-out", "home/.data/removed"]
+        };
+        assert_eq!((found.projects(), found.scan.warnings), (edited.iter().map(ToString::to_string).collect(), vec![]));
     }
 }
 
-/// Git has no content to compare for a submodule, but a file is none.
+/// The scan reads the index before Git does, to know whether Git would change something.
 #[test]
-fn a_file_in_the_place_of_a_marked_submodule_is_an_edit() {
+fn every_format_of_an_index_can_be_read() {
     let fixture = Fixture::new();
-    fixture.downloaded_repository("home/.data/app");
-    fixture.repository("home/.data/app/inner", STRANGER);
-    fixture.git("home/.data/app", &["-c", "advice.addEmbeddedRepo=false", "add", "inner"]);
-    fixture.git("home/.data/app", &["commit", "--quiet", "--message=second"]);
-    fixture.git("home/.data/app", &["update-index", "--assume-unchanged", "inner"]);
-    fs::remove_dir_all(fixture.path("home/.data/app/inner")).unwrap();
-    fixture.write("home/.data/app/inner", "");
-    assert_eq!(fixture.scan().projects(), ["home/.data/app"]);
-}
-
-/// What can't be compared is no proof, and doesn't hide the proof beside it.
-#[test]
-fn an_edit_counts_beside_marked_files_that_can_not_be_compared() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let close = |path: &Path| fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
-    let fixture = Fixture::new();
-    let names = ["filtered", "unreadable", "closed", "submodule"];
-    for name in names {
-        for is_edited in [false, true] {
-            let folder = format!("home/.data/{name}-{is_edited}");
-            fixture.downloaded_repository(&folder);
-            fixture.write(&format!("{folder}/unclear/file"), "first\n");
-            fixture.write(&format!("{folder}/z-other"), "first\n");
-            if name == "submodule" {
-                fs::remove_dir_all(fixture.path(&format!("{folder}/unclear"))).unwrap();
-                fixture.repository(&format!("{folder}/unclear"), STRANGER);
-            }
-            if name == "filtered" {
-                fixture.write(&format!("{folder}/.git/info/attributes"), "unclear/* filter=somewhere-else\n");
-            }
-            fixture.git(&folder, &["add", "--all"]);
-            fixture.git(&folder, &["commit", "--quiet", "--message=second"]);
-            let unclear = if name == "submodule" { "unclear" } else { "unclear/file" };
-            fixture.git(&folder, &["update-index", "--assume-unchanged", unclear, "tracked", "z-other"]);
-            match name {
-                "filtered" => fixture.write(&format!("{folder}/unclear/file"), "what a filter makes of it\n"),
-                "unreadable" => close(&fixture.path(&format!("{folder}/unclear/file"))),
-                "closed" => close(&fixture.path(&format!("{folder}/unclear"))),
-                _ => {}
-            }
-            if is_edited {
-                fixture.write(&format!("{folder}/z-other"), "changed by the user\n");
-            }
+    for (version, checksums) in [("2", "sha1"), ("3", "sha1"), ("4", "sha1"), ("2", "sha256"), ("4", "sha256")] {
+        let folder = format!("home/.data/{checksums}-{version}");
+        fixture.write(&format!("{folder}/folder/file"), "first\n");
+        // In an index without extensions, the end looks as if there was one called `sdir`.
+        fixture.write(&format!("{folder}/zzsdir"), "first\n");
+        fixture.git(&folder, &["init", "--quiet", &format!("--object-format={checksums}")]);
+        fixture.git(&folder, &["remote", "add", "origin", "https://example.com/one.git"]);
+        fixture.git(&folder, &["add", "folder", "zzsdir"]);
+        if version == "3" {
+            // Git writes this version for a file that was only announced.
+            fixture.write(&format!("{folder}/announced"), "");
+            fixture.git(&folder, &["add", "--intent-to-add", "announced"]);
         }
+        fixture.git(&folder, &["update-index", "--index-version", version]);
+        let index = fs::read(fixture.path(&folder).join(".git/index")).unwrap();
+        assert_eq!(index[7], version.as_bytes()[0] - b'0');
     }
     let found = fixture.scan();
-    for is_edited in [false, true] {
-        let folder = fixture.path(&format!("home/.data/closed-{is_edited}/unclear"));
-        fs::set_permissions(folder, fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    assert_eq!((found.projects().len(), found.scan.warnings), (5, vec![]));
+}
 
-    let places = |is_edited: bool| {
-        let mut places = names.map(|name| format!("home/.data/{name}-{is_edited}"));
-        places.sort();
-        places
-    };
-    assert_eq!(found.projects(), places(true));
-    let mut warned: Vec<_> = found.scan.warnings.iter().filter_map(|warning| warning.path.clone()).collect();
-    warned.sort();
-    assert_eq!(warned, places(false).map(|place| fixture.path(&place)));
+/// Git would wait for a pipe, and so would the scan.
+#[test]
+fn an_index_that_is_no_file_is_not_read() {
+    let fixture = Fixture::new();
+    fixture.downloaded_repository("home/.data/app");
+    let index = fixture.path("home/.data/app/.git/index");
+    fs::remove_file(&index).unwrap();
+    assert!(std::process::Command::new("mkfifo").arg(&index).status().unwrap().success());
+    let found = fixture.scan();
+    assert_eq!((found.projects(), found.scan.warnings.len()), (vec![], 1));
+    fs::remove_file(&index).unwrap();
+    fixture.write("home/.data/app/.git/index", "DIRC");
+    assert_eq!(fixture.scan().scan.warnings.len(), 1);
 }
 
 /// A program can clone a repository and leave it like that.
@@ -540,7 +484,7 @@ fn a_worktree_of_a_submodule_counts_for_a_project_of_its_own() {
     for has_own_history in [false, true] {
         let fixture = Fixture::new();
         fixture.repository("app", OWNER);
-        fixture.repository("app/inner", OWNER);
+        fixture.repository("app/inner", STRANGER);
         fixture.submodule("app", "inner");
         let mut history = "app/inner/.git";
         if !has_own_history {
@@ -564,6 +508,62 @@ fn a_worktree_of_a_submodule_counts_for_a_project_of_its_own() {
     }
 }
 
+/// The same in a project in a hidden folder, where the submodule isn't the user's own work.
+#[test]
+fn a_worktree_of_a_submodule_counts_wherever_the_submodule_is() {
+    for has_own_history in [false, true] {
+        let fixture = Fixture::new();
+        fixture.repository("home/.data/app", OWNER);
+        fixture.repository("home/.data/app/inner", STRANGER);
+        fixture.submodule("home/.data/app", "inner");
+        if !has_own_history {
+            fixture.git("home/.data/app", &["submodule", "--quiet", "absorbgitdirs", "inner"]);
+        }
+        let side = fixture.path("side").display().to_string();
+        fixture.git("home/.data/app/inner", &["worktree", "add", "--quiet", "-b", "side", &side]);
+        fixture.fill("side/file", 1);
+        assert_eq!(fixture.scan().sizes("home/.data/app/inner"), ["worktree:side: 1"]);
+
+        let alone = fixture.scan_folder("side", reclaim_kinds::ALL);
+        assert_eq!((alone.projects().len(), alone.everything_else()), (1, 0), "{has_own_history}");
+        assert_eq!(alone.scan.units[0].unit.key, fixture.scan().scan.units[1].unit.key);
+        if !has_own_history {
+            fixture.git("home/.data/app", &["submodule", "--quiet", "deinit", "--force", "inner"]);
+            assert_eq!((fixture.scan().projects().len(), fixture.scan().everything_else()), (2, 0));
+        }
+    }
+}
+
+/// It has a Git folder like any other repository, wherever that is.
+#[test]
+fn a_repository_inside_a_git_folder_is_no_submodule() {
+    let fixture = Fixture::new();
+    fixture.repository("app", OWNER);
+    fixture.repository("app/.git/kept/notes", OWNER);
+    assert_eq!(fixture.scan().projects(), ["app", "app/.git/kept/notes"]);
+}
+
+/// Git accepts a worktree of another repository as a submodule.
+#[test]
+fn a_linked_worktree_can_be_a_submodule() {
+    let fixture = Fixture::new();
+    fixture.repository("app", OWNER);
+    fixture.repository("library", OWNER);
+    fixture.git("library", &["worktree", "add", "--quiet", "-b", "side", "../app/inner"]);
+    fixture.submodule("app", "inner");
+    fixture.fill("library/file", 1);
+    fixture.fill("app/inner/file", 2);
+    let found = fixture.scan();
+    assert_eq!(found.sizes("app"), ["worktree:app: 2"]);
+    assert_eq!(found.sizes("library"), ["worktree:library: 1"]);
+
+    // That doesn't make a project of a repository which is none where it is.
+    fixture.repository("home/.data/plugin", STRANGER);
+    fixture.git("home/.data/plugin", &["worktree", "add", "--quiet", "-b", "side", "../../../app/plugin"]);
+    fixture.submodule("app", "plugin");
+    assert_eq!(fixture.scan().projects(), ["app", "library"]);
+}
+
 /// `git add` records every repository it finds, and that alone doesn't make it a submodule.
 #[test]
 fn a_repository_that_no_checkout_names_as_a_submodule_is_a_project() {
@@ -579,10 +579,18 @@ fn a_repository_that_no_checkout_names_as_a_submodule_is_a_project() {
     // The nearest checkout around it is the one that counts.
     assert_eq!(fixture.scan().projects(), ["app", "app/added", "app/tools", "app/tools/library"]);
 
+    // A folder that is no repository can't have one either.
+    fixture.write("notes/.gitmodules", "[submodule \"own\"]\n\tpath = own\n");
+    fs::create_dir(fixture.path("notes/.git")).unwrap();
+    fixture.repository("notes/own", OWNER);
+    assert!(fixture.scan().projects().contains(&"notes/own".to_owned()));
+    fs::remove_dir_all(fixture.path("notes")).unwrap();
+
     fixture.write("app/.gitmodules", "[submodule\n");
     let found = fixture.scan();
     assert_eq!(found.projects().len(), 5);
-    assert!(found.scan.warnings.iter().all(|warning| warning.path == Some(fixture.path("app/.gitmodules"))));
+    let warnings: Vec<_> = found.scan.warnings.iter().map(|warning| warning.path.clone()).collect();
+    assert_eq!(warnings, [Some(fixture.path("app/.gitmodules"))]);
 }
 
 /// Decision 50.
@@ -596,6 +604,45 @@ fn a_repository_with_a_backup_on_this_disk_is_no_copy() {
     assert_eq!(fixture.scan().projects(), ["home/.data/app"]);
     fixture.git("home/.data/app", &["push", "--quiet", "backup", "main"]);
     assert!(fixture.scan().projects().contains(&"home/.data/app".to_owned()));
+}
+
+/// Decision 50. Git can also be told to use another address than the one that is written down.
+#[test]
+fn a_copy_is_known_by_where_git_fetches_from() {
+    let fixture = Fixture::new();
+    fixture.repository("app", OWNER);
+    let original = fixture.path("app").display().to_string();
+    let network = "https://example.com/app.git";
+    for (name, remotes) in [
+        ("redirected", [("origin", network), ("second", network)]),
+        ("with-backup", [("backup", original.as_str()), ("second", original.as_str())]),
+        ("only-here", [("origin", original.as_str()), ("second", original.as_str())]),
+    ] {
+        let folder = format!("home/.data/{name}");
+        fixture.repository(&folder, OWNER);
+        for (remote, url) in remotes {
+            fixture.git(&folder, &["remote", "add", remote, url]);
+        }
+        fixture.git(&folder, &["config", &format!("url.{original}.insteadOf"), network]);
+    }
+    assert_eq!(fixture.scan().projects(), ["app", "home/.data/with-backup"]);
+}
+
+/// Decision 50. The other disk can be a drive with a backup.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_clone_of_a_repository_on_another_disk_is_no_copy() {
+    let fixture = Fixture::new();
+    let other = tempfile::tempdir_in("/dev/shm").unwrap();
+    fixture.repository("home/.data/app", OWNER);
+    let original = format!("file://{}", other.path().display());
+    fixture.git("home/.data/app", &["remote", "add", "origin", &original]);
+    assert_eq!(fixture.scan().projects(), ["home/.data/app"]);
+    drop(other);
+    assert_eq!(fixture.scan().projects(), [""; 0]);
+    // It was published later.
+    fixture.git("home/.data/app", &["remote", "add", "public", "https://example.com/app.git"]);
+    assert_eq!(fixture.scan().projects(), ["home/.data/app"]);
 }
 
 /// Decision 50. It has no row of its own, also when it has more than the original or outlives it.
@@ -732,10 +779,6 @@ fn scanning_changes_nothing_and_runs_nothing() {
     fixture.git("app", &["worktree", "add", "--quiet", "-b", "side", "../home/.data/side"]);
     fixture.cargo_target("app/target", 1);
     fixture.repository("home/.data/plugin", STRANGER);
-    fixture.write("home/.data/plugin/marked", "first\n");
-    fixture.git("home/.data/plugin", &["add", "marked"]);
-    fixture.git("home/.data/plugin", &["commit", "--quiet", "--message=second"]);
-    fixture.git("home/.data/plugin", &["update-index", "--assume-unchanged", "marked"]);
     fixture.write("home/.data/plugin/.gitattributes", "* filter=loud\n");
     let run = |what: &str| format!("touch {} && cat", fixture.path(what).display());
     for (setting, value) in [
@@ -771,8 +814,10 @@ fn scanning_changes_nothing_and_runs_nothing() {
     let before = fixture.state();
     let found = fixture.scan();
     assert_eq!(found.projects(), ["app"]);
-    let changed: Vec<_> = fixture.state().into_iter().filter(|file| !before.contains(file)).collect();
-    assert_eq!(changed, [""; 0]);
+    let after = fixture.state();
+    let differences =
+        after.iter().filter(|file| !before.contains(file)).chain(before.iter().filter(|file| !after.contains(file)));
+    assert_eq!(differences.collect::<Vec<_>>(), [""; 0]);
     let warned = |name: &str| found.scan.warnings.iter().any(|warning| warning.path == Some(fixture.path(name)));
     let are_warned = ["split", "sparse", "not-sparse-yet"].map(|name| warned(&format!("home/.data/{name}")));
     assert_eq!(are_warned, [true, true, false]);
