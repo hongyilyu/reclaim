@@ -320,6 +320,12 @@ impl Screen {
         if rows.laid_out(place, window, cx) {
             cx.notify();
         }
+        // A row that was scrolled away from under the pointer isn't drawn anymore, so it can't say that it was left.
+        let is_it = |row: &Row| matches!(row, Row::Part(key, _) if self.over_row.as_ref() == Some(key));
+        if self.over_row.is_some() && !self.page.has_in_view(is_it) {
+            self.over_row = None;
+            self.pointed(cx);
+        }
     }
 
     /// After the pointer moved to something else.
@@ -713,7 +719,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        data::{Contents, Finding, Selection},
+        data::{Contents, Finding, Part, Selection},
         shown::tests::{disk, part},
     };
 
@@ -733,7 +739,7 @@ mod tests {
     fn no_label_waits_once_the_ring_is_at_rest(cx: &mut TestAppContext) {
         cx.update(|cx| crate::init(cx).unwrap());
         // The second one can grow a lot once the first one is gone.
-        let sizes = |first| disk(1_000, 0, &[&[first, 200, 50]]);
+        let sizes = |first| disk(1_000, 0, &[&[first, 200, 35, 15]]);
         let screen = |window: &mut Window, cx: &mut Context<Screen>| {
             Screen::new(sizes(750), Rc::new(Nothing), View::Bubbles, window, cx)
         };
@@ -741,14 +747,16 @@ mod tests {
         let screen = window.root(cx).unwrap();
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         let draw = |cx: &mut VisualTestContext| cx.update(|window, cx| window.draw(cx).clear(cx));
+        let labels = |cx: &VisualTestContext| screen.read_with(cx, |screen, _| screen.labels.there_and_waiting());
         draw(&mut cx);
         cx.executor().advance_clock(Duration::from_secs(2));
         draw(&mut cx);
-        // Labels that fit for the first time, because the window got bigger, are there at once too.
+        assert_eq!(labels(&cx).0.len(), 3, "the smallest has no room yet");
+        // Labels that fit for the first time, because the window got bigger, are there at once too. This draws one
+        // frame, and another one would hide that a label waits.
         cx.simulate_resize(size(px(1_300.), px(900.)));
-        draw(&mut cx);
-        let (before, waiting) = screen.read_with(&cx, |screen, _| screen.labels.there_and_waiting());
-        assert!(before.len() > 1 && waiting.is_empty(), "{before:?} are there, and {waiting:?} wait at rest");
+        let (before, waiting) = labels(&cx);
+        assert!(before.len() == 4 && waiting.is_empty(), "{before:?} are there, and {waiting:?} wait at rest");
 
         cx.update(|window, cx| {
             screen.update(cx, |screen, cx| screen.show(sizes(1), Rc::new(Nothing), window, cx));
@@ -766,9 +774,16 @@ mod tests {
     #[gpui_kit::test]
     fn a_part_is_lifted_however_the_pointer_gets_to_it(cx: &mut TestAppContext) {
         cx.update(|cx| crate::init(cx).unwrap());
-        let mut disk = disk(100, 0, &[&[1]]);
+        let mut disk = disk(10_120, 0, &[&[1]]);
         let grows = || Some(Finding::GrowsBack);
-        disk.sections[0].units[0].contents = Contents::Parts(vec![part("a", 60, grows()), part("b", 40, grows())]);
+        let mut parts = vec![part("a", 6_000, grows()), part("b", 4_000, grows())];
+        // Another group above these in the list, so that there is a heading between them, and enough to scroll.
+        parts.push(part("c", 40, Some(Finding::YourCall(Vec::new()))));
+        parts.extend((0..80).map(|at| {
+            let finding = if at < 20 { Some(Finding::YourCall(Vec::new())) } else { grows() };
+            Part { key: format!("small {at}").into(), ..part("", 1, finding) }
+        }));
+        disk.sections[0].units[0].contents = Contents::Parts(parts);
         let window = cx.open_window(size(px(900.), px(680.)), |window, cx| {
             let mut screen = Screen::new(disk, Rc::new(Nothing), View::Bubbles, window, cx);
             cx.set_reduce_motion(true);
@@ -790,14 +805,33 @@ mod tests {
                 parts.filter(|part| part.pop > 0.).map(|part| part.key.to_string()).collect::<Vec<_>>()
             })
         };
-        let row = screen.read_with(&cx, |screen, _| {
-            let is_it = |at: &usize| matches!(screen.page.row(*at), Some(Row::Part(key, _)) if key == "b");
-            screen.page.list.bounds_for_item((0..9).find(is_it).unwrap()).unwrap().center()
-        });
+        let row = |cx: &VisualTestContext, part: &str| {
+            screen.read_with(cx, |screen, _| {
+                let is_it = |at: &usize| matches!(screen.page.row(*at), Some(Row::Part(key, _)) if key == part);
+                screen.page.list.bounds_for_item((0..99).find(is_it).unwrap()).unwrap().center()
+            })
+        };
+        let scroll = |cx: &mut VisualTestContext, by| {
+            screen.read_with(cx, |screen, _| screen.page.list.scroll_by(by));
+            for _ in 0..2 {
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+            }
+        };
+        let c = row(&cx, "c");
+        // The rows below have their real height once they were drawn.
+        scroll(&mut cx, px(500.));
+        let b = row(&cx, "b");
         // The ring has the 500 pixels on the left.
         assert_eq!(lifted(&mut cx, 470., 362.), ["a"]);
-        assert_eq!(lifted(&mut cx, row.x.into(), row.y.into()), ["b"]);
+        assert_eq!(lifted(&mut cx, b.x.into(), b.y.into()), ["b"]);
         assert_eq!(lifted(&mut cx, 470., 362.), ["a"]);
         assert!(lifted(&mut cx, 10., 60.).is_empty());
+
+        // The wheel takes the row far away, and the next heading comes under the pointer.
+        let down = row(&cx, "a").y - c.y - px(40.);
+        scroll(&mut cx, px(-500.));
+        assert_eq!(lifted(&mut cx, c.x.into(), c.y.into()), ["c"]);
+        scroll(&mut cx, px(500.) + down);
+        assert_eq!(screen.read_with(&cx, |screen, _| screen.over_row.clone()), None);
     }
 }

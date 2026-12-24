@@ -236,6 +236,11 @@ impl Rows {
         }
     }
 
+    /// Whether a row like this one can be seen.
+    pub(crate) fn has_in_view(&self, is_it: impl Fn(&Row) -> bool) -> bool {
+        self.rows.iter().position(is_it).is_some_and(|at| self.shows(at))
+    }
+
     fn running_step(&self) -> Option<usize> {
         self.rows.iter().position(|row| matches!(row, Row::Step(_, _, Progress::Now)))
     }
@@ -260,10 +265,9 @@ impl Rows {
         {
             return true;
         }
-        if !is_resized {
-            let has_started = |row: &Row| matches!(row, Row::Step(_, _, progress) if *progress != Progress::Waiting);
-            self.follows = self.rows.iter().rposition(has_started).is_none_or(|at| self.shows(at));
-        }
+        let has_started = |row: &Row| matches!(row, Row::Step(_, _, progress) if *progress != Progress::Waiting);
+        let shows_step = self.rows.iter().rposition(has_started).is_none_or(|at| self.shows(at));
+        self.follows = shows_step || (is_resized && self.follows);
         let scrolled_away = focused.or_else(|| self.current_at()).filter(|&at| !self.shows(at));
         if let Some(at) = scrolled_away {
             // A key would now do something that can't be seen, and the Tab key leads nowhere, because rows out of view

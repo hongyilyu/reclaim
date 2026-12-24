@@ -10,6 +10,8 @@
 //!   contain the character with the number 0.
 //! - No size is bigger than [`BIGGEST`], a plan has at least one step, and a run has one progress for each of them. The
 //!   screen checks this where the data comes in, so that a mistake somewhere else can't stop it.
+//! - A selection without parts is for a whole large folder. There is no recovery file for one, so the screen drops one
+//!   that comes with its plan.
 
 use std::path::PathBuf;
 
@@ -203,6 +205,14 @@ pub struct Selection {
     pub parts: Vec<SharedString>,
 }
 
+impl Selection {
+    /// Whether this is a large folder as a whole.
+    #[must_use]
+    pub fn is_whole_folder(&self) -> bool {
+        self.parts.is_empty()
+    }
+}
+
 /// What clearing something frees, in bytes.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Freed {
@@ -294,8 +304,7 @@ pub struct Plan {
     pub frees: Freed,
     /// Each change, in the order it is made. Writing the recovery file isn't one of them.
     pub steps: Vec<Step>,
-    /// The recovery file, if this action offers one. It is on until the user turns it off. There is none for a large
-    /// folder, and the screen drops one that comes with it.
+    /// The recovery file, if this action offers one. It is on until the user turns it off.
     pub recovery: Option<Recovery>,
     /// The user's own work that can't be brought back, and what else goes for good. With an empty list, the screen says
     /// that nothing here is work that exists only on this disk, so it has to be complete.

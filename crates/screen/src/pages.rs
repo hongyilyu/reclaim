@@ -246,8 +246,7 @@ fn plan_rows(shown: &Shown, confirmed: &Confirmed) -> Vec<Row> {
 
     rows.push(Row::Heading("What can't be undone".into()));
     let losses: Vec<_> = plan.losses.iter().filter(|loss| !(loss.recoverable && *write_recovery)).collect();
-    // Only a large folder is removed as a whole.
-    if request.selection.parts.is_empty() {
+    if request.selection.is_whole_folder() {
         let all_of_it = "The folder and everything in it. There is no recovery file for a large folder.";
         rows.push(Row::Bullet(all_of_it.into()));
     } else if losses.is_empty() {

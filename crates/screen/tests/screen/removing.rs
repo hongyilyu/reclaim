@@ -337,6 +337,21 @@ fn the_list_goes_along_with_the_steps_until_the_user_scrolls_away(cx: &mut TestA
 }
 
 #[gpui_kit::test]
+fn a_window_that_shows_the_current_step_again_goes_along_with_the_next_ones(cx: &mut TestAppContext) {
+    let mut test = Test::open(cx, "big", View::Bubbles);
+    let mut run = LongRun::start(&mut test);
+    run.follow(&mut test, 0..11);
+    let list = test.see("What will happen").bounds();
+    test.wheel(list.center(), 2_000.);
+    let has = |test: &mut Test, step: &str| test.labels().iter().any(|label| label.starts_with(step));
+    assert!(!has(&mut test, "Step 12, "));
+    test.resize(900., 1_050.);
+    test.wait();
+    assert!(test.starting("Step 12, ").visible() && !has(&mut test, "Step 18, "));
+    run.follow(&mut test, 11..17);
+}
+
+#[gpui_kit::test]
 fn a_smaller_list_still_goes_along_with_the_steps(cx: &mut TestAppContext) {
     let mut test = Test::open(cx, "big", View::Bubbles);
     let mut run = LongRun::start(&mut test);

@@ -212,29 +212,30 @@ impl State {
     /// Shows a plan. Returns whether the user still waited for it.
     pub(crate) fn planned(&mut self, id: RequestId, plan: Result<Plan, SharedString>) -> bool {
         let Some(open) = self.open_mut() else { return false };
-        // Without a step there is nothing to confirm, and there is no recovery file for a whole folder.
-        let is_folder = open.selected.is_empty();
+        let (Stage::Preparing(request) | Stage::Checking(_, request)) = &open.stage else { return false };
+        if request.id != id {
+            return false;
+        }
         let plan = plan.and_then(|plan| match plan {
+            // Without a step there is nothing to confirm.
             Plan { steps, .. } if steps.is_empty() => Err(NOTHING.into()),
-            plan if is_folder => Ok(Plan { recovery: None, ..plan }),
+            plan if request.selection.is_whole_folder() => Ok(Plan { recovery: None, ..plan }),
             plan => Ok(plan),
         });
         let (next, notice) = match (&open.stage, plan) {
-            (Stage::Preparing(request) | Stage::Checking(_, request), _) if request.id != id => return false,
-            (Stage::Preparing(request), Ok(plan)) => {
-                let write_recovery = plan.recovery.is_some();
-                (Stage::Confirming(Confirmed { request: request.clone(), plan, write_recovery }), None)
-            }
             // The title and the button say what the action is called, so that has to be the same too.
-            (Stage::Checking(confirmed, request), Ok(plan))
+            (Stage::Checking(confirmed, _), Ok(plan))
                 if (&plan, &request.action, &request.selection)
                     == (&confirmed.plan, &confirmed.request.action, &confirmed.request.selection) =>
             {
                 (Stage::Confirming(Confirmed { request: request.clone(), ..confirmed.clone() }), None)
             }
             (Stage::Checking(..), Ok(_)) => (Stage::Choosing, Some(CHANGED.into())),
-            (Stage::Preparing(_) | Stage::Checking(..), Err(reason)) => (Stage::Choosing, Some(text::message(&reason))),
-            _ => return false,
+            (_, Ok(plan)) => {
+                let write_recovery = plan.recovery.is_some();
+                (Stage::Confirming(Confirmed { request: request.clone(), plan, write_recovery }), None)
+            }
+            (_, Err(reason)) => (Stage::Choosing, Some(text::message(&reason))),
         };
         open.stage = next;
         self.notice = notice;
