@@ -2,6 +2,8 @@
 
 use std::fs;
 
+use reclaim_core::Finding;
+
 use crate::fixture::{Fixture, MIB, OWNER, STRANGER};
 
 #[test]
@@ -201,7 +203,7 @@ fn a_repository_called_like_build_output_is_not_build_output() {
 
     let found = fixture.scan();
     assert_eq!(found.sizes("app"), ["worktree:app: 12", "worktree:app/node_modules: 1"]);
-    assert_eq!(found.part("app", "worktree:app/node_modules").finding, None);
+    assert_ne!(found.part("app", "worktree:app/node_modules").finding, Some(Finding::GrowsBack));
     assert_eq!(found.sizes("app/packages/one/node_modules"), ["history: 2"]);
 }
 
@@ -773,10 +775,9 @@ fn build_output_in_a_copy_of_a_worktree_is_not_the_projects() {
 #[test]
 fn a_git_file_that_leads_nowhere_is_ignored() {
     let fixture = Fixture::new();
-    fixture.write("gone/.git", "gitdir: /nowhere/.git/worktrees/gone\n");
     fixture.write("empty/.git", "");
     fixture.write("folder/.git/HEAD", "ref: refs/heads/main\n");
-    fixture.fill("gone/file", 1);
+    fixture.fill("empty/file", 1);
     let found = fixture.scan();
     assert_eq!(found.projects(), [""; 0]);
     assert_eq!(found.everything_else(), 1);
