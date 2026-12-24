@@ -98,11 +98,13 @@ fn a_link_to_a_bundle_in_another_applications_folder_is_no_second_application() 
 /// The user can have made that folder for anything.
 #[test]
 fn a_bundle_in_a_linked_folder_is_listed() {
-    let fixture = Fixture::new();
-    fixture.bundle("home/builds/Editor.app", &information("com.example.editor"), 1);
-    fixture.link("Applications/Work", "home/builds");
-    fixture.fill("home/Library/Caches/com.example.editor/file", 2);
-    assert_eq!(fixture.on_macos().sizes("Applications/Work/Editor.app"), ["cache:identifier: 2"]);
+    for link in ["Applications/Work", "Applications", "home/Applications", "System/Applications"] {
+        let fixture = Fixture::new();
+        fixture.bundle("home/builds/Editor.app", &information("com.example.editor"), 1);
+        fixture.link(link, "home/builds");
+        fixture.fill("home/Library/Caches/com.example.editor/file", 2);
+        assert_eq!(fixture.on_macos().sizes(&format!("{link}/Editor.app")), ["cache:identifier: 2"], "{link}");
+    }
 }
 
 #[test]

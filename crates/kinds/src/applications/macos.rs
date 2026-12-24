@@ -10,7 +10,7 @@ use std::{
 use plist::Value;
 use reclaim_core::{Disk, Kind, Unit, read_file, text};
 
-use super::{Application, Evidence, NAME, Places, Role, drop_disputed, folders, is_name, known, list};
+use super::{Application, Evidence, NAME, Places, Role, drop_disputed, is_name, known, list};
 
 /// Finds applications the way macOS keeps them.
 pub struct OnMacos<'a> {
@@ -32,9 +32,11 @@ impl Kind for OnMacos<'_> {
 
     fn find(&self, disk: &Disk) -> Vec<Unit> {
         let places = Places::new(disk);
-        let folders =
-            [folders(disk.home(), USERS_APPLICATIONS), folders(Path::new(self.root), SYSTEMS_APPLICATIONS)].concat();
-        let mut bundles: Vec<_> = folders.iter().flat_map(|folder| bundles_in(folder)).collect();
+        let (home, root) = (disk.home(), Path::new(self.root));
+        // With their links, because a bundle behind one is only listed.
+        let folders = USERS_APPLICATIONS.iter().map(|folder| home.join(folder));
+        let folders = folders.chain(SYSTEMS_APPLICATIONS.iter().map(|folder| root.join(folder)));
+        let mut bundles: Vec<_> = folders.flat_map(|folder| bundles_in(&folder)).collect();
         // One of them can be a link to another, and then it isn't a second application.
         bundles.sort_by_key(|bundle| !is_no_link(bundle));
         let mut seen = HashSet::new();

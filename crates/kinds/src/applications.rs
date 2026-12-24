@@ -113,7 +113,7 @@ impl Application {
 
     fn add_known(&mut self, known: &Known, places: &Places) {
         for (role, folder) in known.own {
-            self.add(*role, Evidence::Known, places.find(folder, Metadata::is_dir));
+            self.add(*role, Evidence::Known, places.find_known(folder, Metadata::is_dir));
         }
     }
 
@@ -200,8 +200,8 @@ const SHARED: &[&str] = &[
     "color", "dict", "doc", "games", "info", "locale", "man", "misc", "nls", "ppd", "sgml", "terminfo", "tmac",
     "xml", "zoneinfo",
     // The desktop specifications, and services that every desktop has.
-    "Trash", "applications", "autostart", "backgrounds", "dbus-1", "dconf", "desktop-directories", "fonts", "icons",
-    "keyrings", "menus", "mime", "pulse", "session", "sounds", "systemd", "themes", "thumbnails", "wallpapers",
+    "Trash", "applications", "autostart", "backgrounds", "dbus-1", "dconf", "desktop-directories", "evolution", "fonts", "icons",
+    "keyrings", "mail", "menus", "mime", "pulse", "nv", "session", "sounds", "systemd", "themes", "thumbnails", "wallpapers",
     // What applications are made with, when they have no folder of their own. `var` is Flatpak's.
     "Electron", "electron", "com.github.Electron", "java", "love", "renpy", "unity3d", "var",
 ];
@@ -230,9 +230,17 @@ impl<'a> Places<'a> {
         Self { home, caches: cache_folders(disk), shared }
     }
 
+    /// Finds something by its name. A folder in the table, or around one, is no other application's, whether
+    /// the one in the table is here or not. It can hold the user's work.
+    fn find(&self, path: impl AsRef<Path>, is_right: fn(&Metadata) -> bool) -> Option<PathBuf> {
+        let mut known = KNOWN.iter().flat_map(|known| known.own);
+        let is_known = known.any(|(_, folder)| Path::new(folder).starts_with(&path));
+        (!is_known).then(|| self.find_known(path, is_right)).flatten()
+    }
+
     /// Finds something of the right type below the home folder. If a link leads there, also from a folder
     /// around it, it isn't the application's, because it can be the user's own files.
-    fn find(&self, path: impl AsRef<Path>, is_right: fn(&Metadata) -> bool) -> Option<PathBuf> {
+    fn find_known(&self, path: impl AsRef<Path>, is_right: fn(&Metadata) -> bool) -> Option<PathBuf> {
         let path = self.home.join(path);
         let is_right = fs::metadata(&path).is_ok_and(|metadata| is_right(&metadata));
         self.resolve(&path).filter(|target| is_right && *target == path)
