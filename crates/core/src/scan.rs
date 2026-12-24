@@ -7,7 +7,7 @@ use std::{
 };
 
 use crate::{
-    Disk, Error, Frees, Held, Holder, Kind, Progress, Rank, Unit, Warning,
+    Disk, Error, Frees, Held, Holder, Kind, Progress, Rank, Unit, Warning, Words,
     measure::{Claim, Claims, Plan, measure},
     text,
     walk::{Tree, find_names},
@@ -26,7 +26,7 @@ pub struct Options {
 
 /// What takes the space on a disk. It is plain data, and everything it can answer comes from its
 /// fields, so a saved scan answers the same questions.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Scan {
     /// The folder that was scanned, without symbolic links in its path.
     pub root: PathBuf,
@@ -56,6 +56,10 @@ pub struct Scan {
 pub struct FoundUnit {
     /// [`Kind::name`] of the kind that found it.
     pub kind: String,
+    /// [`Kind::words`] of that kind.
+    pub words: Words,
+    /// [`Kind::can_be_cleared`] of that kind.
+    pub can_be_cleared: bool,
     /// The unit as its kind described it, without parts that claim nothing on the scanned disk.
     pub unit: Unit,
     /// The number of its first part.
@@ -63,6 +67,13 @@ pub struct FoundUnit {
 }
 
 impl FoundUnit {
+    /// A unit that this kind found, whose first part has the number `first`.
+    #[must_use]
+    pub fn new(kind: &dyn Kind, unit: Unit, first: Holder) -> Self {
+        let (words, can_be_cleared) = (kind.words(), kind.can_be_cleared());
+        Self { kind: kind.name().to_owned(), words, can_be_cleared, unit, first }
+    }
+
     /// The numbers of its parts, in order.
     #[must_use]
     pub fn holders(&self) -> Range<Holder> {
@@ -100,13 +111,26 @@ pub struct LargeFile {
     pub holder: Holder,
 }
 
-/// The size of a disk.
+/// The biggest size there can be, in bytes. It is about a million GB, more than anybody's own disk has.
+pub const BIGGEST: u64 = 1 << 50;
+
+/// The size of a disk. Neither number is bigger than [`BIGGEST`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Space {
     /// All of it.
     pub size: u64,
     /// What the user can still fill.
     pub free: u64,
+}
+
+impl Space {
+    /// Some network file systems say that they are bigger than anything can be. What is used is right all
+    /// the same, so the rest is cut down.
+    fn new(size: u64, free: u64) -> Self {
+        let used = size.saturating_sub(free);
+        let size = size.min(BIGGEST);
+        Self { size, free: size.saturating_sub(used) }
+    }
 }
 
 /// A folder the scan couldn't read, or couldn't read all of.
@@ -236,9 +260,9 @@ pub fn scan(kinds: &[&dyn Kind], options: &Options, progress: &Arc<Progress>) ->
     let mut found = Vec::new();
     for kind in kinds {
         progress.check()?;
-        let mut units = kind.find(&disk);
+        let mut units = disk.doing(&format!("Looking at: {}", kind.name()), || kind.find(&disk));
         units.sort_by(|a, b| a.key.cmp(&b.key));
-        found.extend(units.into_iter().map(|unit| FoundUnit { kind: kind.name().to_owned(), unit, first: 0 }));
+        found.extend(units.into_iter().map(|unit| FoundUnit::new(*kind, unit, 0)));
     }
     progress.check()?;
 
@@ -323,5 +347,18 @@ fn claim(mut units: Vec<FoundUnit>, set_apart: Vec<PathBuf>, root: &Path) -> (Ve
 fn space_of(root: &Path) -> Result<Space, Error> {
     let disk = rustix::fs::statvfs(root)
         .map_err(|source| Error::Unreadable { path: root.to_path_buf(), source: source.into() })?;
-    Ok(Space { size: disk.f_blocks * disk.f_frsize, free: disk.f_bavail * disk.f_frsize })
+    let bytes = |blocks: u64| blocks.saturating_mul(disk.f_frsize);
+    Ok(Space::new(bytes(disk.f_blocks), bytes(disk.f_bavail)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_network_disk_that_claims_too_much_keeps_what_is_used() {
+        assert_eq!(Space::new(1_000, 300), Space { size: 1_000, free: 300 });
+        assert_eq!(Space::new(1 << 63, (1 << 63) - 5_000), Space { size: BIGGEST, free: BIGGEST - 5_000 });
+        assert_eq!(Space::new(u64::MAX, 0), Space { size: BIGGEST, free: 0 });
+    }
 }

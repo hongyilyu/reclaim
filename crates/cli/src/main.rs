@@ -89,7 +89,9 @@ fn scan_with_progress(options: &Options) -> Result<Scan> {
         let scanning = scope.spawn(|| scan(reclaim_kinds::ALL, options, &progress));
         while !scanning.is_finished() {
             let (found, measured) = (progress.found(), progress.measured());
-            if measured == 0 {
+            if let Some(doing) = progress.doing() {
+                eprint!("\r{found} files and folders found. {doing}\x1b[K");
+            } else if measured == 0 {
                 eprint!("\r{found} files and folders found\x1b[K");
             } else {
                 eprint!("\r{measured} of {found} files and folders measured\x1b[K");

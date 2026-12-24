@@ -1,4 +1,7 @@
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::{
+    Mutex, MutexGuard, PoisonError,
+    atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
+};
 
 use crate::Error;
 
@@ -8,6 +11,7 @@ pub struct Progress {
     cancelled: AtomicBool,
     found: AtomicU64,
     measured: AtomicU64,
+    doing: Mutex<Vec<String>>,
 }
 
 impl Progress {
@@ -32,6 +36,27 @@ impl Progress {
     #[must_use]
     pub fn measured(&self) -> u64 {
         self.measured.load(Relaxed)
+    }
+
+    /// What happens between the two walks, such as "Looking at: Git projects". Several things can happen at
+    /// once, and this is the one that started last.
+    #[must_use]
+    pub fn doing(&self) -> Option<String> {
+        self.all_doing().last().cloned()
+    }
+
+    pub(crate) fn during<T>(&self, what: &str, work: impl FnOnce() -> T) -> T {
+        self.all_doing().push(what.to_owned());
+        let done = work();
+        let mut doing = self.all_doing();
+        if let Some(at) = doing.iter().rposition(|other| other == what) {
+            doing.remove(at);
+        }
+        done
+    }
+
+    fn all_doing(&self) -> MutexGuard<'_, Vec<String>> {
+        self.doing.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(crate) fn add_found(&self, entries: usize) {

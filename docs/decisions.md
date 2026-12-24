@@ -102,6 +102,7 @@ A wrong match stays possible for a second program that no launcher names:
 |---|---|---|
 | 17 | A new kind is written in code and the app is recompiled. There are no user-defined kinds, configuration files or in-app editor for them. | Owner |
 | 18 | The interface for kinds must make that easy. Scanning, sizes, display, history and running actions are shared, and none of them know what Git is. | Owner |
+| 80 | A kind says what one of its units and several are called, what suggested and your call mean for it, and what its parts that grow back are called and when they do. A part says what it is, and has a place of its own for the evidence that it belongs to the unit (70). A kind whose units have no actions says so, and then nothing says what clearing them would free (46). | Default |
 
 ### The interface
 
@@ -111,11 +112,17 @@ Milestone 1 settled it. `crates/core` walks the disk and owns ownership, sizes a
 trait Kind: Sync {
     fn name(&self) -> &'static str;
 
+    /// How to talk about its units, such as "project" and "projects".
+    fn words(&self) -> Words;
+
     /// Names of files and folders to look for on the whole disk, such as `.git`.
     fn looks_for(&self) -> Vec<&'static str>;
 
     /// Every unit of this kind, with its parts.
     fn find(&self, disk: &Disk) -> Vec<Unit>;
+
+    /// Whether the user can clear anything of this kind.
+    fn can_be_cleared(&self) -> bool;
 
     /// What the user can do with the selected parts. Doesn't look at the disk.
     fn actions(&self, selected: &[Part]) -> Vec<Action>;
@@ -125,7 +132,7 @@ trait Kind: Sync {
 }
 ```
 
-`looks_for`, `actions` and `steps` return nothing unless a kind says otherwise. To add a kind, write its file, declare it in `crates/kinds/src/lib.rs`, and add one line to `ALL` there.
+`looks_for`, `actions` and `steps` return nothing unless a kind says otherwise, and `can_be_cleared` is true. To add a kind, write its file, declare it in `crates/kinds/src/lib.rs`, and add one line to `ALL` there.
 
 1. **A kind claims folders and never reports a size.** A `Part` lists the folders it claims. It can also claim a single file, such as a program, or nothing, as a branch does.
 2. **The deepest claim around a file wins.** This is how a worktree inside another program's folder counts under its project.
@@ -136,6 +143,8 @@ trait Kind: Sync {
 7. **Clearing a selection frees the bytes that only the selection holds.** It is always asked for the whole selection, and it has two numbers, what is certain and what is possible (38). A scan also keeps how many files it couldn't ask what they share, and how much they take (16).
 8. **Keys stay the same between scans.** A unit's key is unique in its kind, a part's key in its unit, and a large folder's key among large folders. A Git project's key is its Git folder, because that is the same for every checkout.
 9. **A kind changes nothing.** `find` and `steps` read the disk. A step is data for the shared runner, which milestone 5 builds. Actions and steps name no kind, so the core can offer an action for large folders.
+
+10. **A kind brings its own words** (80), and a part says what it is, such as "worktree". Whatever shows a scan finds them in it and doesn't have to know any kind.
 
 A scan walks the disk twice. The first walk finds the names that kinds look for, and the second measures what they claimed.
 

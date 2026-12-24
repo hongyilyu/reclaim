@@ -10,10 +10,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use reclaim_core::{Disk, Kind, Unit, read_file, text};
+use reclaim_core::{Disk, Kind, Unit, Words, read_file, text};
 
 use self::launchers::{Command, Launcher, has_name, is_in_path, without_home};
-use super::{Application, Evidence, Known, NAME, Places, Role, XDG, drop_disputed, folders, is_name, known, list};
+use super::{
+    Application, Evidence, Known, NAME, Places, Role, XDG, drop_disputed, folders, is_name, known, list, words,
+};
 
 /// Finds applications the way Linux keeps them.
 pub struct OnLinux<'a> {
@@ -133,6 +135,15 @@ struct Rivals<'a> {
 impl Kind for OnLinux<'_> {
     fn name(&self) -> &'static str {
         NAME
+    }
+
+    fn words(&self) -> Words {
+        words()
+    }
+
+    /// They have no actions (46).
+    fn can_be_cleared(&self) -> bool {
+        false
     }
 
     fn find(&self, disk: &Disk) -> Vec<Unit> {

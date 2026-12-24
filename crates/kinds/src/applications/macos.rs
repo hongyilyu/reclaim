@@ -8,9 +8,9 @@ use std::{
 };
 
 use plist::Value;
-use reclaim_core::{Disk, Kind, Unit, read_file, text};
+use reclaim_core::{Disk, Kind, Unit, Words, read_file, text};
 
-use super::{Application, Evidence, NAME, Places, Role, drop_disputed, is_name, known, list};
+use super::{Application, Evidence, NAME, Places, Role, drop_disputed, is_name, known, list, words};
 
 /// Finds applications the way macOS keeps them.
 pub struct OnMacos<'a> {
@@ -28,6 +28,15 @@ const PLACES: [(Role, &str); 3] =
 impl Kind for OnMacos<'_> {
     fn name(&self) -> &'static str {
         NAME
+    }
+
+    fn words(&self) -> Words {
+        words()
+    }
+
+    /// They have no actions (46).
+    fn can_be_cleared(&self) -> bool {
+        false
     }
 
     fn find(&self, disk: &Disk) -> Vec<Unit> {

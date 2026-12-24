@@ -12,6 +12,7 @@ use std::{
     os::unix::fs::{PermissionsExt, symlink},
 };
 
+use reclaim_core::Part;
 use reclaim_kinds::ALL;
 
 use crate::fixture::{Fixture, Found};
@@ -50,9 +51,9 @@ impl Found {
         self.units("Applications")
     }
 
-    fn names(&self, unit: &str) -> Vec<&str> {
+    fn names(&self, unit: &str) -> Vec<String> {
         let unit = self.unit(unit);
-        [&unit.unit.name].into_iter().chain(unit.unit.parts.iter().map(|part| &part.name)).map(String::as_str).collect()
+        [unit.unit.name.clone()].into_iter().chain(unit.unit.parts.iter().map(Part::title)).collect()
     }
 }
 

@@ -4,7 +4,7 @@ use std::{
     time::SystemTime,
 };
 
-use reclaim_core::{Finding, Freed, Holder, Part, Scan, text};
+use reclaim_core::{Finding, FoundUnit, Freed, Holder, Part, Scan, text};
 
 pub(crate) fn write(output: &mut String, scan: &Scan, with_parts: bool, selection: Option<Freed>) -> fmt::Result {
     let sizes = scan.sizes();
@@ -12,8 +12,9 @@ pub(crate) fn write(output: &mut String, scan: &Scan, with_parts: bool, selectio
     let mut rows = Vec::new();
     for found in &scan.units {
         let size = found.size(&sizes);
-        let place = found.unit.place.as_deref().map_or_else(|| found.kind.clone(), text);
-        let name = format!("{}  {place}", found.unit.name);
+        let frees = |holders: &[Holder]| if found.can_be_cleared { frees(holders) } else { String::new() };
+        let place = found.unit.place.as_deref().map(|place| format!("  {}", text(place))).unwrap_or_default();
+        let name = format!("{}  {}{place}", capitalized(&found.words.unit.one), found.unit.name);
         let mut lines = row(size, &frees(&found.holders().collect::<Vec<_>>()), &name);
         if with_parts {
             for (holder, part) in found.holders().zip(&found.unit.parts) {
@@ -63,6 +64,9 @@ pub(crate) fn write(output: &mut String, scan: &Scan, with_parts: bool, selectio
         writeln!(output, "The lines under \"(your call)\" say why the app doesn't suggest it and what it found.")?;
         writeln!(output, "They aren't a full list of what clearing it would lose.")?;
     }
+    if with_parts {
+        output.push_str(&meanings(&scan.units));
+    }
 
     if let Some(selection) = selection {
         writeln!(output, "\nClearing the selection frees {}.", freed(selection))?;
@@ -96,14 +100,9 @@ fn row(size: u64, frees: &str, name: &str) -> String {
 }
 
 fn part_rows(part: &Part, size: u64, frees: &str) -> String {
-    let finding = match &part.finding {
-        None => "",
-        Some(Finding::Suggested(_)) => "  (suggested)",
-        Some(Finding::YourCall(_)) => "  (your call)",
-        Some(Finding::GrowsBack) => "  (grows back)",
-    };
+    let finding = part.finding.as_ref().map(|finding| format!("  ({})", label(finding))).unwrap_or_default();
     let used = part.last_used.map(|time| format!("  used {}", ago(time))).unwrap_or_default();
-    let mut rows = row(size, frees, &format!("    {}{finding}{used}", part.name));
+    let mut rows = row(size, frees, &format!("    {}{finding}{used}", part.title()));
     let paths = part.paths.iter().map(|path| text(path));
     let reasons = match &part.finding {
         Some(Finding::Suggested(reasons) | Finding::YourCall(reasons)) => reasons.as_slice(),
@@ -113,6 +112,38 @@ fn part_rows(part: &Part, size: u64, frees: &str) -> String {
         rows += &format!("{:>10}  {:>24}        {line}\n", "", "");
     }
     rows
+}
+
+fn label(finding: &Finding) -> &'static str {
+    match finding {
+        Finding::Suggested(_) => "suggested",
+        Finding::YourCall(_) => "your call",
+        Finding::GrowsBack => "grows back",
+    }
+}
+
+/// What each kind means by the words in brackets, as far as they occur.
+fn meanings(units: &[FoundUnit]) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    for found in units {
+        for finding in found.unit.parts.iter().filter_map(|part| part.finding.as_ref()) {
+            let meaning = match finding {
+                Finding::Suggested(_) => found.words.suggested.unwrap_or_default(),
+                Finding::YourCall(_) => found.words.your_call,
+                Finding::GrowsBack => found.words.grows_back_when,
+            };
+            let line = format!("{}, {}: {meaning}\n", capitalized(&found.words.unit.many), label(finding));
+            if !lines.contains(&line) {
+                lines.push(line);
+            }
+        }
+    }
+    format!("\n{}", lines.concat())
+}
+
+fn capitalized(word: &str) -> String {
+    let mut characters = word.chars();
+    characters.next().map(|first| first.to_uppercase().chain(characters).collect()).unwrap_or_default()
 }
 
 /// How long ago something was. A clock that is wrong can put it in the future, and that counts as today.
@@ -163,7 +194,7 @@ mod tests {
     use std::{path::PathBuf, time::Duration};
 
     use reclaim_core::{
-        FoundUnit, Frees, Held, LargeFile, LargeFolder, Rank, Space, Unasked, Unit, Unreadable, Warning,
+        FoundUnit, Frees, Held, LargeFile, LargeFolder, Noun, Rank, Space, Unasked, Unit, Unreadable, Warning, Words,
     };
 
     use super::*;
@@ -173,13 +204,24 @@ mod tests {
         let part = |key: &str, rank, paths: &[&str], finding| Part {
             key: key.to_owned(),
             name: key.to_owned(),
+            what: Noun::new("folder", "folders"),
+            evidence: None,
             rank,
             paths: paths.iter().map(PathBuf::from).collect(),
             last_used: None,
             finding,
         };
-        let unit = |kind: &str, key: &str, place: Option<&str>, first, parts| FoundUnit {
+        let unit = |kind: &str, noun, key: &str, place: Option<&str>, first, parts| FoundUnit {
             kind: kind.to_owned(),
+            words: Words {
+                unit: noun,
+                share_of: "Of it",
+                suggested: Some("Done."),
+                your_call: "Think about it.",
+                grows_back: "Copies",
+                grows_back_when: "Made again.",
+            },
+            can_be_cleared: true,
             unit: Unit { key: key.to_owned(), name: key.to_owned(), place: place.map(PathBuf::from), parts },
             first,
         };
@@ -197,7 +239,10 @@ mod tests {
             root: "/".into(),
             is_whole_disk: true,
             space: Space { size: 20_000_000_000, free: 5_000_000_000 },
-            units: vec![unit("Git", "app", Some("/home/ada/app"), 0, project), unit("Caches", "Node", None, 2, cache)],
+            units: vec![
+                unit("Git", Noun::new("project", "projects"), "app", Some("/home/ada/app"), 0, project),
+                unit("Caches", Noun::new("language", "languages"), "Node", None, 2, cache),
+            ],
             large_folders: vec![LargeFolder {
                 key: "/home/ada/scratch".to_owned(),
                 path: "/home/ada/scratch".into(),
@@ -234,10 +279,10 @@ mod tests {
     4.9 GB                            Large file  /home/ada/video
     4.0 GB      2.0 GB, up to 3.0 GB  Large folder  /home/ada/scratch  (inside: app)
     1.1 GB                            Large file  /home/ada/film
-  450.0 MB                   50.0 MB  Node  Caches
+  450.0 MB                   50.0 MB  Language  Node
   450.0 MB                   50.0 MB      cache  (grows back)
                                             /home/ada/.npm
-  300.0 MB                  300.0 MB  app  /home/ada/app
+  300.0 MB                  300.0 MB  Project  app  /home/ada/app
   100.0 MB                  100.0 MB      checkout
                                             /home/ada/app
   200.0 MB                  200.0 MB      build  (grows back)
@@ -252,6 +297,9 @@ mod tests {
 \"Clearing it frees\" is less than the size where something else holds the same files.
 An amount after \"up to\" is rounded up.
 
+Projects, grows back: Made again.
+Languages, grows back: Made again.
+
 Clearing the selection frees 650.0 MB.
 
 Couldn't be read:
@@ -265,6 +313,22 @@ Warnings:
   Something to know
 ";
         assert_eq!(table, expected, "\n{table}");
+    }
+
+    /// Applications have no actions (46).
+    #[test]
+    fn what_can_not_be_cleared_says_what_it_is_and_not_what_it_frees() {
+        let mut scan = scan();
+        scan.units[1].can_be_cleared = false;
+        scan.units[1].unit.parts[0].evidence = Some("named like the tool".to_owned());
+        let mut table = String::new();
+        write(&mut table, &scan, true, None).unwrap_or_default();
+        let expected = "
+  450.0 MB                            Language  Node
+  450.0 MB                                cache, named like the tool  (grows back)
+";
+        assert!(table.contains(expected), "{table}");
+        assert!(table.contains("  300.0 MB                  300.0 MB  Project  app"), "{table}");
     }
 
     #[test]

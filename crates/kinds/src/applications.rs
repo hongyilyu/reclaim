@@ -13,7 +13,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use reclaim_core::{Disk, Finding, Kind, Part, Rank, Unit, text};
+use reclaim_core::{Disk, Finding, Kind, Noun, Part, Rank, Unit, Words, text};
 
 use crate::{git::checkout_around, language::cache_folders};
 
@@ -25,6 +25,17 @@ pub(crate) const HERE: &dyn Kind =
     if cfg!(target_os = "macos") { &OnMacos { root: "/" } } else { &OnLinux { root: "/" } };
 
 const NAME: &str = "Applications";
+
+fn words() -> Words {
+    Words {
+        unit: Noun::new("application", "applications"),
+        share_of: "Of app",
+        suggested: None,
+        your_call: "Only you know if you still need this.",
+        grows_back: "Caches",
+        grows_back_when: "Comes back as you use the application.",
+    }
+}
 
 #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
 enum Role {
@@ -89,6 +100,8 @@ fn known(name: &str) -> Option<&'static Known> {
     KNOWN.iter().find(|known| known.names.contains(&name))
 }
 
+const PROGRAM: Noun = Noun::new("program", "programs");
+
 struct Application {
     key: String,
     title: String,
@@ -137,22 +150,24 @@ impl Application {
             parts.entry((role, evidence)).or_default().push(path);
         }
         let part = |((role, evidence), paths)| {
-            let (role_key, role_name) = match role {
-                Role::Program => ("program", "Program"),
-                Role::Data => ("data", "Data"),
-                Role::Cache => ("cache", "Cache"),
+            let (role_key, name, what) = match role {
+                Role::Program => ("program", "Program", PROGRAM),
+                Role::Data => ("data", "Data", Noun::new("data folder", "data folders")),
+                Role::Cache => ("cache", "Cache", Noun::new("cache", "caches")),
             };
-            let (key, reason) = match evidence {
-                Evidence::Itself => ("itself", ""),
-                Evidence::Installed => ("installed", ", installed in a folder named like it"),
-                Evidence::ProgramName => ("program-name", ", named like the program"),
-                Evidence::EntryName => ("entry-name", ", named in its desktop entry"),
-                Evidence::Identifier => ("identifier", ", named by its bundle identifier"),
-                Evidence::Known => ("known", ", in a place known for this application"),
+            let (key, evidence) = match evidence {
+                Evidence::Itself => ("itself", None),
+                Evidence::Installed => ("installed", Some("installed in a folder named like it")),
+                Evidence::ProgramName => ("program-name", Some("named like the program")),
+                Evidence::EntryName => ("entry-name", Some("named in its desktop entry")),
+                Evidence::Identifier => ("identifier", Some("named by its bundle identifier")),
+                Evidence::Known => ("known", Some("in a place known for this application")),
             };
             Part {
                 key: format!("{role_key}:{key}"),
-                name: format!("{role_name}{reason}"),
+                name: name.to_owned(),
+                what,
+                evidence: evidence.map(str::to_owned),
                 rank: Rank::Application,
                 paths,
                 last_used: None,
@@ -164,6 +179,8 @@ impl Application {
         let unclaimed = (!programs.is_empty()).then(|| Part {
             key: "program:unclaimed".to_owned(),
             name: format!("Program, without a size of its own: {}", programs.join(", ")),
+            what: PROGRAM,
+            evidence: None,
             rank: Rank::Application,
             paths: Vec::new(),
             last_used: None,

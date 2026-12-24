@@ -12,6 +12,8 @@ pub(crate) fn of(scan: &Scan, selection: Option<Freed>) -> Value {
             json!({
                 "key": part_key(&found.kind, &found.unit.key, &part.key),
                 "name": part.name,
+                "what": part.what.one,
+                "evidence": part.evidence,
                 "paths": part.paths.iter().map(|path| text(path)).collect::<Vec<_>>(),
                 "size": sizes[holder],
                 "frees": freed(scan.frees(&[holder])),

@@ -7,13 +7,23 @@ use std::{
     io::Write,
     os::unix::fs::{MetadataExt, PermissionsExt, symlink},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
-use reclaim_core::{Disk, Error, Freed, Kind, LargeFolder, Options, Part, Progress, Rank, Scan, Unit, scan};
+use reclaim_core::{
+    Disk, Error, Freed, Kind, LargeFolder, Noun, Options, Part, Progress, Rank, Scan, Unit, Words, scan,
+};
 use tempfile::TempDir;
 
 const MIB: u64 = 1 << 20;
+const WORDS: Words = Words {
+    unit: Noun::new("unit", "units"),
+    share_of: "",
+    suggested: None,
+    your_call: "",
+    grows_back: "",
+    grows_back_when: "",
+};
 
 /// On the disk that holds the build, because /tmp often can't make clones.
 fn folder() -> TempDir {
@@ -33,6 +43,10 @@ impl Kind for Claims {
         "Claims"
     }
 
+    fn words(&self) -> Words {
+        WORDS
+    }
+
     fn looks_for(&self) -> Vec<&'static str> {
         vec!["wanted"]
     }
@@ -43,6 +57,8 @@ impl Kind for Claims {
         let part = |(key, rank, paths): &(&str, Rank, Vec<PathBuf>)| Part {
             key: (*key).to_owned(),
             name: (*key).to_owned(),
+            what: Noun::new("claim", "claims"),
+            evidence: None,
             rank: *rank,
             paths: paths.clone(),
             last_used: None,
@@ -639,6 +655,10 @@ impl Kind for Canceller {
         "Canceller"
     }
 
+    fn words(&self) -> Words {
+        WORDS
+    }
+
     fn looks_for(&self) -> Vec<&'static str> {
         self.0.cancel();
         Vec::new()
@@ -663,4 +683,40 @@ fn a_cancelled_scan_stops_and_has_no_result() {
     let canceller = Canceller(Arc::clone(&progress));
     assert!(matches!(scan(&[&canceller], &options, &progress), Err(Error::Cancelled)));
     assert!(progress.found() < folders, "the walk went on");
+}
+
+/// Notes what a scan says it is doing, before, during and after it waits for something.
+struct Waiter {
+    progress: Arc<Progress>,
+    said: Mutex<Vec<Option<String>>>,
+}
+
+impl Kind for Waiter {
+    fn name(&self) -> &'static str {
+        "Waiters"
+    }
+
+    fn words(&self) -> Words {
+        WORDS
+    }
+
+    fn find(&self, disk: &Disk) -> Vec<Unit> {
+        let note = || self.said.lock().unwrap().push(self.progress.doing());
+        note();
+        disk.doing("Asking someone", note);
+        note();
+        Vec::new()
+    }
+}
+
+#[test]
+fn a_scan_says_which_kind_is_at_work_and_what_it_waits_for() {
+    let root = folder();
+    write(&root.path().join("file"), MIB);
+    let waiter = Waiter { progress: Arc::default(), said: Mutex::default() };
+    let options = Options { folder: Some(root.path().to_path_buf()), home: root.path().to_path_buf(), threads: 1 };
+    scan(&[&waiter], &options, &waiter.progress).unwrap();
+    let said: Vec<_> = waiter.said.lock().unwrap().iter().flatten().cloned().collect();
+    assert_eq!(said, ["Looking at: Waiters", "Asking someone", "Looking at: Waiters"]);
+    assert_eq!(waiter.progress.doing(), None);
 }

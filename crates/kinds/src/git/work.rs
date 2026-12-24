@@ -7,7 +7,7 @@ use std::{
 };
 
 use rayon::prelude::*;
-use reclaim_core::{Disk, Finding, Part, Rank, text};
+use reclaim_core::{Disk, Finding, Noun, Part, Rank, text};
 
 use super::{
     command::{GitError, ask, no_answer},
@@ -113,6 +113,8 @@ pub(crate) fn examine(repository: &Repository, tools: &Tools, disk: &Disk) -> Kn
         Part {
             key: format!("branch:{name}"),
             name: format!("Branch {name}"),
+            what: Noun::new("branch", "branches"),
+            evidence: None,
             rank: Rank::Project,
             paths: Vec::new(),
             last_used: branch.log.as_ref().and_then(Log::last_used).max(branch.committed.and_then(time)),
