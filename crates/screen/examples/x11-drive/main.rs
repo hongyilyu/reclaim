@@ -1,6 +1,7 @@
 //! Sends real X11 input to a window on the current DISPLAY, and takes pictures of what the X server shows.
 //!
-//! `x11-drive TITLE` waits for the window and then reads one command per line. It answers `ok` or an error to each.
+//! `x11-drive TITLE` waits for the window and then reads one command per line. It answers `ok` to each, and ends at the
+//! first one that fails. It only works on the private display of `walk/display.sh`.
 //!
 //! ```text
 //! move X Y | click X Y [TIMES] | press X Y | release X Y | wheel X Y NOTCHES | key NAME [TIMES] | resize W H | shot FILE
@@ -38,16 +39,19 @@ mod linux {
 
     pub fn main() -> Result<()> {
         let title = std::env::args().nth(1).ok_or("missing window title")?;
+        let private = std::env::var_os("WALK_DISPLAY");
+        if private.is_none() || private != std::env::var_os("DISPLAY") {
+            return Err("run this inside walk/display.sh, so that it can't click on a real desktop".into());
+        }
         let (connection, screen) = x11rb::connect(None)?;
         let root = connection.setup().roots[screen].root;
         let window = wait_for_window(&connection, root, &title)?;
         let driver = Driver { connection, root, window };
         println!("ok");
         for line in std::io::stdin().lock().lines() {
-            match driver.run(&line?) {
-                Ok(()) => println!("ok"),
-                Err(error) => println!("error: {error}"),
-            }
+            let line = line?;
+            driver.run(&line).map_err(|error| format!("{line:?} didn't work: {error}"))?;
+            println!("ok");
         }
         Ok(())
     }

@@ -67,33 +67,47 @@ pub(crate) fn join(mut words: Vec<String>) -> String {
     if words.is_empty() { last } else { format!("{} and {last}", words.join(", ")) }
 }
 
-/// A name on one line, with nothing in it that hides or reorders what it says.
+/// Free space after something is freed. It says "up to" when part of that isn't certain.
+pub(crate) fn free_after(free: u64, freed: Freed) -> String {
+    let after = size(free.saturating_add(freed.at_most));
+    if freed.at_least == freed.at_most { after } else { format!("up to {after}") }
+}
+
+/// A name or a message on one line, with nothing in it that hides or reorders what it says.
 ///
 /// A file name can hold line breaks, and characters that make `gnp.exe` read as `exe.png`. Someone who is about to
 /// remove a file has to see its real name.
 pub(crate) fn name(name: &str) -> SharedString {
-    let shown = |c: char| match c {
-        '\n' | '\r' => '\u{23ce}',
-        '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => '\u{fffd}',
-        c if c.is_control() => '\u{fffd}',
-        c => c,
-    };
-    if name.is_empty() {
-        return "(no name)".into();
+    if name.trim().is_empty() {
+        return if name.is_empty() { "(no name)".into() } else { format!("\"{name}\"").into() };
     }
-    if name.chars().all(|c| shown(c) == c) {
-        return name.to_owned().into();
-    }
-    name.chars().map(shown).collect::<String>().into()
+    let mut shown = String::new();
+    name.chars().for_each(|c| push(&mut shown, c));
+    shown.into()
 }
 
-/// A path as people write it, with `~` for the home folder. Bytes that aren't text show as a question mark in a box.
-pub(crate) fn path(path: &Path, home: Option<&Path>) -> SharedString {
-    if let Some(inside) = home.and_then(|home| path.strip_prefix(home).ok()) {
-        let inside = inside.to_string_lossy();
-        return name(&if inside.is_empty() { "~".to_owned() } else { format!("~/{inside}") });
+/// A path as people write it, with `~` for the home folder. It is different for every path: bytes that aren't text are
+/// written as `\xFF`, and a backslash as `\u{5c}`.
+pub(crate) fn path(path: &Path, home: &Path) -> SharedString {
+    let (start, inside) = match path.strip_prefix(home) {
+        Ok(inside) if inside.as_os_str().is_empty() => return "~".into(),
+        Ok(inside) => ("~/", inside),
+        Err(_) => ("", path),
+    };
+    let mut shown = start.to_owned();
+    for chunk in inside.as_os_str().as_encoded_bytes().utf8_chunks() {
+        for c in chunk.valid().chars() {
+            if c == '\\' { shown.extend(c.escape_unicode()) } else { push(&mut shown, c) }
+        }
+        shown.extend(chunk.invalid().iter().map(|byte| format!("\\x{byte:02X}")));
     }
-    name(&path.to_string_lossy())
+    shown.into()
+}
+
+/// Adds a character, or its number if it would do something else than show itself.
+fn push(shown: &mut String, c: char) {
+    let turns = matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    if c.is_control() || turns { shown.extend(c.escape_unicode()) } else { shown.push(c) }
 }
 
 #[cfg(test)]
@@ -138,20 +152,28 @@ mod tests {
 
     #[test]
     fn a_name_cannot_hide_what_it_says() {
-        assert_eq!(name("two\nlines"), "two\u{23ce}lines");
-        assert_eq!(name("photo\u{202e}gnp.exe"), "photo\u{fffd}gnp.exe");
-        assert_eq!(name("bell\u{7}"), "bell\u{fffd}");
+        assert_eq!(name("two\nlines"), r"two\u{a}lines");
+        assert_eq!(name("photo\u{202e}gnp.exe"), r"photo\u{202e}gnp.exe");
         assert_eq!(name("👩‍💻 مشروع 项目"), "👩‍💻 مشروع 项目");
         assert_eq!(name(""), "(no name)");
     }
 
     #[test]
-    fn paths_are_short_and_survive_bytes_that_are_not_text() {
-        let home = Some(Path::new("/home/me"));
-        assert_eq!(path(Path::new("/home/me/dev/x"), home), "~/dev/x");
-        assert_eq!(path(Path::new("/home/me"), home), "~");
-        assert_eq!(path(Path::new("/home/meg"), home), "/home/meg");
-        assert_eq!(path(Path::new(OsStr::from_bytes(b"/tmp/a\xffb")), home), "/tmp/a\u{fffd}b");
+    fn paths_are_short_and_never_look_the_same() {
+        let shown = |bytes: &[u8]| path(Path::new(OsStr::from_bytes(bytes)), Path::new("/home/me"));
+        assert_eq!(shown(b"/home/me/dev/x"), "~/dev/x");
+        assert_eq!(shown(b"/home/me"), "~");
+        assert_eq!(shown(b"/home/meg"), "/home/meg");
+        assert_eq!(shown(b"/tmp/a\xffb"), r"/tmp/a\xFFb");
+        assert_eq!(shown(b"/tmp/a\xfeb"), r"/tmp/a\xFEb");
+        assert_eq!(shown(br"/tmp/a\xFFb"), r"/tmp/a\u{5c}xFFb");
+    }
+
+    #[test]
+    fn free_space_that_is_not_certain_is_not_promised() {
+        let (at_least, at_most) = (1_000_000_000, 3_000_000_000);
+        assert_eq!(free_after(10_000_000_000, Freed { at_least, at_most }), "up to 13.0 GB");
+        assert_eq!(free_after(10_000_000_000, Freed { at_least: at_most, at_most }), "13.0 GB");
     }
 
     #[test]

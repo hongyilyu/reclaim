@@ -13,7 +13,8 @@ server=$!
 trap 'kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true; rm -r "$folder"' EXIT
 read -r number <"$folder/number"
 
-export DISPLAY=":$number" XAUTHORITY="$folder/client"
+# x11-drive only sends input to this display, so it can't reach a real desktop.
+export DISPLAY=":$number" XAUTHORITY="$folder/client" WALK_DISPLAY=":$number"
 xauth -q -f "$XAUTHORITY" add "$DISPLAY" . "$cookie"
 export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
 export VK_DRIVER_FILES=$VK_ICD_FILENAMES

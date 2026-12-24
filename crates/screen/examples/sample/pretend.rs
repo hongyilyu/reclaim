@@ -2,8 +2,8 @@
 
 use gpui_kit::SharedString;
 use reclaim_screen::data::{
-    Action, Answers, Contents, Finding, Freed, Loss, Offer, Part, Plan, Progress, Recovery, Request, Run, RunResult,
-    Selection, Step, Target, UnitId,
+    Action, Answers, Confirmed, Contents, Finding, Freed, Loss, Offer, Part, Plan, Progress, Recovery, Request, Run,
+    RunResult, Selection, Step, Target, UnitId,
 };
 
 use crate::disks::{Facts, Sample, Together, Trouble};
@@ -15,6 +15,10 @@ const BRANCHES: &str = "delete branches";
 const CLEAR: &str = "clear";
 const EVERYTHING: &str = "everything";
 const FOLDER: &str = "remove folder";
+
+/// What the actions are for.
+const TREE: [&str; 1] = ["worktree"];
+const ALL: [&str; 4] = ["worktree", "branch", "build folder", "cache"];
 
 impl Answers for Sample {
     fn frees(&self, selection: &Selection) -> Freed {
@@ -38,26 +42,18 @@ impl Answers for Sample {
         if selection.unit.section == "applications" {
             return Vec::new();
         }
-        let action = |key: &'static str, name: String, frees: Freed| Action {
-            key: key.into(),
-            name: name.into(),
-            offer: Offer::Frees(frees),
-        };
         let parts = self.parts(selection);
+        let action = |key: &'static str, name: String, kinds: &[&str], frees: Freed| {
+            // What is known to be in the way is said before anybody asks for a plan.
+            let is_for = |part: Option<&Part>| part.is_none_or(|part| kinds.contains(&part.what.one.as_ref()));
+            let blocked = parts.iter().filter(|(part, _)| is_for(*part)).find_map(|(_, facts)| facts.blocked.clone());
+            let offer = blocked.map_or(Offer::Frees(frees), |reason| Offer::Blocked(reason.into()));
+            Action { key: key.into(), name: name.into(), offer }
+        };
         if selection.parts.is_empty() {
             let is_folder = self.unit(&selection.unit).is_some_and(|unit| matches!(unit, Contents::Folder { .. }));
-            return parts
-                .iter()
-                .filter(|_| is_folder)
-                .map(|(_, facts)| match &facts.blocked {
-                    Some(reason) => Action {
-                        key: FOLDER.into(),
-                        name: "Remove the folder".into(),
-                        offer: Offer::Blocked(reason.clone().into()),
-                    },
-                    None => action(FOLDER, "Remove the folder".to_owned(), self.frees(selection)),
-                })
-                .collect();
+            let remove = action(FOLDER, "Remove the folder".to_owned(), &[], self.frees(selection));
+            return if is_folder { vec![remove] } else { Vec::new() };
         }
 
         let of = |kind: &str| -> Vec<_> {
@@ -72,40 +68,42 @@ impl Answers for Sample {
         let mut actions = Vec::new();
         if [&trees, &branches, &of("build folder"), &of("cache")].iter().filter(|kind| !kind.is_empty()).count() > 1 {
             let all = self.frees(selection);
-            actions.push(action(EVERYTHING, "Remove everything selected".to_owned(), all));
+            actions.push(action(EVERYTHING, "Remove everything selected".to_owned(), &ALL, all));
         }
         if !trees.is_empty() {
             let (trees_named, theirs) = match trees.len() {
                 1 => ("1 worktree".to_owned(), "its branch"),
                 count => (format!("{count} worktrees"), "their branches"),
             };
-            let all = frees(&["worktree"]);
+            let all = frees(&TREE);
             if trees.iter().any(|(_, facts)| facts.branch.is_some()) {
-                actions.push(action(KEEP, format!("Remove {trees_named}, keep {theirs}"), all));
-                actions.push(action(REMOVE, format!("Remove {trees_named} and {theirs}"), all));
+                actions.push(action(KEEP, format!("Remove {trees_named}, keep {theirs}"), &TREE, all));
+                actions.push(action(REMOVE, format!("Remove {trees_named} and {theirs}"), &TREE, all));
             } else {
-                actions.push(action(REMOVE, format!("Remove {trees_named}"), all));
+                actions.push(action(REMOVE, format!("Remove {trees_named}"), &TREE, all));
             }
             let build = trees.iter().map(|(_, facts)| facts.build).sum();
             if build > 0 {
                 let build = Freed { at_least: build, at_most: build };
-                actions.push(action(BUILD, format!("Clear build output in {trees_named}"), build));
+                actions.push(action(BUILD, format!("Clear build output in {trees_named}"), &TREE, build));
             }
         }
         if !branches.is_empty() {
             let name = if branches.len() == 1 { "1 branch".to_owned() } else { format!("{} branches", branches.len()) };
-            actions.push(action(BRANCHES, format!("Delete {name}"), Freed::default()));
+            actions.push(action(BRANCHES, format!("Delete {name}"), &["branch"], Freed::default()));
         }
-        if !of("build folder").is_empty() {
-            actions.push(action(CLEAR, "Clear build output".to_owned(), frees(&["build folder"])));
-        }
-        match of("cache").len() {
-            0 => {}
-            1 => actions.push(action(CLEAR, "Clear this cache".to_owned(), frees(&["cache"]))),
-            _ => actions.push(action(CLEAR, "Clear these caches".to_owned(), frees(&["cache"]))),
+        for (kind, name) in [("build folder", "Clear build output"), ("cache", "Clear this cache")] {
+            let name = if of(kind).len() > 1 && kind == "cache" { "Clear these caches" } else { name };
+            if !of(kind).is_empty() {
+                actions.push(action(CLEAR, name.to_owned(), &[kind], frees(&[kind])));
+            }
         }
         actions
     }
+}
+
+fn branch_key(name: &str) -> SharedString {
+    format!("branch {name}").into()
 }
 
 fn add(a: Freed, b: Freed) -> Freed {
@@ -117,12 +115,62 @@ fn add(a: Freed, b: Freed) -> Freed {
 enum Change {
     /// The part goes.
     Gone,
-    /// The worktree goes and its branch stays.
+    /// The folder of a worktree goes. Its branch stays, at least until its own step.
     BranchStays,
-    /// The branch of a worktree goes, after the worktree itself.
+    /// The branch that a worktree left behind goes too.
     BranchToo,
     /// The part stays and loses its build output.
     Smaller,
+}
+
+/// A removal as it was confirmed. Newer data that comes in the meantime changes nothing about it.
+pub struct Job {
+    confirmed: Confirmed,
+    /// For each step the part it is about, what it does to it, and what goes wrong.
+    changes: Vec<(SharedString, Change, Option<Trouble>)>,
+}
+
+impl Job {
+    pub fn new(sample: &Sample, confirmed: &Confirmed) -> Self {
+        let unit = &confirmed.request.selection.unit;
+        let changes = sample.changes(&confirmed.request).into_iter().map(|(part, change, _)| {
+            let facts = sample.facts.get(&(unit.clone(), part.clone()));
+            let trouble = facts.and_then(|facts| facts.trouble.clone());
+            (part, change, trouble)
+        });
+        Self { confirmed: confirmed.clone(), changes: changes.collect() }
+    }
+
+    /// What becomes of a step of the plan.
+    pub fn carry_out(&self, step: usize) -> Progress {
+        match &self.changes[step].2 {
+            Some(Trouble::Skip(reason)) => Progress::Skipped(reason.clone().into()),
+            Some(Trouble::Fail(reason)) => Progress::Failed(reason.clone().into()),
+            None => Progress::Done,
+        }
+    }
+
+    /// Finishes a run, and changes the made-up disk to what it is afterwards. Only steps that worked count.
+    pub fn finish(&self, before: &Sample, run: &mut Run) -> Sample {
+        let mut after = before.clone();
+        let Confirmed { request, plan, .. } = &self.confirmed;
+        let mut freed = Freed::default();
+        for ((part, change, _), (step, progress)) in self.changes.iter().zip(&run.steps) {
+            if *progress == Progress::Done {
+                freed = add(freed, step.frees.unwrap_or_default());
+                after.change(&request.selection.unit, part, *change);
+            }
+        }
+        // Together the steps can free more than each of them alone.
+        if run.steps.iter().all(|(_, progress)| *progress == Progress::Done) {
+            freed = plan.frees;
+        }
+        after.disk.free = (after.disk.free + freed.at_most).min(after.disk.size);
+        let recovery = plan.recovery.as_ref().filter(|_| run.recovery == Some(Progress::Done));
+        let recovery = recovery.map(|file| file.path.clone());
+        run.result = Some(RunResult { freed, free: after.disk.free, recovery });
+        after
+    }
 }
 
 impl Sample {
@@ -200,7 +248,7 @@ impl Sample {
                 }
                 ("worktree", BUILD) => {}
                 ("worktree", _) => {
-                    let change = if action == KEEP { Change::BranchStays } else { Change::Gone };
+                    let change = if facts.branch.is_some() { Change::BranchStays } else { Change::Gone };
                     step(change, "Remove the folder", path(None), Some(self.frees(&alone)));
                     if let Some(branch) = facts.branch.filter(|_| action != KEEP) {
                         let target = Target::Named(branch.into());
@@ -219,16 +267,15 @@ impl Sample {
     /// The exact steps, or why they can't be worked out.
     pub fn plan(&self, request: &Request) -> Result<Plan, SharedString> {
         let parts = self.parts(&request.selection);
-        if let Some(reason) = parts.iter().find_map(|(_, facts)| facts.blocked.clone()) {
+        if let Some(reason) = parts.iter().find_map(|(_, facts)| facts.has_no_plan.clone()) {
             return Err(format!("The steps couldn't be worked out. {reason}").into());
         }
         let changes = self.changes(request);
-        let gone = |part: Option<&Part>| {
+        // What happens to a part, and whether its branch goes with it.
+        let change = |part: Option<&Part>| {
             let key = part.map_or_else(SharedString::default, |part| part.key.clone());
-            changes
-                .iter()
-                .find(|(changed, change, _)| *changed == key && *change != Change::BranchToo)
-                .map(|(_, change, _)| *change)
+            let changes = || changes.iter().filter(|(changed, ..)| *changed == key).map(|(_, change, _)| *change);
+            changes().next().map(|first| (first, changes().any(|change| change == Change::BranchToo)))
         };
         let is_folder = request.action.key == FOLDER;
         let mut losses = Vec::new();
@@ -239,11 +286,13 @@ impl Sample {
             }
         };
         for (part, facts) in &parts {
-            let Some(change) = gone(*part).filter(|change| *change != Change::Smaller) else { continue };
+            let Some((change, takes_branch)) = change(*part).filter(|(change, _)| *change != Change::Smaller) else {
+                continue;
+            };
             let name = part.map_or("a repository inside it", |part| part.name.as_ref());
             let count = |count: usize, one: &str| format!("{count} {one}{}", if count == 1 { "" } else { "s" });
             // A commit is safe as long as its branch stays.
-            if change == Change::Gone || facts.branch.is_none() {
+            if change == Change::Gone || takes_branch {
                 let what = format!("{} in {name}", count(facts.commits.len(), "commit"));
                 lose(what, facts.commits.clone(), !is_folder);
             }
@@ -260,7 +309,7 @@ impl Sample {
             note("The folder and everything in it. There is no recovery file for a large folder.");
         }
         let has = |test: &dyn Fn(&Part, &Facts) -> bool| {
-            parts.iter().any(|(part, facts)| part.is_some_and(|part| gone(Some(part)).is_some() && test(part, facts)))
+            parts.iter().any(|(part, facts)| part.is_some_and(|part| change(Some(part)).is_some() && test(part, facts)))
         };
         if has(&|part, facts| facts.build > 0 || part.what.one == "build folder") {
             note("Build output isn't saved. It comes back when you build again.");
@@ -271,7 +320,7 @@ impl Sample {
 
         let frees = match &request.action.offer {
             Offer::Frees(frees) => *frees,
-            Offer::Blocked(_) => Freed::default(),
+            Offer::Blocked(reason) => return Err(reason.clone()),
         };
         let is_git = matches!(request.action.key.as_ref(), KEEP | REMOVE | BRANCHES)
             || (request.action.key == EVERYTHING
@@ -288,44 +337,6 @@ impl Sample {
         })
     }
 
-    /// What goes wrong with a step.
-    fn trouble(&self, request: &Request, at: usize) -> Option<Trouble> {
-        let (key, ..) = self.changes(request).into_iter().nth(at)?;
-        self.facts.get(&(request.selection.unit.clone(), key))?.trouble.clone()
-    }
-
-    /// What becomes of a step. `at` counts the steps of the plan, without the recovery file.
-    pub fn carry_out(&self, request: &Request, at: usize) -> Progress {
-        match self.trouble(request, at) {
-            Some(Trouble::Skip(reason)) => Progress::Skipped(reason.into()),
-            Some(Trouble::Fail(reason)) => Progress::Failed(reason.into()),
-            None => Progress::Done,
-        }
-    }
-
-    /// Changes the made-up disk to what it is after a run. Only steps that worked count.
-    pub fn after(&self, request: &Request, run: &mut Run, wrote_recovery: Option<std::path::PathBuf>) -> Self {
-        let mut after = self.clone();
-        let skip = run.steps.len() - self.changes(request).len();
-        let mut freed = Freed::default();
-        for ((key, change, step), (_, progress)) in self.changes(request).into_iter().zip(&run.steps[skip..]) {
-            if *progress != Progress::Done {
-                continue;
-            }
-            freed = add(freed, step.frees.unwrap_or_default());
-            after.change(&request.selection.unit, &key, change);
-        }
-        // Together the steps can free more than each of them alone.
-        if run.steps.iter().all(|(_, progress)| *progress == Progress::Done)
-            && let Offer::Frees(all) = &request.action.offer
-        {
-            freed = *all;
-        }
-        after.disk.free = (after.disk.free + freed.at_most).min(after.disk.size);
-        run.result = Some(RunResult { freed, recovery: wrote_recovery });
-        after
-    }
-
     fn change(&mut self, id: &UnitId, key: &SharedString, change: Change) {
         let Some(section) = self.disk.sections.iter_mut().find(|section| section.key == id.section) else { return };
         if key.is_empty() {
@@ -334,10 +345,25 @@ impl Sample {
         }
         let Some(unit) = section.units.iter_mut().find(|unit| unit.key == id.unit) else { return };
         let Contents::Parts(parts) = &mut unit.contents else { return };
+        // By now, the branch of a worktree is a part of its own.
+        let branch = self.facts.get(&(id.clone(), key.clone())).and_then(|facts| facts.branch.clone());
+        let (key, change) = match (change, branch) {
+            (Change::BranchToo, Some(branch)) => (&branch_key(&branch), Change::Gone),
+            _ => (key, change),
+        };
         let Some(at) = parts.iter().position(|part| part.key == *key) else { return };
+        if change == Change::Gone {
+            // What it shared with another part is now only used there.
+            let shared = self.together.iter().position(|both| both.unit == *id && both.parts.contains(key));
+            if let Some(Together { parts: both, bytes, is_certain, .. }) = shared.map(|at| self.together.remove(at)) {
+                let other = both.into_iter().find(|part| part != key).unwrap_or_default();
+                let more = Freed { at_least: if is_certain { bytes } else { 0 }, at_most: bytes };
+                let facts = self.facts.entry((id.clone(), other)).or_default();
+                facts.frees = facts.frees.map(|frees| add(frees, more));
+            }
+        }
         let facts = self.facts.entry((id.clone(), key.clone())).or_default();
         match change {
-            Change::BranchToo => {}
             Change::Gone => {
                 // What other units still use of a cache stays.
                 let left =
@@ -357,7 +383,7 @@ impl Sample {
             Change::BranchStays => {
                 let mut branch = parts.remove(at);
                 let name = facts.branch.clone().unwrap_or_default();
-                branch.key = format!("branch {name}").into();
+                branch.key = branch_key(&name);
                 branch.name = name.into();
                 branch.what = reclaim_screen::data::Noun { one: "branch".into(), many: "branches".into() };
                 branch.heading = "Branches without a worktree".into();
@@ -367,6 +393,7 @@ impl Sample {
                 self.facts.insert((id.clone(), branch.key.clone()), kept);
                 parts.push(branch);
             }
+            Change::BranchToo => {}
         }
         if parts.is_empty() {
             let gone = id.unit.clone();
@@ -383,7 +410,13 @@ impl Sample {
                 let gone = section.units.remove(1);
                 later.disk.free += gone.size();
                 let mut new = gone;
+                let old = UnitId { section: section.key.clone(), unit: new.key.clone() };
                 new.key = format!("{} again", new.key).into();
+                let id = UnitId { section: section.key.clone(), unit: new.key.clone() };
+                let facts = std::mem::take(&mut later.facts).into_iter();
+                let moved =
+                    facts.map(|((unit, part), facts)| ((if unit == old { id.clone() } else { unit }, part), facts));
+                later.facts = moved.collect();
                 new.name = format!("new-{}", new.name).into();
                 if let Contents::Parts(parts) = &mut new.contents {
                     for part in parts {

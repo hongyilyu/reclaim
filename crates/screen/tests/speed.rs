@@ -31,22 +31,18 @@ impl Answers for Nothing {
     }
 }
 
+#[derive(Default)]
 struct Times(Vec<Duration>);
 
 impl Times {
-    fn of(count: usize, mut run: impl FnMut()) -> Self {
-        let mut times: Vec<_> = (0..count)
-            .map(|_| {
-                let start = Instant::now();
-                run();
-                start.elapsed()
-            })
-            .collect();
-        times.sort();
-        Self(times)
+    fn add(&mut self, run: impl FnOnce()) {
+        let start = Instant::now();
+        run();
+        self.0.push(start.elapsed());
     }
 
-    fn say(&self, what: &str) {
+    fn say(mut self, what: &str) {
+        self.0.sort();
         let (middle, worst) = (self.0[self.0.len() / 2], self.0[self.0.len() - 1]);
         println!("{what}: {middle:.1?} (worst of {} {worst:.1?})", self.0.len());
     }
@@ -62,8 +58,10 @@ fn speed() {
     );
     cx.update(gpui_kit::init);
     cx.update(|cx| reclaim_screen::init(cx)).unwrap();
-    for (name, view) in [("big", View::Bubbles), ("crowd", View::Bubbles), ("crowd", View::List)] {
-        let sample = disks::sample(name).unwrap();
+    let bubbles = ["big", "names", "crowd"].map(|name| (name, View::Bubbles));
+    for (name, view) in bubbles.into_iter().chain([("crowd", View::List)]) {
+        let (_, sample) = disks::DISKS.into_iter().find(|(disk, _)| *disk == name).unwrap();
+        let sample = sample();
         let screen = std::cell::RefCell::new(None);
         let start = Instant::now();
         let window: AnyWindowHandle = cx
@@ -76,16 +74,18 @@ fn speed() {
             .into();
         println!("\n{name} as {view:?}\nopen: {:.1?}", start.elapsed());
         let screen = screen.into_inner().unwrap();
-        let frame = |what: &str, cx: &mut HeadlessAppContext| {
-            let times = Times::of(60, || {
-                std::thread::sleep(Duration::from_millis(1));
-                cx.update_window(window, |_, window, cx| window.render_frame(cx)).unwrap();
-            });
+        // Draws frames for this long, with a pause between them that isn't measured.
+        let frames = |what: &str, ms, cx: &mut HeadlessAppContext| {
+            let (start, mut times) = (Instant::now(), Times::default());
+            while times.0.is_empty() || start.elapsed() < Duration::from_millis(ms) {
+                times.add(|| cx.update_window(window, |_, window, cx| window.render_frame(cx)).unwrap());
+                std::thread::sleep(Duration::from_millis(2));
+            }
             times.say(what);
         };
-        frame("a frame while it appears", &mut cx);
-        std::thread::sleep(Duration::from_millis(1_200));
-        frame("a frame at rest", &mut cx);
+        frames("the first frame", 0, &mut cx);
+        frames("a frame while it appears", 1_200, &mut cx);
+        frames("a frame at rest", 300, &mut cx);
         let press = |key: &str, cx: &mut HeadlessAppContext| {
             let start = Instant::now();
             cx.update_window(window, |_, window, cx| window.press(key, cx)).unwrap();
@@ -93,17 +93,19 @@ fn speed() {
         };
         press("home", &mut cx);
         press("enter", &mut cx);
-        frame("a frame while it opens", &mut cx);
+        frames("a frame while it opens", 700, &mut cx);
         press("escape", &mut cx);
-        frame("a frame while it closes", &mut cx);
-        let newer = Times::of(10, || {
+        frames("a frame while it closes", 700, &mut cx);
+        let (mut newer, mut after) = (Times::default(), Times::default());
+        for _ in 0..10 {
             let disk = sample.disk.clone();
             cx.update_window(window, |_, window, cx| {
-                screen.update(cx, |screen, cx| screen.show(disk, Rc::new(Nothing), window, cx));
-                window.render_frame(cx);
+                newer.add(|| screen.update(cx, |screen, cx| screen.show(disk, Rc::new(Nothing), window, cx)));
+                after.add(|| window.render_frame(cx));
             })
             .unwrap();
-        });
-        newer.say("newer data");
+        }
+        newer.say("taking newer data, with a place for every bubble");
+        after.say("the frame after it");
     }
 }

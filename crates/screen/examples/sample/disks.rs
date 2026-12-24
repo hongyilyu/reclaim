@@ -7,21 +7,24 @@ use reclaim_screen::data::{
     Contents, Disk, Finding, Freed, Hue, Noun, Part, Section, Unit, UnitId, Unreadable, Warning, Words,
 };
 
+/// The name of a disk and what makes it.
+type MadeUp = (&'static str, fn() -> Sample);
+
 /// The disks that can be opened by name.
-pub const NAMES: [&str; 13] = [
-    "big",
-    "full",
-    "many",
-    "crowd",
-    "no-space",
-    "one",
-    "giant",
-    "missing-kind",
-    "empty",
-    "names",
-    "trouble",
-    "folders",
-    "over",
+pub const DISKS: [MadeUp; 13] = [
+    ("big", big),
+    ("full", full),
+    ("many", many),
+    ("crowd", crowd),
+    ("no-space", no_space),
+    ("one", one),
+    ("giant", giant),
+    ("missing-kind", missing_kind),
+    ("empty", empty),
+    ("names", names),
+    ("trouble", trouble),
+    ("folders", folders),
+    ("over", over),
 ];
 
 /// A made-up disk, with what the pretend cleanup knows about its parts.
@@ -57,6 +60,8 @@ pub struct Facts {
     pub build: u64,
     /// Why it can't be removed.
     pub blocked: Option<String>,
+    /// Why the steps can't be worked out. Unlike what is in the way, that isn't known before.
+    pub has_no_plan: Option<String>,
     pub trouble: Option<Trouble>,
 }
 
@@ -69,25 +74,6 @@ pub enum Trouble {
 
 const GB: f64 = 1e9;
 const HOME: &str = "/home/robin";
-
-pub fn sample(name: &str) -> Option<Sample> {
-    Some(match name {
-        "big" => big(),
-        "full" => full(),
-        "many" => many(),
-        "crowd" => crowd(),
-        "no-space" => no_space(),
-        "one" => one(),
-        "giant" => giant(),
-        "missing-kind" => missing_kind(),
-        "empty" => empty(),
-        "names" => names(),
-        "trouble" => trouble(),
-        "folders" => folders(),
-        "over" => over(),
-        _ => return None,
-    })
-}
 
 /// The same numbers every time.
 struct Dice(u32);
@@ -104,7 +90,7 @@ impl Dice {
 
 /// Collects the units of a disk.
 struct Builder {
-    sections: [(Section, bool); 4],
+    sections: [Section; 4],
     facts: HashMap<(UnitId, SharedString), Facts>,
     together: Vec<Together>,
 }
@@ -129,8 +115,12 @@ fn home(path: &str) -> PathBuf {
 
 impl Builder {
     fn new() -> Self {
-        let section = |key: &'static str, name: &'static str, hue, words| {
-            (Section { key: key.into(), name: name.into(), hue, words, units: Vec::new() }, true)
+        let section = |key: &'static str, name: &'static str, hue, words| Section {
+            key: key.into(),
+            name: name.into(),
+            hue,
+            words,
+            units: Vec::new(),
         };
         Self {
             sections: [
@@ -186,7 +176,7 @@ impl Builder {
     }
 
     fn add(&mut self, section: usize, key: &str, name: &str, place: Option<PathBuf>, contents: Contents) -> UnitId {
-        let (section, _) = &mut self.sections[section];
+        let section = &mut self.sections[section];
         let id = UnitId { section: section.key.clone(), unit: key.to_owned().into() };
         section.units.push(Unit { key: id.unit.clone(), name: name.to_owned().into(), place, contents });
         id
@@ -261,8 +251,7 @@ impl Builder {
 
     /// Finishes a disk of this size, of which so much couldn't be read. What is left is free.
     fn disk(self, size: f64, unread: f64) -> Sample {
-        let sections = self.sections.into_iter().filter(|(_, is_there)| *is_there).map(|(section, _)| section);
-        let sections: Vec<_> = sections.collect();
+        let sections = Vec::from(self.sections);
         let used: u64 = sections.iter().flat_map(|section| &section.units).map(Unit::size).sum();
         let unreadable = |path: &str| Unreadable { path: path.into(), reason: "Permission denied".into() };
         let disk = Disk {
@@ -755,10 +744,12 @@ fn trouble() -> Sample {
     add("never-reached", 5., None);
     parts.push((part("main", "main folder", &WORKTREE, Some(2.), None, &[]), Facts::default()));
     b.parts(PROJECTS, name, Some(home("~/code/leaky-boat")), parts);
-    let unplugged = worktree("unplugged-drive", "on-a-usb-stick", 8., suggested("Merged 5 weeks ago"));
-    let blocked = Some("The drive it is on isn't connected.".to_owned());
-    let unplugged = (unplugged.0, Facts { blocked, ..unplugged.1 });
-    b.parts(PROJECTS, "unplugged-drive", Some(home("~/code/unplugged-drive")), vec![unplugged]);
+    let (part, facts) = worktree("unplugged-drive", "on-a-usb-stick", 8., suggested("Merged 5 weeks ago"));
+    let facts = Facts { blocked: Some("The drive it is on isn't connected.".to_owned()), ..facts };
+    b.parts(PROJECTS, "unplugged-drive", Some(home("~/code/unplugged-drive")), vec![(part, facts)]);
+    let (part, facts) = worktree("half-a-copy", "broken-index", 6., suggested("Merged 7 weeks ago"));
+    let facts = Facts { has_no_plan: Some("Git can't read the index of broken-index.".to_owned()), ..facts };
+    b.parts(PROJECTS, "half-a-copy", Some(home("~/code/half-a-copy")), vec![(part, facts)]);
     b.small_files(20.);
     b.disk(200., 6.)
 }
@@ -766,6 +757,8 @@ fn trouble() -> Sample {
 fn folders() -> Sample {
     let mut b = Builder::new();
     large_folders(&mut b, 1.);
+    // A large file that is inside one of the large folders is counted once, and both are shown.
+    b.file(9., "~/scratch/tests/out/core", "Last opened 3 weeks ago.");
     b.small_files(12.);
     b.disk(200., 6.)
 }
@@ -778,10 +771,5 @@ fn over() -> Sample {
     let mut sample = b.disk(500., 0.);
     sample.disk.free = bytes(90.);
     sample.disk.unreadable.clear();
-    sample.disk.warnings = vec![Warning {
-        path: None,
-        message: "The files add up to more than the disk says is used, so the rows add up to more than its size."
-            .into(),
-    }];
     sample
 }

@@ -2,17 +2,19 @@
 //!
 //! Arrow keys move through what can be used in it. The row they are on has the focus, so screen readers read it.
 
-use std::{collections::HashMap, hash::Hash, ops::Range};
+use std::{collections::HashMap, ops::Range};
 
 use gpui_kit::{App, FocusHandle, ListAlignment, ListOffset, ListState, Window, px};
 
-/// A list of rows. `R` is what a row shows, and `S` identifies a row that can be used.
-pub(crate) struct Rows<R, S> {
-    rows: Vec<R>,
+use crate::pages::{Row, Stop};
+
+/// A list of rows.
+pub(crate) struct Rows {
+    rows: Vec<Row>,
     /// For each row, what can be used in it.
-    stops: Vec<Option<(S, FocusHandle)>>,
+    stops: Vec<Option<(Stop, FocusHandle)>>,
     /// The row the Tab key leads to.
-    current: Option<S>,
+    current: Option<Stop>,
     pub list: ListState,
     /// The list as a whole. It has the focus when nothing in it can be used, so that keys still scroll it.
     pub focus: FocusHandle,
@@ -20,11 +22,11 @@ pub(crate) struct Rows<R, S> {
 
 /// What a list looked like when it was left.
 #[derive(Clone)]
-pub(crate) struct Kept<S> {
+pub(crate) struct Kept {
     scroll: ListOffset,
     /// The row at the top. Newer data can have it at another place.
-    top: Option<S>,
-    current: Option<S>,
+    top: Option<Stop>,
+    current: Option<Stop>,
 }
 
 /// Where a key leads.
@@ -70,7 +72,7 @@ impl Go {
 const ROW: f32 = 34.;
 const PAGE: usize = 10;
 
-impl<R, S: Clone + Eq + Hash> Rows<R, S> {
+impl Rows {
     pub(crate) fn new(cx: &App) -> Self {
         Self {
             rows: Vec::new(),
@@ -82,28 +84,30 @@ impl<R, S: Clone + Eq + Hash> Rows<R, S> {
     }
 
     /// Replaces all rows. Rows that are still there keep the focus.
-    pub(crate) fn set(&mut self, rows: Vec<R>, stop: impl Fn(&R) -> Option<S>, kept: Option<Kept<S>>, cx: &App) {
-        let mut old: HashMap<S, FocusHandle> = std::mem::take(&mut self.stops).into_iter().flatten().collect();
+    pub(crate) fn set(&mut self, rows: Vec<Row>, kept: Option<Kept>, cx: &App) {
+        let mut old: HashMap<Stop, FocusHandle> = std::mem::take(&mut self.stops).into_iter().flatten().collect();
         let stops = rows.iter().map(|row| {
-            let stop = stop(row)?;
+            let stop = row.stop()?;
             let focus = old.remove(&stop).unwrap_or_else(|| cx.focus_handle());
             Some((stop, focus))
         });
         self.stops = stops.collect();
         self.rows = rows;
 
+        let focus = self.stops.iter().map(|stop| stop.as_ref().map(|(_, focus)| focus.clone()));
         self.list = ListState::new(0, ListAlignment::Top, px(200.));
-        self.list.splice_focusable(0..0, self.stops.iter().map(|stop| stop.as_ref().map(|(_, focus)| focus.clone())));
+        self.list.splice_focusable(0..0, focus);
         self.list = self.list.clone().with_uniform_item_height(px(ROW));
-        self.current = kept.as_ref().and_then(|kept| kept.current.clone()).filter(|stop| self.find(stop).is_some());
-        if let Some(Kept { mut scroll, top, .. }) = kept {
+        let mut current = None;
+        if let Some(Kept { mut scroll, top, current: was }) = kept {
             scroll.item_ix = top.and_then(|top| self.find(&top)).unwrap_or(scroll.item_ix);
             self.list.scroll_to(scroll);
+            current = was.filter(|stop| self.find(stop).is_some());
         }
-        self.current = self.current.take().or_else(|| self.stops.iter().flatten().next().map(|(stop, _)| stop.clone()));
+        self.current = current.or_else(|| self.stops.iter().flatten().next().map(|(stop, _)| stop.clone()));
     }
 
-    pub(crate) fn kept(&self) -> Kept<S> {
+    pub(crate) fn kept(&self) -> Kept {
         let scroll = self.list.logical_scroll_top();
         let top = self.stops.get(scroll.item_ix).and_then(|stop| Some(stop.as_ref()?.0.clone()));
         Kept { scroll, top, current: self.current.clone() }
@@ -118,11 +122,11 @@ impl<R, S: Clone + Eq + Hash> Rows<R, S> {
         self.stops.iter().any(Option::is_some)
     }
 
-    pub(crate) fn row(&self, at: usize) -> Option<&R> {
+    pub(crate) fn row(&self, at: usize) -> Option<&Row> {
         self.rows.get(at)
     }
 
-    fn find(&self, stop: &S) -> Option<usize> {
+    fn find(&self, stop: &Stop) -> Option<usize> {
         self.stops.iter().position(|other| other.as_ref().is_some_and(|(other, _)| other == stop))
     }
 
@@ -133,7 +137,7 @@ impl<R, S: Clone + Eq + Hash> Rows<R, S> {
     }
 
     /// Makes a row the one the Tab key leads to.
-    pub(crate) fn choose(&mut self, stop: &S) {
+    pub(crate) fn choose(&mut self, stop: &Stop) {
         if self.find(stop).is_some() {
             self.current = Some(stop.clone());
         }
@@ -141,14 +145,8 @@ impl<R, S: Clone + Eq + Hash> Rows<R, S> {
 
     /// Focuses the row the Tab key leads to, or the whole list if nothing in it can be used.
     pub(crate) fn enter(&self, window: &mut Window, cx: &mut App) {
-        let current = self.current.as_ref().and_then(|stop| self.find(stop));
-        match current.and_then(|at| Some((at, self.stops[at].as_ref()?))) {
-            Some((at, (_, focus))) => {
-                self.reveal(at);
-                focus.focus(window, cx);
-            }
-            None => self.focus.focus(window, cx),
-        }
+        let current = self.current.as_ref().and_then(|stop| self.find(stop)).and_then(|at| self.stops[at].as_ref());
+        current.map_or(&self.focus, |(_, focus)| focus).focus(window, cx);
     }
 
     /// Follows a key to another row. Without one it scrolls.
@@ -163,6 +161,7 @@ impl<R, S: Clone + Eq + Hash> Rows<R, S> {
         if let Some(next) = next {
             self.current = self.stops[stops[next]].as_ref().map(|(stop, _)| stop.clone());
             self.enter(window, cx);
+            self.reveal(stops[next]);
             return;
         }
         let page = self.list.viewport_bounds().size.height * 0.9;
@@ -176,7 +175,7 @@ impl<R, S: Clone + Eq + Hash> Rows<R, S> {
         }
     }
 
-    /// Scrolls to the row the Tab key leads to, if something covers it now.
+    /// Scrolls to the row the Tab key leads to, if it can't be seen. What was just filled has to be laid out first.
     pub(crate) fn reveal_current(&self) {
         if let Some(at) = self.current.as_ref().and_then(|stop| self.find(stop)) {
             self.reveal(at);
@@ -184,18 +183,19 @@ impl<R, S: Clone + Eq + Hash> Rows<R, S> {
     }
 
     /// Scrolls to the first row like this.
-    pub(crate) fn reveal_row(&self, is_it: impl Fn(&R) -> bool) {
+    pub(crate) fn reveal_row(&self, is_it: impl Fn(&Row) -> bool) {
         if let Some(at) = self.rows.iter().position(is_it) {
             self.reveal(at);
         }
     }
 
     fn reveal(&self, at: usize) {
-        if self.list.bounds_for_item(at).is_some() || at == 0 {
-            self.list.scroll_to_reveal_item(at);
-        } else {
-            // It was never drawn, so its place is only a guess.
-            self.list.scroll_to(ListOffset { item_ix: at, offset_in_item: px(0.) });
+        let viewport = self.list.viewport_bounds();
+        match self.list.bounds_for_item(at) {
+            Some(row) if row.top() >= viewport.top() && row.bottom() <= viewport.bottom() => {}
+            Some(_) => self.list.scroll_to_reveal_item(at),
+            // It wasn't drawn yet, so its place is only a guess.
+            None => self.list.scroll_to(ListOffset { item_ix: at, offset_in_item: px(0.) }),
         }
     }
 

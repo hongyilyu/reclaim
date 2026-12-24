@@ -4,12 +4,13 @@ use std::{collections::HashMap, rc::Rc, time::Duration};
 
 use gpui_kit::{
     AnyElement, App, Context, EventEmitter, FocusHandle, FontWeight, IntoElement, KeyDownEvent, Pixels, Point, Render,
-    Role, SharedString, Subscription, TestSupportExt as _, Window, div, prelude::*, px, relative,
+    Role, ScrollHandle, SharedString, Size, Subscription, Window, div, prelude::*, px, relative,
 };
 
 use crate::{
     data::{Action, Answers, Disk, Event, Freed, Plan, Progress, RequestId, Run, UnitId, View},
     pages::{Page, Row, Stop},
+    panel::Which,
     ring::{Camera, Glide, Hit, Level, MOVE, Ring},
     rows::{Go, Kept, Rows},
     shown::{Group, Shown},
@@ -17,9 +18,11 @@ use crate::{
     state::{Back, Place, Stage, State},
     text,
     theme::{Appearance, SANS, Theme, fade},
-    widgets,
+    widgets::{self, ControlExt as _},
 };
 
+/// The smallest window that everything fits into. Don't let the user make it smaller.
+pub const SMALLEST: Size<Pixels> = Size { width: px(560.), height: px(600.) };
 /// How high the bar at the top is.
 pub(crate) const TITLE: f32 = 44.;
 const FADE: Duration = Duration::from_millis(240);
@@ -39,19 +42,23 @@ pub struct Screen {
     /// Where the ring was drawn last, if it is on the screen. The next movement starts there.
     pub(crate) drawn: Option<Camera>,
     pub(crate) ring_focus: FocusHandle,
+    /// Whether the ring had the keyboard in the last frame.
+    ring_had_focus: bool,
     /// The bubble the keyboard is on.
     pub(crate) cursor: Option<UnitId>,
     /// What the pointer is on, on the ring or in the list.
     pub(crate) hot: Option<Hit>,
     /// Where the pointer is on the stage.
     pub(crate) pointer: Option<Point<Pixels>>,
+    /// What the mouse button went down on. By the time it goes up, the ring can have moved.
+    pub(crate) pressed: Option<Hit>,
 
     /// The rows of the list, or of the opened unit.
-    pub(crate) page: Rows<Row, Stop>,
+    pub(crate) page: Rows,
     /// The rows of the plan or the result, when there is one.
-    pub(crate) dialog: Rows<Row, Stop>,
+    pub(crate) dialog: Rows,
     on_page: Page,
-    kept: HashMap<Page, Kept<Stop>>,
+    kept: HashMap<Page, Kept>,
     /// How far the page has appeared, and from how far on the right it comes.
     pub(crate) appears: Glide,
     pub(crate) appears_from: f32,
@@ -59,13 +66,16 @@ pub struct Screen {
     pub(crate) offered: Option<Offered>,
 
     focus: FocusHandle,
-    _appearance: Subscription,
+    _subscriptions: [Subscription; 2],
 }
 
 /// What the app says about the selection.
 pub(crate) struct Offered {
     pub frees: Freed,
-    pub actions: Vec<Action>,
+    pub actions: Vec<(Action, FocusHandle)>,
+    pub scroll: ScrollHandle,
+    /// The action that the keyboard is on.
+    focused: Option<usize>,
 }
 
 impl EventEmitter<Event> for Screen {}
@@ -75,6 +85,11 @@ impl Screen {
     pub fn new(disk: Disk, answers: Rc<dyn Answers>, view: View, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let now = cx.background_executor().now();
         let ring_focus = cx.focus_handle().tab_stop(true);
+        let subscriptions = [
+            cx.observe_window_appearance(window, |_, _, cx| cx.notify()),
+            // What had it is gone, such as a link that did its work.
+            cx.on_focus_lost(window, Self::enter),
+        ];
         let mut screen = Self {
             shown: Rc::new(Shown::new(disk)),
             answers,
@@ -85,9 +100,11 @@ impl Screen {
             labels: Labels::default(),
             drawn: None,
             ring_focus,
+            ring_had_focus: false,
             cursor: None,
             hot: None,
             pointer: None,
+            pressed: None,
             page: Rows::new(cx),
             dialog: Rows::new(cx),
             on_page: Page::Items(None),
@@ -96,7 +113,7 @@ impl Screen {
             appears_from: 0.,
             offered: None,
             focus: cx.focus_handle(),
-            _appearance: cx.observe_window_appearance(window, |_, _, cx| cx.notify()),
+            _subscriptions: subscriptions,
         };
         screen.aim(cx);
         screen.fill_page(cx);
@@ -111,14 +128,16 @@ impl Screen {
         let old = std::mem::replace(&mut self.shown, Rc::new(Shown::new(disk)));
         self.answers = answers;
         self.state.follow(&old, &self.shown, &*self.answers);
-        self.ask();
+        self.ask(cx);
         self.hot = None;
+        self.labels.forget_widths();
         self.aim(cx);
         self.fill_page(cx);
         self.fill_dialog(cx);
-        // What had the focus can be gone.
-        if before != (self.has_dialog(), Page::of(&self.state)) || window.focused(cx).is_none() {
+        if before != (self.has_dialog(), Page::of(&self.state)) {
             self.enter(window, cx);
+        } else if self.ring_focus.is_focused(window) {
+            self.put_cursor(window);
         }
         cx.notify();
     }
@@ -182,6 +201,7 @@ impl Screen {
         self.hot = None;
         self.pointer = None;
         self.drawn = None;
+        self.aim(cx);
         self.appear(0., cx);
         cx.emit(Event::ViewChanged(view));
         cx.notify();
@@ -192,20 +212,21 @@ impl Screen {
         self.moved(None, window, cx);
     }
 
-    pub(crate) fn go_to_section(&mut self, section: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if self.shown.sections[section].is_kind() {
-            self.state.go_to_section(&self.shown, section);
+    pub(crate) fn go_to_section(&mut self, key: &SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(section) = self.shown.section(key).map(|at| &self.shown.sections[at]) else { return };
+        if section.is_kind() {
+            self.state.go_to_section(key);
             self.moved(None, window, cx);
         } else {
-            self.go_to_item(self.shown.sections[section].items.start, window, cx);
+            self.go_to_item(&self.shown.items[section.items.start].id.clone(), window, cx);
         }
     }
 
-    pub(crate) fn go_to_item(&mut self, item: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let id = self.shown.items[item].id.clone();
+    pub(crate) fn go_to_item(&mut self, id: &UnitId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(item) = self.shown.item(id).filter(|_| !self.state.is_open(id)) else { return };
+        self.state.go_to_unit(item, &*self.answers);
         self.page.choose(&Stop::Item(id.clone()));
-        self.cursor = Some(id);
-        self.state.go_to_unit(&self.shown, item, &*self.answers);
+        self.cursor = Some(id.clone());
         self.moved(None, window, cx);
     }
 
@@ -221,15 +242,8 @@ impl Screen {
         self.state.toggle(part);
         self.page.choose(&Stop::Part(part.clone()));
         self.selection_changed(cx);
-        // What can be done with the selection takes space from the list, and could cover this part. That is known once
-        // the next frame is laid out.
-        cx.on_next_frame(window, |_, window, cx| {
-            cx.on_next_frame(window, |screen, _, cx| {
-                screen.page.reveal_current();
-                cx.notify();
-            });
-            cx.notify();
-        });
+        // What can be done with the selection takes space from the list, and could cover this part.
+        self.reveal_current(window, cx);
     }
 
     pub(crate) fn toggle_group(&mut self, group: Group, cx: &mut Context<Self>) {
@@ -244,7 +258,7 @@ impl Screen {
     }
 
     pub(crate) fn pick(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(request) = self.state.pick(&self.shown, action) {
+        if let Some(request) = self.state.pick(&self.shown, action, &*self.answers) {
             cx.emit(Event::Prepare(request));
             self.stage_changed(window, cx);
         }
@@ -276,7 +290,7 @@ impl Screen {
     fn moved(&mut self, closed: Option<UnitId>, window: &mut Window, cx: &mut Context<Self>) {
         self.hot = None;
         self.pointer = None;
-        self.ask();
+        self.ask(cx);
         self.aim(cx);
         self.fill_page(cx);
         self.fill_dialog(cx);
@@ -305,33 +319,77 @@ impl Screen {
             self.dialog.focus.focus(window, cx);
         } else if self.has_stage() && self.state.open().is_none() {
             self.ring_focus.focus(window, cx);
+            self.put_cursor(window);
         } else {
             self.page.enter(window, cx);
+            self.reveal_current(window, cx);
         }
     }
 
-    /// Moves the ring to what is open now, unless it is on its way there already.
+    /// Puts the keyboard on the first bubble, unless it is on one already or isn't used.
+    fn put_cursor(&mut self, window: &Window) {
+        if window.last_input_was_keyboard() && self.cursor_item().is_none() {
+            let first = self.bubbles().next();
+            self.cursor = first.map(|item| self.shown.items[item].id.clone());
+        }
+    }
+
+    /// Scrolls to the row that the keyboard is on. Where that is, is known once the next frame is laid out.
+    fn reveal_current(&self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.on_next_frame(window, |_, window, cx| {
+            cx.on_next_frame(window, |screen, _, cx| {
+                screen.page.reveal_current();
+                cx.notify();
+            });
+            cx.notify();
+        });
+    }
+
+    /// Scrolls to an action when the keyboard comes to it.
+    pub(crate) fn reveal_action(&mut self, window: &Window) {
+        let Some(offered) = &mut self.offered else { return };
+        let focused = offered.actions.iter().position(|(_, focus)| focus.is_focused(window));
+        if let Some(at) = focused.filter(|_| focused != offered.focused && window.last_input_was_keyboard()) {
+            offered.scroll.scroll_to_item(at);
+        }
+        offered.focused = focused;
+    }
+
+    /// Moves the ring to what is open now, unless it is on its way there already. A ring that isn't on the screen stays
+    /// as it is until it is, because finding a place for every bubble takes time.
     fn aim(&mut self, cx: &App) {
         let now = cx.background_executor().now();
         let level = self.state.level(&self.shown);
-        if self.ring.shows(&self.shown, level) {
+        if !self.has_stage() || self.ring.shows(&self.shown, level) {
             return;
         }
-        self.ring.aim(&self.shown, level, self.drawn, cx.reduce_motion(), now);
+        // It moves from where it was drawn last. If it wasn't, there is nothing to move from.
+        let is_still = cx.reduce_motion() || (self.drawn.is_none() && !self.ring.is_new());
+        self.ring.aim(&self.shown, level, self.drawn, is_still, now);
         self.stand_out_quietly(cx);
     }
 
     /// Asks what can be done with the selection. The answer stays until the selection or the data changes.
-    fn ask(&mut self) {
+    fn ask(&mut self, cx: &App) {
+        let old = self.offered.take().map_or_else(Vec::new, |offered| offered.actions);
         let selection = self.state.open().and_then(|open| open.selection(&self.shown));
-        self.offered = selection.map(|selection| Offered {
-            frees: self.answers.frees(&selection),
-            actions: self.answers.actions(&selection),
+        self.offered = selection.map(|selection| {
+            let actions = self.answers.actions(&selection).into_iter().map(|action| {
+                // The keyboard stays on an action that is still there.
+                let focus = old.iter().find(|(old, _)| old.key == action.key).map(|(_, focus)| focus.clone());
+                (action, focus.unwrap_or_else(|| cx.focus_handle().tab_stop(true)))
+            });
+            Offered {
+                frees: self.answers.frees(&selection),
+                actions: actions.collect(),
+                scroll: ScrollHandle::new(),
+                focused: None,
+            }
         });
     }
 
     fn selection_changed(&mut self, cx: &mut Context<Self>) {
-        self.ask();
+        self.ask(cx);
         self.stand_out(cx);
     }
 
@@ -365,10 +423,16 @@ impl Screen {
         let page = Page::of(&self.state);
         let left = std::mem::replace(&mut self.on_page, page.clone());
         let same = left == page;
-        self.kept.insert(left, self.page.kept());
         // An opened unit starts at its top, unless this only brings newer data.
-        let kept = self.kept.get(&page).filter(|_| same || matches!(page, Page::Items(_))).cloned();
-        self.page.set(crate::pages::rows(&self.shown, &self.state), Row::stop, kept, cx);
+        let kept = match &left {
+            _ if same => Some(self.page.kept()),
+            Page::Unit(_) => self.kept.get(&page).cloned(),
+            Page::Items(_) => {
+                self.kept.insert(left, self.page.kept());
+                self.kept.get(&page).cloned()
+            }
+        };
+        self.page.set(crate::pages::rows(&self.shown, &self.state), kept, cx);
         self.follow_scrolling(cx);
         if !same {
             // Going in comes from the right, and going back from the left.
@@ -387,14 +451,19 @@ impl Screen {
     fn fill_dialog(&mut self, cx: &mut Context<Self>) {
         let rows = crate::pages::dialog_rows(&self.shown, &self.state);
         let kept = (self.dialog.row(0) == rows.first()).then(|| self.dialog.kept());
-        self.dialog.set(rows, Row::stop, kept, cx);
+        self.dialog.set(rows, kept, cx);
     }
 
     pub(crate) fn room(&self, window: &Window) -> Room {
         let size = window.viewport_size();
-        let has_note = !self.shown.disk.warnings.is_empty() && self.ring.level == Level::Disk;
+        let has_note = !self.shown.disk.warnings.is_empty() && self.state.level(&self.shown) == Level::Disk;
         let below = if has_note { NOTE } else { 0. } + if self.state.notice.is_some() { NOTICE } else { 0. };
         Room::new(size.width.into(), size.height.into(), self.state.open().is_some(), below)
+    }
+
+    /// The role of something on the page. While a plan covers the page, screen readers don't find it.
+    pub(crate) fn role(&self, which: Which, role: Role) -> Option<Role> {
+        (which == Which::Dialog || !self.has_dialog()).then_some(role)
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -416,34 +485,31 @@ impl Screen {
     // The bar at the top
 
     fn title(&self, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let level = self.state.level(&self.shown);
-        let wide = window.viewport_size().width > px(620.);
-        let mut crumbs = vec![self.shown.disk.name.clone()];
-        let section = match (&self.state.place, level) {
-            (Place::Section(_), Level::Section(section)) => Some(section),
-            (Place::Unit(open), _) if open.from_section => self.shown.section(&open.id.section),
-            _ => None,
+        let width = window.viewport_size().width;
+        // Each name with the section it leads to. Without one it leads to the disk.
+        let mut crumbs = vec![(self.shown.disk.name.clone(), None)];
+        let section = match &self.state.place {
+            Place::Disk => None,
+            Place::Section(key) => Some(key),
+            Place::Unit(open) => open.from_section.then_some(&open.id.section),
         };
-        crumbs.extend(section.map(|section| self.shown.sections[section].name.clone()));
-        if let (Place::Unit(_), Level::Item(item)) = (&self.state.place, level) {
-            crumbs.push(self.shown.items[item].name.clone());
+        let section = section.and_then(|key| self.shown.section(key)).map(|at| &self.shown.sections[at]);
+        crumbs.extend(section.map(|section| (section.name.clone(), Some(section.key.clone()))));
+        let item = self.state.open().and_then(|open| self.shown.item(&open.id));
+        crumbs.extend(item.map(|item| (item.name.clone(), None)));
+        // A narrow window only has room for the last step back.
+        if width <= px(760.) {
+            crumbs.drain(..crumbs.len().saturating_sub(2));
         }
 
-        let last = crumbs.len() - 1;
+        let count = crumbs.len();
         let locked = self.state.is_locked();
-        let crumbs = crumbs.into_iter().enumerate().map(|(at, name)| {
-            let is_here = at == last || locked;
-            let crumb = if is_here {
-                div()
-                    .id(("crumb", at))
-                    .role(Role::Label)
-                    .aria_label(name.clone())
-                    .test_support()
+        let crumbs = crumbs.into_iter().enumerate().map(|(at, (name, leads_to))| {
+            let is_last = at + 1 == count;
+            let crumb = if is_last || locked {
+                widgets::told(("crumb", at), Role::Label, name.clone())
                     .px(px(7.))
-                    .when(at == last, |crumb| crumb.font_weight(FontWeight::BOLD))
-                    .truncate()
-                    .child(name)
-                    .into_any_element()
+                    .when(is_last, |crumb| crumb.font_weight(FontWeight::BOLD))
             } else {
                 let ink = theme.ink;
                 widgets::button(("crumb", at), name.clone(), theme)
@@ -451,15 +517,16 @@ impl Screen {
                     .rounded(px(6.))
                     .text_color(theme.ink2)
                     .hover(move |style| style.bg(fade(ink, 0.1)).text_color(ink))
-                    .child(div().truncate().child(name))
-                    .on_click(cx.listener(move |screen, _, window, cx| match section.filter(|_| at == 1) {
+                    .on_press(cx, move |screen, window, cx| match &leads_to {
                         Some(section) => screen.go_to_section(section, window, cx),
                         None => screen.go_to_disk(window, cx),
-                    }))
-                    .into_any_element()
+                    })
             };
+            let crumb = crumb.min_w_0().overflow_hidden().child(div().truncate().child(name));
             let dot = (at > 0).then(|| div().size(px(5.)).flex_none().rounded_full().bg(fade(theme.ink2, 0.55)));
-            div().flex().items_center().gap(px(6.)).min_w_0().children(dot).child(crumb)
+            let crumb = div().flex().items_center().gap(px(6.)).children(dot).child(crumb);
+            // A long name in front leaves room for the ones after it.
+            if is_last { crumb.flex_1().min_w_0() } else { crumb.flex_none().max_w(relative(1.2 / count as f32)) }
         });
 
         div()
@@ -475,7 +542,7 @@ impl Screen {
             .bg(theme.ground)
             .child(div().flex_1().min_w_0().flex().items_center().gap(px(6.)).overflow_hidden().children(crumbs))
             .child(self.view_toggle(theme, cx))
-            .child(self.free_space(theme, wide))
+            .child(self.free_space(theme, width > px(620.)))
             .into_any_element()
     }
 
@@ -490,7 +557,7 @@ impl Screen {
                 .text_color(theme.ink2)
                 .when(picked, |choice| choice.bg(theme.toggle).text_color(theme.ink).font_weight(FontWeight::SEMIBOLD))
                 .child(name)
-                .on_click(cx.listener(move |screen, _, _, cx| screen.set_view(view, cx)))
+                .on_press(cx, move |screen, _, cx| screen.set_view(view, cx))
         };
         div()
             .id("view")
@@ -500,37 +567,31 @@ impl Screen {
             .flex_none()
             .p(px(2.))
             .rounded_full()
-            .bg(fade(theme.ink, 0.09))
+            .bg(theme.track)
             .child(choice(View::Bubbles, "Bubbles", cx))
             .child(choice(View::List, "List", cx))
     }
 
     /// The free space, and what it would be after removing what is selected.
     fn free_space(&self, theme: &Theme, wide: bool) -> impl IntoElement + use<> {
-        let free = self.shown.disk.free;
+        // Newer data comes a bit later than the result of a removal.
+        let free = match self.state.open().map(|open| &open.stage) {
+            Some(Stage::Finished(_, _, result)) => result.free,
+            _ => self.shown.disk.free,
+        };
+        let now = text::size(free);
+        let after = self.would_free().filter(|freed| freed.at_most > 0).map(|freed| text::free_after(free, freed));
+        let of = format!("free of {}", text::size(self.shown.disk.size));
+        let says = match &after {
+            Some(after) => format!("{now} free, {after} after this"),
+            None => format!("{now} {of}"),
+        };
         let bold = |text: String| div().font_weight(FontWeight::BOLD).text_color(theme.ink).child(text);
-        let line = div()
-            .id("free")
-            .role(Role::Status)
-            .test_support()
-            .flex()
-            .flex_none()
-            .gap(px(4.))
-            .text_color(theme.ink2)
-            .child(bold(text::size(free)));
-        match self.would_free().filter(|freed| freed.at_most > 0) {
-            Some(freed) => {
-                let after = text::size(free + freed.at_most);
-                let up_to = if freed.at_least < freed.at_most { "up to " } else { "" };
-                line.aria_label(format!("{} free, {up_to}{after} after this", text::size(free)))
-                    .child(format!("free, {up_to}"))
-                    .child(bold(after))
-                    .child("after this")
-            }
-            None => {
-                let of = format!("free of {}", text::size(self.shown.disk.size));
-                line.aria_label(format!("{} {of}", text::size(free))).child(if wide { of } else { "free".to_owned() })
-            }
+        let line = widgets::told("free", Role::Status, says);
+        let line = line.flex().flex_none().gap(px(4.)).text_color(theme.ink2).child(bold(now));
+        match after {
+            Some(after) => line.child("free,").child(bold(after)).child("after this"),
+            None => line.child(if wide { of } else { "free".to_owned() }),
         }
     }
 
@@ -553,6 +614,12 @@ impl Render for Screen {
         if self.appears.moves(now) || (self.has_stage() && self.ring.moves(now)) {
             window.request_animation_frame();
         }
+        // The Tab key leads here. The first bubble shows that it did.
+        let ring_has_focus = self.ring_focus.is_focused(window);
+        if ring_has_focus && !self.ring_had_focus {
+            self.put_cursor(window);
+        }
+        self.ring_had_focus = ring_has_focus;
         let theme = self.theme(window);
         let stage = self.has_stage().then(|| self.stage(&theme, window, cx));
         let panel = self.panel(&theme, window, cx);

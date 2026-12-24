@@ -31,7 +31,7 @@ const CELL: f32 = 2. / CELLS as f32;
 /// Places a circle for each wish. A circle for all of `whole` would cover this share of the ring's inside: `fill`.
 ///
 /// Every circle uses the same scale. If they don't fit at the scale that `fill` asks for, all of them shrink. None of
-/// them covers what is `taken`.
+/// them covers what is `taken`. Only dots that find no room among thousands of others cover something.
 pub(crate) fn pack(wishes: &[Wish], whole: u64, fill: f32, taken: Option<Circle>) -> Vec<Circle> {
     let mut order: Vec<usize> = (0..wishes.len()).collect();
     order.sort_by_key(|&at| std::cmp::Reverse(wishes[at].size));
@@ -52,7 +52,9 @@ fn place(wishes: &[Wish], order: &[usize], scale: f32, taken: Option<Circle>) ->
         let Wish { size, angle } = wishes[at];
         let r = ((size as f32).sqrt() * scale).max(SMALLEST);
         let reach = (0.9 - r).max(0.);
-        let circle = room.nearest(reach * angle.sin(), -reach * angle.cos(), r)?;
+        let (x, y) = (reach * angle.sin(), -reach * angle.cos());
+        // Making everything smaller wouldn't make a dot smaller, so it can't wait for that.
+        let circle = room.nearest(x, y, r).or_else(|| (r <= SMALLEST).then_some(Circle { x, y, r }))?;
         room.take(circle);
         circles[at] = circle;
     }
@@ -204,6 +206,16 @@ mod tests {
     fn a_full_disk_with_1500_projects_fits() {
         let sizes: Vec<u64> = (1..=1_500).map(|at| 40_000_000_000 / (at * at / 40 + 1)).collect();
         check(&sizes, 0);
+    }
+
+    #[test]
+    fn more_units_than_there_is_room_for_dots_still_get_a_place() {
+        let mut sizes = vec![1; 20_000];
+        sizes[0] = 10_000_000;
+        let (wishes, whole) = wishes(&sizes, 0);
+        let circles = pack(&wishes, whole, 0.583, None);
+        assert_eq!(circles.len(), 20_000);
+        assert!(circles[0].r > 0.7, "dots don't make the others smaller");
     }
 
     #[test]

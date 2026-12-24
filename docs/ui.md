@@ -11,10 +11,13 @@ What the main screen shows and how it behaves. **Owner** means the project's own
 | An exact ring shows each share of the disk, with the bubbles inside it next to their slice. Opening something turns its slice into the whole ring, and going back reverses it. | Owner |
 | Free space is the empty part of the ring, with its number written there. It is not a bubble. | Owner |
 | What couldn't be read, or what the file system uses, has a striped slice, a bubble that looks empty, and its own row in the list. Opening it explains it, and names the folders and warnings of the scan. Nothing in it can be selected. The screen works its size out itself, as what is left of the disk. | Default |
+| If the files and the free space add up to more than the size of the disk, the note about the scan says so. Percentages stay shares of the disk, and only the slices get a bit too small. | Default |
 | An opened project has three groups: suggested, your call and build output. Build output is separate because it comes back when you build, but it isn't finished work. Suggested always means the work is done. | Owner |
 | A project opened from the bubbles keeps its ring next to the list of its parts. In a window of up to 620 pixels, the list is below the ring. | Owner |
-| Large folders that no project, application or cache owns are shown by name in everything else, like large single files. Names repeat, so the path is always shown with them. | Owner |
-| Bubbles compare by area with all others at the same level. If they don't fit, all of them shrink. One smaller than about a pixel is drawn as a dot. | Default |
+| Large folders that no project, application or cache owns are shown by name in everything else, like large single files. Their path is always shown with them. | Owner |
+| A large folder or file starts with the folder it is in, such as `tests/out`, if its own name says little: when another one has the same name, when it is shorter than 5 characters, or when it only has digits. More folders are added until no two names are the same. This is its name everywhere: in its bubble, as the heading, and in the lists. | Owner |
+| Names, paths and messages from the disk are never cut in a plan. Characters that would hide or reorder text are written as their number, such as `\u{a}` for a line break. | Default |
+| Bubbles compare by area with all others at the same level. If they don't fit, all of them shrink. One smaller than about a pixel is drawn as a dot, and only dots that find no room among thousands of others cover something. | Default |
 | Slices thinner than about a pixel are drawn together, a little lighter. | Default |
 
 ## The list
@@ -40,30 +43,32 @@ What the main screen shows and how it behaves. **Owner** means the project's own
 | Large single files can only be viewed. | Owner |
 | Turning off the recovery file counts for that one removal. The next one starts with it on again. | Owner |
 | With the recovery file turned off, the list of what can't be undone names each commit, uncommitted change and `.env` file that would be lost. Ignored files that the recovery file doesn't hold are always named. | Owner |
-| The result says what became of each step: done, left out, didn't work, or not started. | Default |
-| The second click of a double click never opens, picks or confirms anything. It was meant for what was there before. | Default |
-| When newer data arrives, what is open and selected stays. If parts in a plan changed, the plan is dropped and the user has to look again. | Default |
+| The result says what became of each step: done, left out, didn't work, or not started. It also has the free space from after the last step. | Default |
+| The second click of a double click does nothing, whatever is there by then. It was meant for what was there before. A double click on a part selects it once. | Default |
+| A click counts if the button goes down and up on the same thing. What that is, is decided when it goes down, because the ring can move in between. | Default |
+| When newer data arrives, what is open and selected stays. If the parts in a plan changed, or its action would now do something else or isn't possible anymore, the plan is dropped and the user has to look again. | Default |
 | While something is being removed, nothing else can be opened. | Default |
 
 ## Moving around
 
 | Choice | By |
 |---|---|
-| Escape, a click next to the bubbles, and the names at the top go back. The list comes back at the same place, and the keyboard returns to what was open. | Default |
-| The ring is one stop for the Tab key. Arrow keys move from bubble to bubble, Page Up and Page Down from kind to kind, and Enter opens. The lists work the same way. | Default |
-| Every bubble, row and button has a name for screen readers. | Default |
-| Bubbles move straight to their new place. Labels fade out and come back at their new size, because text can't be scaled. | Default |
-| With reduced motion, everything is there at once. At rest nothing is drawn. | Default |
+| Escape, a click next to the bubbles, a click on the one bubble of an opened unit, and the names at the top go back. The list comes back at the same place, and the keyboard returns to what was open. | Default |
+| The ring is one stop for the Tab key. Arrow keys move from bubble to bubble, Page Up and Page Down from kind to kind, and Enter opens. The lists are one stop too. There, Page Up and Page Down move ten rows, because a list mixes all kinds. | Default |
+| What has the keyboard always shows it, and is scrolled into view. | Default |
+| Every bubble, row and button has a name for screen readers. A plan is an alert dialog for them, and they don't find the page it covers. | Default |
+| Bubbles move straight to their new place. Labels fade out and come back at their new size, because text can't be scaled. Newer data moves bubbles too, but fades nothing. | Default |
+| With reduced motion, everything is there at once. At rest nothing is drawn. GPUI itself still uses about half a percent of a processor core for any open window on X11. | Default |
 
 ## Looks
 
-The fonts are Sofia Sans and Sofia Sans Semi Condensed, under the SIL Open Font License. Other scripts and emoji come from the system's fonts. Text has a contrast of at least 4.5 to 1 with what is behind it, in light and in dark. The smallest window is 560 by 480 pixels.
+The fonts are Sofia Sans and Sofia Sans Semi Condensed, under the SIL Open Font License. Other scripts and emoji come from the system's fonts. Text has a contrast of at least 4.5 to 1 with what is behind it, in light and in dark. The smallest window is 560 by 600 pixels. In a low window the ring gets smaller, because the list needs the space more.
 
 ## Trying it
 
-`cargo run --example sample` opens the screen on a made-up disk. Removing something there only changes that disk in memory. [main.rs](../crates/screen/examples/sample/main.rs) lists the options, the other disks and the keys.
+`cargo run --example sample` opens the screen on a made-up disk. Removing something there only changes that disk in memory. `--help` after two more dashes lists the options, the other disks and the keys: `cargo run --example sample -- --help`.
 
-`crates/screen/walk/walk.py OUT` walks through everything with real mouse and keyboard events on a virtual display, and saves pictures in OUT. It needs Linux with Xvfb, xauth and Mesa's software Vulkan driver.
+`crates/screen/walk/walk.py OUT` walks through everything with real mouse and keyboard events on a virtual display, and saves pictures in OUT, which has to be a new folder. Its input can only reach that display. It needs Linux with Xvfb, xauth and Mesa's software Vulkan driver.
 
 ## Not checked
 

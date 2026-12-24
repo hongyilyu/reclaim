@@ -5831,6 +5831,7 @@ dependencies = [
  "gpui-kit",
  "png",
  "serde_json",
+ "thiserror 2.0.24",
  "unicode-segmentation",
  "x11rb",
 ]

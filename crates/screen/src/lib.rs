@@ -20,14 +20,19 @@ mod text;
 mod theme;
 mod widgets;
 
-pub use screen::Screen;
+pub use screen::{SMALLEST, Screen};
 pub use theme::Appearance;
+
+/// The system can't use the fonts that come with the app.
+#[derive(Debug, thiserror::Error)]
+#[error("the fonts of the app can't be used")]
+pub struct FontError(#[source] Box<dyn std::error::Error + Send + Sync>);
 
 /// Adds what the screen needs to the app. Call it once, before the first window opens.
 ///
 /// # Errors
 ///
 /// Fails if the fonts can't be used.
-pub fn init(cx: &gpui_kit::App) -> gpui_kit::Result<()> {
-    theme::add_fonts(cx)
+pub fn init(cx: &gpui_kit::App) -> Result<(), FontError> {
+    theme::add_fonts(cx).map_err(|error| FontError(error.into()))
 }

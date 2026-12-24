@@ -1,21 +1,20 @@
 //! Draws one row of a list.
 
 use gpui_kit::{
-    AnyElement, Context, FontWeight, IntoElement, Role, SharedString, TestSupportExt as _, Window, div, prelude::*, px,
-    relative,
+    AnyElement, Context, Div, FontWeight, IntoElement, Role, SharedString, Window, div, prelude::*, px, relative,
 };
 
 use crate::{
-    data::{Event, Progress, Step},
+    data::{Event, Part, Progress, Step, UnitId},
     pages::{self, Row},
-    panel::{SHARES, Which, once},
+    panel::{SHARES, Which},
     ring::Hit,
     screen::Screen,
-    shown::Group,
-    state::Stage,
+    shown::{Group, Item},
+    state::{Open, Stage},
     text,
     theme::Theme,
-    widgets::{self, Control},
+    widgets::{self, Control, ControlExt as _},
 };
 
 impl Screen {
@@ -35,18 +34,17 @@ impl Screen {
             Some(focus) => control.track_focus(focus),
             None => control,
         };
-        // GPUI doesn't tell screen readers about text, so each line says what it shows.
-        let line = |role: Role, says: String, line: gpui_kit::Div| {
-            line.id(("line", at)).role(role).aria_label(says).test_support().into_any_element()
+        let line = |role: Role, says: String, line: Div| {
+            widgets::told(("line", at), self.role(which, role), says).child(line).into_any_element()
         };
         let small = |text: SharedString| div().text_size(px(14.)).text_color(theme.ink2).child(text);
         Some(match rows.row(at)? {
-            Row::Item(item, _) => use_with(self.item_row(*item, theme, cx)).into_any_element(),
+            Row::Item(id) => use_with(self.item_row(id, theme, cx)?).into_any_element(),
             Row::Group(group, size, can_select) => {
                 let all = can_select.then(|| use_with(self.all_link(*group, theme, cx)));
-                self.group_row(*group, *size, theme, window).children(all).into_any_element()
+                self.group_row(*group, *size, theme, window)?.children(all).into_any_element()
             }
-            Row::Part(at, _, can_select) => use_with(self.part_row(*at, *can_select, theme, cx)).into_any_element(),
+            Row::Part(key, can_select) => use_with(self.part_row(key, *can_select, theme, cx)?).into_any_element(),
             Row::Reveal => div().flex().child(use_with(self.reveal_button(theme, cx))).into_any_element(),
             Row::Recovery => use_with(self.recovery_row(theme, cx)).into_any_element(),
             Row::Step(at, step, progress) => self.step_row(*at, step, progress, theme),
@@ -87,12 +85,19 @@ impl Screen {
         })
     }
 
-    fn item_row(&self, item: usize, theme: &Theme, cx: &mut Context<Self>) -> Control {
-        let unit = &self.shown.items[item];
-        let share = text::share(unit.size, self.shown.total);
+    /// The unit that is open, if it is still on the disk.
+    fn opened(&self) -> Option<(&Open, &Item)> {
+        let open = self.state.open()?;
+        Some((open, self.shown.item(&open.id)?))
+    }
+
+    fn item_row(&self, id: &UnitId, theme: &Theme, cx: &mut Context<Self>) -> Option<Control> {
+        let item = self.shown.item(id)?;
+        let share = self.shown.share(item.size);
         let hover = theme.hover;
         let numbers = div().flex_none().flex().gap(px(10.)).items_baseline();
-        widgets::control(format!("row {}", unit.element), Role::Button, format!("{}, {share}", self.says(item)), theme)
+        let says = format!("{}, {share}", item.says());
+        let row = widgets::control(format!("row {}", item.element), Role::Button, says, theme)
             .flex()
             .gap(px(10.))
             .px(px(6.))
@@ -112,53 +117,54 @@ impl Screen {
                     .flex_1()
                     .min_w_0()
                     .child(
-                        div().font_weight(FontWeight::SEMIBOLD).line_clamp(2).text_ellipsis().child(unit.name.clone()),
+                        div().font_weight(FontWeight::SEMIBOLD).line_clamp(2).text_ellipsis().child(item.name.clone()),
                     )
-                    .children(unit.line.clone().map(|line| {
+                    .children(item.line.clone().map(|line| {
                         div().text_size(px(14.)).text_color(theme.ink2).line_clamp(2).text_ellipsis().child(line)
                     })),
             )
             .child(
                 numbers
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(text::size(unit.size)))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(text::size(item.size)))
                     .child(div().w(px(SHARES)).text_right().text_size(px(14.)).text_color(theme.ink2).child(share)),
             )
-            .on_click(cx.listener(once(move |screen, window, cx| screen.go_to_item(item, window, cx))))
+            .on_press(cx, {
+                let id = id.clone();
+                move |screen, window, cx| screen.go_to_item(&id, window, cx)
+            });
+        Some(row)
     }
 
-    fn group_row(&self, group: Group, size: Option<u64>, theme: &Theme, window: &Window) -> gpui_kit::Div {
-        let item = self.state.open().and_then(|open| self.shown.find(&open.id));
-        let words = item.map(|item| self.shown.section_of(item).words.clone()).unwrap_or_default();
+    fn group_row(&self, group: Group, size: Option<u64>, theme: &Theme, window: &Window) -> Option<Div> {
+        let (_, item) = self.opened()?;
+        let section = self.shown.section_of(item);
         let name: SharedString = match group {
             Group::Suggested => "Suggested".into(),
             Group::YourCall => "Your call".into(),
-            Group::GrowsBack => words.grows_back,
-            Group::Stays => "Stays".into(),
+            Group::GrowsBack => section.words.grows_back.clone(),
         };
-        let whole = item.map_or(0, |item| self.shown.items[item].size);
         let size = size.map(|size| match self.is_wide() {
-            true => format!("{}, {}", text::size(size), text::share(size, whole)),
+            true => format!("{}, {}", text::size(size), text::share(size, item.size)),
             false => text::size(size),
         });
-        let shades = item.map(|item| theme.shades(self.shown.section_of(item).hue)).filter(|_| !self.is_wide());
+        // Next to the ring, it shows which slices these are.
+        let swatch =
+            (!self.is_wide()).then(|| widgets::swatch(group, theme.shades(section.hue), window.scale_factor()));
         let says = size.as_ref().map_or_else(|| name.to_string(), |size| format!("{name}, {size}"));
-        let title = div()
-            .id(("group", group as usize))
-            .role(Role::Heading)
-            .aria_label(says)
-            .test_support()
+        let title = widgets::told(("group", group as usize), self.role(Which::Page, Role::Heading), says)
             .font_weight(FontWeight::BOLD)
             .text_size(px(18.))
             .child(name);
-        div()
+        let row = div()
             .flex()
             .items_center()
             .gap(px(8.))
             .px(px(8.))
             .pt(px(14.))
-            .children(shades.map(|shades| widgets::swatch(group, shades, theme, window.scale_factor())))
+            .children(swatch)
             .child(title)
-            .child(div().flex_1().text_color(theme.ink2).children(size))
+            .child(div().flex_1().text_color(theme.ink2).children(size));
+        Some(row)
     }
 
     /// Selects a whole group, or nothing of it.
@@ -168,34 +174,28 @@ impl Screen {
             .open()
             .is_some_and(|open| open.group(&self.shown, group).iter().all(|part| open.selected.contains(part)));
         let name = if all_selected { "Clear selection" } else { "Select all" };
-        widgets::control(("all", group as usize), Role::Button, name, theme)
+        widgets::control(("all", group as usize), self.role(Which::Page, Role::Button), name, theme)
             .flex_none()
             .rounded(px(4.))
             .text_size(px(14.))
             .child(widgets::underlined(name.into()))
-            .on_click(cx.listener(once(move |screen, _, cx| screen.toggle_group(group, cx))))
+            .on_press(cx, move |screen, _, cx| screen.toggle_group(group, cx))
     }
 
-    fn part_row(&self, at: usize, can_select: bool, theme: &Theme, cx: &mut Context<Self>) -> Control {
-        let open = self.state.open();
-        let item = open.and_then(|open| self.shown.find(&open.id)).map(|item| &self.shown.items[item]);
-        let Some((open, item, part)) =
-            open.zip(item).and_then(|(open, item)| Some((open, item, item.unit.parts().get(at)?)))
-        else {
-            return widgets::control("gone", Role::ListItem, "", theme);
-        };
-        let is_checked = open.selected.contains(&part.key);
-        let is_hot = matches!(&self.hot, Some(Hit::Part(hot)) if *hot == part.key);
+    fn part_row(&self, key: &SharedString, can_select: bool, theme: &Theme, cx: &mut Context<Self>) -> Option<Control> {
+        let (open, item) = self.opened()?;
+        let part: &Part = item.parts().iter().find(|part| part.key == *key)?;
+        let is_checked = open.selected.contains(key);
+        let is_hot = matches!(&self.hot, Some(Hit::Part(hot)) if hot == key);
         let name = text::name(&part.name);
         let size = part.size.map(text::size);
-        let known = pages::what_is_known(&self.shown, part);
-        let says = [Some(name.to_string()), size.clone(), known.as_ref().map(ToString::to_string)];
-        let says = says.into_iter().flatten().collect::<Vec<_>>().join(", ");
-        let role = if can_select { Role::CheckBox } else { Role::ListItem };
-        let hover = theme.hover;
-        let key = part.key.clone();
         let share = part.size.filter(|_| self.is_wide()).map(|size| text::share(size, item.size));
-        let row = widgets::control(format!("part {}", part.key), role, says, theme)
+        let known = pages::what_is_known(&self.shown, part);
+        let says = [Some(name.to_string()), size.clone(), share.clone(), known.as_ref().map(ToString::to_string)];
+        let says = says.into_iter().flatten().collect::<Vec<_>>().join(", ");
+        let role = self.role(Which::Page, if can_select { Role::CheckBox } else { Role::ListItem });
+        let hover = theme.hover;
+        let row = widgets::control(format!("part {key}"), role, says, theme)
             .flex()
             .gap(px(10.))
             .px(px(6.))
@@ -227,16 +227,17 @@ impl Screen {
                 let share = div().w(px(SHARES)).flex_none().text_right().text_size(px(14.)).child(share);
                 share.text_color(theme.ink2)
             }));
-        if can_select {
+        Some(if can_select {
+            let key = key.clone();
             row.aria_toggled(widgets::toggled(is_checked))
-                .on_click(cx.listener(move |screen, _, window, cx| screen.toggle_part(&key, window, cx)))
+                .on_press(cx, move |screen, window, cx| screen.toggle_part(&key, window, cx))
         } else {
             row.cursor_default()
-        }
+        })
     }
 
     fn reveal_button(&self, theme: &Theme, cx: &mut Context<Self>) -> Control {
-        widgets::control("reveal", Role::Button, pages::REVEAL, theme)
+        widgets::control("reveal", self.role(Which::Page, Role::Button), pages::REVEAL, theme)
             .mt(px(8.))
             .mx(px(8.))
             .px(px(10.))
@@ -245,12 +246,11 @@ impl Screen {
             .bg(theme.hover)
             .font_weight(FontWeight::SEMIBOLD)
             .child(pages::REVEAL)
-            .on_click(cx.listener(once(|screen, _, cx| {
-                let place = screen.state.open().and_then(|open| pages::place(&screen.shown, open));
-                if let Some(place) = place.map(ToOwned::to_owned) {
-                    cx.emit(Event::Reveal(place));
+            .on_press(cx, |screen, _, cx| {
+                if let Some(place) = screen.opened().and_then(|(_, item)| item.place()) {
+                    cx.emit(Event::Reveal(place.to_owned()));
                 }
-            })))
+            })
     }
 
     fn recovery_row(&self, theme: &Theme, cx: &mut Context<Self>) -> Control {
@@ -279,17 +279,17 @@ impl Screen {
                     .child(div().font_weight(FontWeight::SEMIBOLD).child("Save a recovery file first"))
                     .child(div().text_size(px(14.)).text_color(theme.ink2).child(about)),
             )
-            .on_click(cx.listener(|screen, _, _, cx| screen.toggle_recovery(cx)))
+            .on_press(cx, |screen, _, cx| screen.toggle_recovery(cx))
     }
 
-    fn step_row(&self, at: usize, step: &Step, progress: &Progress, theme: &Theme) -> AnyElement {
+    fn step_row(&self, number: usize, step: &Step, progress: &Progress, theme: &Theme) -> AnyElement {
         let target = self.shown.target(&step.target);
         let mark = div().w(px(22.)).flex_none().text_color(theme.ink2);
         let mark = match progress {
             Progress::Done => mark.pt(px(2.)).child(widgets::check_mark(theme.ink)),
             Progress::Skipped(_) | Progress::NotReached => mark.child("–"),
             Progress::Failed(_) => mark.font_weight(FontWeight::BOLD).text_color(theme.ink).child("!"),
-            Progress::Waiting | Progress::Now => mark.child((at + 1).to_string()),
+            Progress::Waiting | Progress::Now => mark.child(number.to_string()),
         };
         let became = match progress {
             Progress::Skipped(reason) => Some(format!("Left out. {}", text::name(reason))),
@@ -298,14 +298,16 @@ impl Screen {
             _ => None,
         };
         let is_now = *progress == Progress::Now;
-        let mut says = vec![format!("Step {}", at + 1), step.what.to_string(), target.to_string()];
-        says.extend(became.clone());
         let frees = step.frees.filter(|freed| freed.at_most > 0).map(text::freed);
-        div()
-            .id(("step", at))
-            .role(Role::ListItem)
-            .aria_label(says.join(", "))
-            .test_support()
+        let mut says = vec![format!("Step {number}"), step.what.to_string(), target.to_string()];
+        says.extend(frees.clone());
+        // What a step looks like says this to everybody else.
+        says.extend(match progress {
+            Progress::Done => Some("Done".to_owned()),
+            Progress::Now => Some("Working on it".to_owned()),
+            _ => became.clone(),
+        });
+        widgets::told(("step", number), Role::ListItem, says.join(", "))
             .mx(px(8.))
             .py(px(5.))
             .flex()
@@ -329,7 +331,7 @@ impl Screen {
     }
 }
 
-fn heading(name: SharedString, which: Which) -> gpui_kit::Div {
+fn heading(name: SharedString, which: Which) -> Div {
     let heading = div().px(px(8.)).pb(px(2.)).font_weight(FontWeight::SEMIBOLD).child(name);
     match which {
         Which::Page => heading.pt(px(10.)).text_size(px(14.)),

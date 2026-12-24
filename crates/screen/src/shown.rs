@@ -1,11 +1,16 @@
 //! A disk, arranged for the ring and the list.
 
-use std::{cmp::Reverse, collections::HashMap, ops::Range};
+use std::{
+    cmp::Reverse,
+    collections::HashMap,
+    ops::Range,
+    path::{Path, PathBuf},
+};
 
 use gpui_kit::SharedString;
 
 use crate::{
-    data::{Contents, Disk, Finding, Hue, Part, Section, Target, Unit, UnitId, Words},
+    data::{Contents, Disk, Finding, Hue, Part, Section, Target, Unit, UnitId, Warning, Words, sum},
     text,
 };
 
@@ -37,78 +42,126 @@ pub(crate) struct Item {
     pub id: UnitId,
     /// Identifies its bubble and its row.
     pub element: SharedString,
-    pub unit: Unit,
+    /// `None` for what couldn't be read.
+    pub unit: Option<Unit>,
     pub name: SharedString,
     pub section: usize,
     pub size: u64,
     /// A second line for it, such as how much of it is suggested or where it is.
     pub line: Option<SharedString>,
+    /// Whether it has a bubble and a row. Notes about a scan can be opened without taking any space.
+    pub is_listed: bool,
 }
 
-/// What couldn't be read is a section of its own, with one unit.
-const UNREAD: &str = "unread";
+impl Item {
+    pub(crate) fn parts(&self) -> &[Part] {
+        self.unit.as_ref().map_or(&[], Unit::parts)
+    }
+
+    pub(crate) fn place(&self) -> Option<&Path> {
+        self.unit.as_ref()?.place.as_deref()
+    }
+
+    /// What it is in a few words, such as "atlas, 28.6 GB, 3.6 GB suggested".
+    pub(crate) fn says(&self) -> String {
+        let line = self.line.as_ref().map_or_else(String::new, |line| format!(", {line}"));
+        format!("{}, {}{line}", self.name, text::size(self.size))
+    }
+
+    /// Whether an action can be for all of it at once.
+    pub(crate) fn is_folder(&self) -> bool {
+        matches!(self.unit, Some(Unit { contents: Contents::Folder { .. }, .. }))
+    }
+}
+
+/// The key of what couldn't be read. A file name can't have this character, so no key of the app is the same.
+const UNREAD: &str = "\0unread";
 
 impl Shown {
     pub(crate) fn new(mut disk: Disk) -> Self {
-        let mut sections = std::mem::take(&mut disk.sections);
-        let known: u64 = sections.iter().flat_map(|section| &section.units).map(Unit::size).sum();
+        let sections = std::mem::take(&mut disk.sections);
+        let known = sum(sections.iter().flat_map(|section| &section.units).map(Unit::size));
         let unread = disk.size.saturating_sub(disk.free).saturating_sub(known);
-        // What the scan has to say is told there, so it is there even if it takes no space.
-        if unread > 0 || !disk.unreadable.is_empty() || !disk.warnings.is_empty() {
-            sections.push(unread_section(unread));
+        let total = sum([known, unread, disk.free].into_iter());
+        if total > disk.size {
+            let message = "The files and the free space add up to more than the size of the disk. Percentages are \
+                           still shares of the disk, but the slices of the ring are a bit too small."
+                .into();
+            disk.warnings.push(Warning { path: None, message });
         }
 
-        let mut shown = Self {
-            total: disk.size.max(known + unread + disk.free),
-            disk,
-            sections: Vec::new(),
-            items: Vec::new(),
-            index: HashMap::new(),
-        };
+        let names = names(&disk.home, &sections);
+        let mut shown = Self { disk, sections: Vec::new(), items: Vec::new(), total, index: HashMap::new() };
         for section in sections {
-            shown.add(section);
+            shown.add(section, &names);
+        }
+        // What the scan has to say is told there too.
+        if unread > 0 || !shown.disk.unreadable.is_empty() || !shown.disk.warnings.is_empty() {
+            shown.add_unread(unread);
         }
         shown
     }
 
-    fn add(&mut self, section: Section) {
+    fn add(&mut self, section: Section, names: &HashMap<PathBuf, SharedString>) {
         let start = self.items.len();
         let mut units: Vec<_> = section.units.into_iter().map(|unit| (unit.size(), unit)).collect();
         units.sort_by(|(a_size, a), (b_size, b)| (Reverse(a_size), &a.key).cmp(&(Reverse(b_size), &b.key)));
-        let size = units.iter().map(|(size, _)| size).sum();
+        let size = sum(units.iter().map(|(size, _)| *size));
         for (size, mut unit) in units {
             if let Contents::Parts(parts) = &mut unit.contents {
                 arrange(parts);
             }
             let id = UnitId { section: section.key.clone(), unit: unit.key.clone() };
-            self.index.insert(id.clone(), self.items.len());
-            let (name, line) = (text::name(&unit.name), self.line(&unit));
-            let element = format!("{}/{}", id.section, id.unit).into();
-            self.items.push(Item { id, element, name, line, unit, section: self.sections.len(), size });
+            let line = self.line(&unit);
+            let name = unit.place.as_ref().filter(|_| is_loose(&unit)).and_then(|place| names.get(place).cloned());
+            let name = name.unwrap_or_else(|| text::name(&unit.name));
+            self.push(id, name, Some(unit), size, line, true);
         }
         self.sections.push(Stretch {
-            hue: (section.key != UNREAD).then_some(section.hue),
             key: section.key,
             name: section.name,
+            hue: Some(section.hue),
             words: section.words,
             size,
             items: start..self.items.len(),
         });
     }
 
-    /// Large folders often share a name, so their second line says where they are.
+    fn add_unread(&mut self, size: u64) {
+        let is_listed = size > 0 || !self.disk.unreadable.is_empty();
+        let name: SharedString = if is_listed { "Couldn't be read" } else { "About this scan" }.into();
+        let start = self.items.len();
+        let id = UnitId { section: UNREAD.into(), unit: UNREAD.into() };
+        self.push(id, name.clone(), None, size, None, is_listed);
+        let items = start..self.items.len();
+        self.sections.push(Stretch { key: UNREAD.into(), name, hue: None, words: Words::default(), size, items });
+    }
+
+    fn push(
+        &mut self,
+        id: UnitId,
+        name: SharedString,
+        unit: Option<Unit>,
+        size: u64,
+        line: Option<SharedString>,
+        is_listed: bool,
+    ) {
+        self.index.insert(id.clone(), self.items.len());
+        let element = format!("{}/{}", id.section.trim_start_matches('\0'), id.unit.trim_start_matches('\0')).into();
+        self.items.push(Item { id, element, unit, name, section: self.sections.len(), size, line, is_listed });
+    }
+
+    /// The second line of large files and folders says where they are.
     fn line(&self, unit: &Unit) -> Option<SharedString> {
-        match (&unit.contents, &unit.place) {
-            (Contents::File { .. } | Contents::Folder { .. }, Some(place)) => Some(self.path(place)),
-            _ => match unit.suggested() {
-                0 => None,
-                suggested => Some(format!("{} suggested", text::size(suggested)).into()),
-            },
+        match (&unit.place, unit.suggested()) {
+            (Some(place), _) if is_loose(unit) => Some(self.path(place)),
+            (_, 0) => None,
+            (_, suggested) => Some(format!("{} suggested", text::size(suggested)).into()),
         }
     }
 
-    pub(crate) fn path(&self, path: &std::path::Path) -> SharedString {
-        text::path(path, Some(&self.disk.home))
+    pub(crate) fn path(&self, path: &Path) -> SharedString {
+        text::path(path, &self.disk.home)
     }
 
     pub(crate) fn target(&self, target: &Target) -> SharedString {
@@ -122,12 +175,26 @@ impl Shown {
         self.index.get(id).copied()
     }
 
+    pub(crate) fn item(&self, id: &UnitId) -> Option<&Item> {
+        self.find(id).map(|item| &self.items[item])
+    }
+
     pub(crate) fn section(&self, key: &str) -> Option<usize> {
         self.sections.iter().position(|section| section.key == key)
     }
 
-    pub(crate) fn section_of(&self, item: usize) -> &Stretch {
-        &self.sections[self.items[item].section]
+    pub(crate) fn section_of(&self, item: &Item) -> &Stretch {
+        &self.sections[item.section]
+    }
+
+    /// What couldn't be read, or what the scan has to say.
+    pub(crate) fn unread(&self) -> Option<&Item> {
+        self.items.last().filter(|item| item.unit.is_none())
+    }
+
+    /// A share of the disk.
+    pub(crate) fn share(&self, bytes: u64) -> String {
+        text::share(bytes, self.disk.size)
     }
 
     /// The part of the ring that is free, from 0 to 1.
@@ -137,8 +204,51 @@ impl Shown {
 
     /// What is on the disk, without the free space.
     pub(crate) fn used(&self) -> u64 {
-        self.sections.iter().map(|section| section.size).sum()
+        sum(self.sections.iter().map(|section| section.size))
     }
+}
+
+/// Whether it is a large file or folder that no kind claims.
+fn is_loose(unit: &Unit) -> bool {
+    matches!(unit.contents, Contents::File { .. } | Contents::Folder { .. })
+}
+
+/// The names of large files and folders. A name that is short, or that another one has too, says little. It then
+/// starts with the folder it is in, such as `tests/out`, and with more of them until no two are the same.
+fn names(home: &Path, sections: &[Section]) -> HashMap<PathBuf, SharedString> {
+    let units = sections.iter().flat_map(|section| &section.units).filter(|unit| is_loose(unit));
+    let places = units.filter_map(|unit| unit.place.clone());
+    let mut left: Vec<_> = places.map(|place| (text::path(&place, home), place)).collect();
+    let mut names = HashMap::new();
+    for folders in 0.. {
+        let mut counts: HashMap<&str, usize> = HashMap::new();
+        for (path, _) in &left {
+            *counts.entry(end(path, folders)).or_default() += 1;
+        }
+        let says_enough = |path: &SharedString| {
+            let name = end(path, folders);
+            let is_whole = name.len() == path.len();
+            is_whole || (counts[name] == 1 && (folders > 0 || !says_little(name)))
+        };
+        let (done, rest): (Vec<_>, Vec<_>) = left.iter().cloned().partition(|(path, _)| says_enough(path));
+        names.extend(done.into_iter().map(|(path, place)| (place, end(&path, folders).to_owned().into())));
+        left = rest;
+        if left.is_empty() {
+            break;
+        }
+    }
+    names
+}
+
+/// The last name of a path with this many of the folders around it.
+fn end(path: &str, folders: usize) -> &str {
+    let start = path.rmatch_indices('/').nth(folders).map_or(0, |(at, _)| at + 1);
+    &path[start..]
+}
+
+/// Whether a name alone doesn't tell what something is, such as `out` or `20261224`.
+fn says_little(name: &str) -> bool {
+    name.chars().count() < 5 || name.chars().all(|c| c.is_ascii_digit())
 }
 
 impl Stretch {
@@ -148,22 +258,20 @@ impl Stretch {
     }
 }
 
-/// The groups of an opened unit, in the order they are listed and have on the ring.
+/// The groups of an opened unit, in the order they are listed and have on the ring. What is in none of them stays.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub(crate) enum Group {
     Suggested,
     YourCall,
     GrowsBack,
-    Stays,
 }
 
-pub(crate) fn group_of(part: &Part) -> Group {
-    match part.finding {
-        Some(Finding::Suggested(_)) => Group::Suggested,
-        Some(Finding::YourCall(_)) => Group::YourCall,
-        Some(Finding::GrowsBack) => Group::GrowsBack,
-        None => Group::Stays,
-    }
+pub(crate) fn group_of(part: &Part) -> Option<Group> {
+    Some(match part.finding.as_ref()? {
+        Finding::Suggested(_) => Group::Suggested,
+        Finding::YourCall(_) => Group::YourCall,
+        Finding::GrowsBack => Group::GrowsBack,
+    })
 }
 
 /// Sorts parts by group, then puts those with the same heading together, then the biggest first.
@@ -175,13 +283,10 @@ fn arrange(parts: &mut [Part]) {
             headings.push(part.heading.clone());
         }
     }
-    parts.sort_by_key(|part| (group_of(part), headings.iter().position(|heading| *heading == part.heading)));
-}
-
-fn unread_section(size: u64) -> Section {
-    let name = SharedString::from("Couldn't be read");
-    let unit = Unit { key: UNREAD.into(), name: name.clone(), place: None, contents: Contents::Unread { size } };
-    Section { key: UNREAD.into(), name, hue: Hue::Gray, words: Words::default(), units: vec![unit] }
+    parts.sort_by_key(|part| {
+        let group = group_of(part);
+        (group.is_none(), group, headings.iter().position(|heading| *heading == part.heading))
+    });
 }
 
 #[cfg(test)]
@@ -225,13 +330,22 @@ pub(crate) mod tests {
 
     #[test]
     fn nothing_is_unread_when_the_files_fill_the_disk() {
-        assert_eq!(Shown::new(disk(350, 0, &[&[100, 200], &[50]])).sections.len(), 2);
+        assert!(Shown::new(disk(350, 0, &[&[100, 200], &[50]])).unread().is_none());
     }
 
     #[test]
-    fn files_that_add_up_to_more_than_the_disk_still_fit_on_the_ring() {
+    fn files_that_add_up_to_more_than_the_disk_keep_their_share_and_say_so() {
         let shown = Shown::new(disk(1_000, 300, &[&[900]]));
-        assert_eq!((shown.total, shown.sections.len()), (1_200, 1));
+        assert_eq!(shown.total, 1_200, "the ring has room for all of it");
+        assert_eq!(shown.share(900), "90%");
+        assert_eq!(shown.disk.warnings.len(), 1);
+        let about = shown.unread().unwrap();
+        assert_eq!((about.name.as_ref(), about.is_listed), ("About this scan", false));
+    }
+
+    #[test]
+    fn numbers_that_make_no_sense_do_not_stop_the_app() {
+        assert_eq!(Shown::new(disk(1_000, u64::MAX, &[&[u64::MAX, 1]])).used(), u64::MAX);
     }
 
     #[test]
@@ -239,5 +353,38 @@ pub(crate) mod tests {
         let shown = Shown::new(disk(1_000, 300, &[&[], &[]]));
         assert_eq!(shown.sections.iter().map(|section| section.size).collect::<Vec<_>>(), [0, 0, 700]);
         assert_eq!(shown.items.len(), 1);
+    }
+
+    #[test]
+    fn large_folders_are_told_apart_by_the_folders_around_them() {
+        let names = |paths: &[&str]| {
+            let mut disk = disk(1_000, 0, &[&[]]);
+            disk.sections[0].units = paths
+                .iter()
+                .map(|path| {
+                    let contents = Contents::Folder { size: 1, note: None };
+                    Unit { key: (*path).to_owned().into(), name: "unused".into(), place: Some(path.into()), contents }
+                })
+                .collect();
+            let shown = Shown::new(disk);
+            let name = |path: &&str| {
+                let id = UnitId { section: "section 0".into(), unit: (*path).to_owned().into() };
+                shown.item(&id).unwrap().name.to_string()
+            };
+            paths.iter().map(name).collect::<Vec<_>>()
+        };
+        assert_eq!(names(&["/home/me/scratch/render-frames"]), ["render-frames"]);
+        assert_eq!(names(&["/home/me/a/frames", "/home/me/b/frames"]), ["a/frames", "b/frames"]);
+        assert_eq!(
+            names(&["/home/me/tests/out", "/data/20261224", "/home/me/core"]),
+            ["tests/out", "data/20261224", "~/core"]
+        );
+        assert_eq!(
+            names(&["/x/tests/out", "/y/tests/out", "/z/bench/out"]),
+            ["x/tests/out", "y/tests/out", "bench/out"]
+        );
+        assert_eq!(names(&["/out", "/home/me/out"]), ["/out", "~/out"]);
+        // A folder, and a large file directly in it.
+        assert_eq!(names(&["/home/me/tests/out", "/home/me/tests/out/core"]), ["tests/out", "out/core"]);
     }
 }

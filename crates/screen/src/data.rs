@@ -117,11 +117,6 @@ pub enum Contents {
         /// How big they are together, in bytes.
         size: u64,
     },
-    /// What couldn't be read and what the file system uses itself. The screen adds this one, and the app never does.
-    Unread {
-        /// How much of the disk that is, in bytes.
-        size: u64,
-    },
 }
 
 /// Something inside a unit, such as a worktree.
@@ -181,13 +176,12 @@ pub struct UnitId {
     pub unit: SharedString,
 }
 
-/// Some parts of one unit, or a unit that has no parts as a whole.
+/// Some parts of one unit, or a large folder as a whole.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Selection {
     /// The unit.
     pub unit: UnitId,
-    /// [`Part::key`] of each part, in the order the screen lists them. Empty for a unit without parts, such as a large
-    /// folder.
+    /// [`Part::key`] of each part, in the order the screen lists them. Empty for a large folder, which has none.
     pub parts: Vec<SharedString>,
 }
 
@@ -202,12 +196,17 @@ pub struct Freed {
 
 /// Questions the screen asks while the user selects. They have to be answered at once, so an answer comes from what
 /// is already known and doesn't look at the disk.
+///
+/// The screen only asks about parts and large folders. Large files, small files and space that couldn't be read can
+/// only be viewed.
 pub trait Answers {
     /// What clearing all of these parts together frees. That isn't the sum of clearing each alone.
     fn frees(&self, selection: &Selection) -> Freed;
 
-    /// What the user can do with all of these parts together. A part with no actions of its own can't be selected. A
-    /// unit without parts is asked about once it is opened.
+    /// What the user can do with all of these parts together. A part with no actions of its own can't be selected.
+    ///
+    /// When newer data arrives while a plan is on the screen, this is asked again. The plan stays only if its action
+    /// is still offered with the same answer.
     fn actions(&self, selection: &Selection) -> Vec<Action>;
 }
 
@@ -239,7 +238,7 @@ pub enum Event {
     /// The user picked an action. Work out its exact steps and pass them to `Screen::show_plan`.
     Prepare(Request),
     /// The user confirmed. Carry the plan out and pass each change to `Screen::show_run`. This is sent once for
-    /// each confirmation.
+    /// each confirmation. Show newer data once the disk has changed.
     Run(Confirmed),
     /// The user wants to see this file where it is.
     Reveal(PathBuf),
@@ -335,10 +334,14 @@ pub struct Confirmed {
     pub write_recovery: bool,
 }
 
-/// How far a confirmed plan has come.
+/// How far a confirmed plan has come. [`Confirmed::start`] makes the first one.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Run {
-    /// Every step, and what became of it. Writing the recovery file comes first if it was asked for.
+    /// The request it belongs to. The screen ignores a run for any other.
+    pub request: RequestId,
+    /// What became of writing the recovery file, if it was asked for. It is written before the first step.
+    pub recovery: Option<Progress>,
+    /// Every step of the plan, and what became of it.
     pub steps: Vec<(Step, Progress)>,
     /// Set once nothing more will happen.
     pub result: Option<RunResult>,
@@ -364,8 +367,10 @@ pub enum Progress {
 /// What a finished run achieved.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RunResult {
-    /// What was freed.
+    /// What was freed, in bytes.
     pub freed: Freed,
+    /// What can be filled now, in bytes, asked after the last step. The newer data can come before or after this.
+    pub free: u64,
     /// The recovery file, if one was written.
     pub recovery: Option<PathBuf>,
 }
@@ -374,14 +379,19 @@ impl Confirmed {
     /// The run before its first step.
     #[must_use]
     pub fn start(&self) -> Run {
-        let recovery = self.plan.recovery.as_ref().filter(|_| self.write_recovery).map(|recovery| Step {
-            what: "Write the recovery file".into(),
-            target: Target::Path(recovery.path.clone()),
-            frees: None,
-        });
-        let steps = recovery.into_iter().chain(self.plan.steps.iter().cloned());
-        Run { steps: steps.map(|step| (step, Progress::Waiting)).collect(), result: None }
+        let steps = self.plan.steps.iter().map(|step| (step.clone(), Progress::Waiting));
+        Run {
+            request: self.request.id,
+            recovery: self.write_recovery.then_some(Progress::Waiting),
+            steps: steps.collect(),
+            result: None,
+        }
     }
+}
+
+/// Adds sizes. Numbers that make no sense stop at the biggest one instead of starting again at 0.
+pub(crate) fn sum(sizes: impl Iterator<Item = u64>) -> u64 {
+    sizes.fold(0, u64::saturating_add)
 }
 
 impl Unit {
@@ -389,11 +399,8 @@ impl Unit {
     #[must_use]
     pub fn size(&self) -> u64 {
         match &self.contents {
-            Contents::Parts(parts) => parts.iter().filter_map(|part| part.size).sum(),
-            Contents::File { size, .. }
-            | Contents::Folder { size, .. }
-            | Contents::SmallFiles { size }
-            | Contents::Unread { size } => *size,
+            Contents::Parts(parts) => sum(parts.iter().filter_map(|part| part.size)),
+            Contents::File { size, .. } | Contents::Folder { size, .. } | Contents::SmallFiles { size } => *size,
         }
     }
 
@@ -410,6 +417,6 @@ impl Unit {
     #[must_use]
     pub fn suggested(&self) -> u64 {
         let suggested = |part: &&Part| matches!(part.finding, Some(Finding::Suggested(_)));
-        self.parts().iter().filter(suggested).filter_map(|part| part.size).sum()
+        sum(self.parts().iter().filter(suggested).filter_map(|part| part.size))
     }
 }

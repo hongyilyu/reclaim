@@ -30,7 +30,8 @@ pub(crate) struct Theme {
     pub panel: Rgba,
     pub hover: Rgba,
     pub line: Rgba,
-    /// Behind the view that is picked.
+    /// Behind the names of both views, and behind the one that is picked.
+    pub track: Rgba,
     pub toggle: Rgba,
     pub ink: Rgba,
     /// For text that matters less.
@@ -69,6 +70,7 @@ impl Theme {
                 panel: rgb(0x162734),
                 hover: rgb(0x1e3343),
                 line: rgb(0x2c4254),
+                track: rgb(0x1c2834),
                 toggle: rgb(0x2c4254),
                 ink: rgb(0xe9f1f7),
                 ink2: rgb(0x9fb4c4),
@@ -86,6 +88,7 @@ impl Theme {
                 panel: rgb(0xf7fafc),
                 hover: rgb(0xe8eff5),
                 line: rgb(0xc2d0dc),
+                track: rgb(0xd1dbe4),
                 toggle: rgb(0xf7fafc),
                 ink: rgb(0x14222e),
                 ink2: rgb(0x4a6072),
@@ -142,4 +145,50 @@ pub(crate) fn add_fonts(cx: &App) -> gpui_kit::Result<()> {
         include_bytes!("../fonts/SofiaSansSemiCondensed-Bold.ttf"),
     ];
     cx.text_system().add_fonts(fonts.into_iter().map(Cow::Borrowed).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The contrast of two colors as WCAG defines it, from 1 to 21.
+    fn contrast(a: Rgba, b: Rgba) -> f32 {
+        let light = |color: Rgba| {
+            let part = |c: f32| if c <= 0.03928 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
+            0.2126 * part(color.r) + 0.7152 * part(color.g) + 0.0722 * part(color.b)
+        };
+        let (a, b) = (light(a) + 0.05, light(b) + 0.05);
+        a.max(b) / a.min(b)
+    }
+
+    #[test]
+    fn text_and_the_mark_of_the_keyboard_can_be_seen() {
+        let mut faint = Vec::new();
+        for appearance in [Appearance::Light, Appearance::Dark] {
+            let theme = Theme::new(appearance, WindowAppearance::Light);
+            let mut check = |what: String, color, behind, least: f32| {
+                let contrast = contrast(color, behind);
+                if contrast < least {
+                    faint.push(format!("{appearance:?} {what}: {contrast:.2}, not {least}"));
+                }
+            };
+            for (name, behind) in [
+                ("ground", theme.ground),
+                ("panel", theme.panel),
+                ("hover", theme.hover),
+                ("track", theme.track),
+                ("toggle", theme.toggle),
+                ("air", theme.air),
+            ] {
+                check(format!("ink on {name}"), theme.ink, behind, 4.5);
+                check(format!("ink2 on {name}"), theme.ink2, behind, 4.5);
+            }
+            for hue in [Some(Hue::Blue), Some(Hue::Pink), Some(Hue::Amber), Some(Hue::Gray), None] {
+                let shades = theme.shades(hue);
+                let behind = if hue.is_some() { shades.full } else { shades.soft };
+                check(format!("a label on {hue:?}"), shades.on, behind, 4.5);
+            }
+        }
+        assert!(faint.is_empty(), "{faint:#?}");
+    }
 }

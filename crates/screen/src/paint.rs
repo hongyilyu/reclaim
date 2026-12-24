@@ -68,14 +68,16 @@ const THIN: f32 = 1.2;
 
 impl Fill {
     /// The color of a slice. A part gets its own look as its unit is opened, which is what `tone` says from 0 to 1.
-    pub(crate) fn new(shades: Shades, part: Option<(Group, f32)>, is_unread: bool, theme: &Theme) -> Self {
+    pub(crate) fn new(shades: Shades, part: Option<(Option<Group>, f32)>, is_unread: bool, theme: &Theme) -> Self {
         let Shades { full, soft, .. } = shades;
         match part {
             None if is_unread => Self { color: soft, stripes: Some(full.into()) },
-            None | Some((Group::Suggested, _)) => Self { color: full, stripes: None },
-            Some((Group::GrowsBack, tone)) => Self { color: mix(full, soft, tone), stripes: None },
-            Some((Group::Stays, tone)) => Self { color: mix(full, theme.faint, tone), stripes: None },
-            Some((Group::YourCall, tone)) => Self { color: mix(full, soft, tone), stripes: Some(fade(full, tone)) },
+            None | Some((Some(Group::Suggested), _)) => Self { color: full, stripes: None },
+            Some((Some(Group::GrowsBack), tone)) => Self { color: mix(full, soft, tone), stripes: None },
+            Some((None, tone)) => Self { color: mix(full, theme.faint, tone), stripes: None },
+            Some((Some(Group::YourCall), tone)) => {
+                Self { color: mix(full, soft, tone), stripes: Some(fade(full, tone)) }
+            }
         }
     }
 }

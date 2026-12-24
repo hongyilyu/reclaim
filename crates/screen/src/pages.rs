@@ -1,11 +1,9 @@
 //! What each list says, row by row: all units, an opened unit, a plan, and what became of it.
 
-use std::path::Path;
-
 use gpui_kit::SharedString;
 
 use crate::{
-    data::{Confirmed, Contents, Finding, Freed, Part, Progress, Run, RunResult, Step, UnitId},
+    data::{Confirmed, Contents, Finding, Freed, Part, Progress, Run, RunResult, Step, Target, UnitId, Words, sum},
     shown::{Group, Shown, group_of},
     state::{Open, Place, Stage, State},
     text,
@@ -32,16 +30,15 @@ impl Page {
 /// One row.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Row {
-    /// A unit, by its position in [`Shown::items`].
-    Item(usize, UnitId),
+    Item(UnitId),
     /// The heading of a group, with its size. `None` if nothing in it has one.
     Group(Group, Option<u64>, CanSelect),
     /// A smaller heading.
     Heading(SharedString),
     /// Text that explains something.
     Note(SharedString),
-    /// A part, by its position in the unit.
-    Part(usize, SharedString, CanSelect),
+    /// A part, by its key.
+    Part(SharedString, CanSelect),
     /// Something with a line that explains it, such as a folder that couldn't be read.
     Pair(SharedString, SharedString),
     /// The button that shows a file or folder where it is.
@@ -54,6 +51,7 @@ pub(crate) enum Row {
     Bullet(SharedString),
     /// Something named below a bullet.
     Named(SharedString),
+    /// A step with its number.
     Step(usize, Step, Progress),
 }
 
@@ -73,9 +71,9 @@ pub(crate) enum Stop {
 impl Row {
     pub(crate) fn stop(&self) -> Option<Stop> {
         match self {
-            Self::Item(_, id) => Some(Stop::Item(id.clone())),
+            Self::Item(id) => Some(Stop::Item(id.clone())),
             Self::Group(group, _, true) => Some(Stop::Group(*group)),
-            Self::Part(_, key, true) => Some(Stop::Part(key.clone())),
+            Self::Part(key, true) => Some(Stop::Part(key.clone())),
             Self::Reveal => Some(Stop::Reveal),
             Self::Recovery => Some(Stop::Recovery),
             _ => None,
@@ -85,25 +83,27 @@ impl Row {
 
 /// The rows of what is open.
 pub(crate) fn rows(shown: &Shown, state: &State) -> Vec<Row> {
-    let mut items: Vec<usize> = match &state.place {
-        Place::Disk => (0..shown.items.len()).collect(),
+    let mut items: Vec<_> = match &state.place {
+        Place::Disk => shown.items.iter().collect(),
         Place::Section(key) => {
-            shown.section(key).map_or_else(Vec::new, |section| shown.sections[section].items.clone().collect())
+            let section = shown.section(key).map(|section| shown.sections[section].items.clone());
+            section.map_or_else(Vec::new, |items| shown.items[items].iter().collect())
         }
         Place::Unit(open) => return unit_rows(shown, open),
     };
-    items.sort_by_key(|&item| std::cmp::Reverse(shown.items[item].size));
-    items.into_iter().map(|item| Row::Item(item, shown.items[item].id.clone())).collect()
+    items.retain(|item| item.is_listed);
+    items.sort_by_key(|item| std::cmp::Reverse(item.size));
+    items.into_iter().map(|item| Row::Item(item.id.clone())).collect()
 }
 
 fn unit_rows(shown: &Shown, open: &Open) -> Vec<Row> {
-    let Some(item) = shown.find(&open.id) else { return Vec::new() };
-    let unit = &shown.items[item].unit;
+    let Some(item) = shown.item(&open.id) else { return Vec::new() };
+    let Some(unit) = &item.unit else { return unread_rows(shown) };
     match &unit.contents {
-        Contents::Parts(parts) => part_rows(shown, item, parts, open),
+        Contents::Parts(parts) => part_rows(&shown.section_of(item).words, shown, parts, open),
         Contents::File { note, .. } | Contents::Folder { note, .. } => {
-            let what = if matches!(unit.contents, Contents::File { .. }) { "file" } else { "folder" };
-            let mut rows: Vec<_> = note.iter().cloned().map(Row::Note).collect();
+            let what = if item.is_folder() { "folder" } else { "file" };
+            let mut rows: Vec<_> = note.iter().map(|note| Row::Note(text::name(note))).collect();
             rows.push(Row::Note(format!("No project, application or cache owns this {what}.").into()));
             rows.extend(unit.place.iter().map(|_| Row::Reveal));
             rows
@@ -112,12 +112,10 @@ fn unit_rows(shown: &Shown, open: &Open) -> Vec<Row> {
             "Files that no project, application or cache owns. None of them is large, so they are counted together."
                 .into(),
         )],
-        Contents::Unread { .. } => unread_rows(shown),
     }
 }
 
-fn part_rows(shown: &Shown, item: usize, parts: &[Part], open: &Open) -> Vec<Row> {
-    let words = &shown.section_of(item).words;
+fn part_rows(words: &Words, shown: &Shown, parts: &[Part], open: &Open) -> Vec<Row> {
     let groups = [
         (Group::Suggested, words.suggested.clone().unwrap_or_default()),
         (Group::YourCall, words.your_call.clone()),
@@ -125,7 +123,7 @@ fn part_rows(shown: &Shown, item: usize, parts: &[Part], open: &Open) -> Vec<Row
     ];
     let mut rows = Vec::new();
     for (group, why) in groups {
-        let of_group: Vec<_> = parts.iter().enumerate().filter(|(_, part)| group_of(part) == group).collect();
+        let of_group: Vec<_> = parts.iter().filter(|part| group_of(part) == Some(group)).collect();
         if of_group.is_empty() {
             if group == Group::Suggested && words.suggested.is_some() {
                 rows.push(Row::Group(group, None, false));
@@ -133,24 +131,24 @@ fn part_rows(shown: &Shown, item: usize, parts: &[Part], open: &Open) -> Vec<Row
             }
             continue;
         }
-        let sizes: Vec<u64> = of_group.iter().filter_map(|(_, part)| part.size).collect();
+        let sizes: Vec<u64> = of_group.iter().filter_map(|part| part.size).collect();
         // Selecting everything at once is for what comes back or is finished. The rest needs a look at each.
         let can_select_all = group != Group::YourCall && !open.group(shown, group).is_empty();
-        rows.push(Row::Group(group, (!sizes.is_empty()).then(|| sizes.iter().sum()), can_select_all));
+        rows.push(Row::Group(group, (!sizes.is_empty()).then(|| sum(sizes.into_iter())), can_select_all));
         rows.push(Row::Note(why));
-        let has_headings = of_group.iter().any(|(_, part)| part.heading != of_group[0].1.heading);
+        let has_headings = of_group.iter().any(|part| part.heading != of_group[0].heading);
         let mut heading = None;
-        for (at, part) in of_group {
+        for part in of_group {
             if has_headings && heading != Some(&part.heading) {
                 rows.push(Row::Heading(part.heading.clone()));
                 heading = Some(&part.heading);
             }
-            rows.push(Row::Part(at, part.key.clone(), open.selectable.contains(&part.key)));
+            rows.push(Row::Part(part.key.clone(), open.selectable.contains(&part.key)));
         }
     }
     let stays: Vec<String> = parts
         .iter()
-        .filter(|part| group_of(part) == Group::Stays)
+        .filter(|part| group_of(part).is_none())
         .map(|part| {
             format!(
                 "{}{}",
@@ -166,11 +164,14 @@ fn part_rows(shown: &Shown, item: usize, parts: &[Part], open: &Open) -> Vec<Row
 }
 
 fn unread_rows(shown: &Shown) -> Vec<Row> {
-    let mut rows = vec![Row::Note(
-        "This is what the app couldn't look into, together with what the file system keeps for itself. It isn't free, \
-         and nothing here can be removed with this app."
-            .into(),
-    )];
+    let mut rows = Vec::new();
+    if shown.unread().is_some_and(|unread| unread.is_listed) {
+        rows.push(Row::Note(
+            "This is what the app couldn't look into, together with what the file system keeps for itself. It isn't \
+             free, and nothing here can be removed with this app."
+                .into(),
+        ));
+    }
     let folders = &shown.disk.unreadable;
     if !folders.is_empty() {
         rows.push(Row::Heading("Folders".into()));
@@ -201,21 +202,20 @@ pub(crate) fn dialog_rows(shown: &Shown, state: &State) -> Vec<Row> {
         Stage::Confirming(confirmed) => plan_rows(shown, confirmed),
         Stage::Running(confirmed, run) => {
             let mut rows = vec![Row::Title(confirmed.request.action.name.clone())];
-            rows.extend(step_rows(run));
+            rows.extend(step_rows(confirmed, run));
             rows
         }
-        Stage::Finished(run, result) => result_rows(shown, run, result),
+        Stage::Finished(confirmed, run, result) => result_rows(shown, confirmed, run, result),
     }
 }
 
 fn plan_rows(shown: &Shown, confirmed: &Confirmed) -> Vec<Row> {
     let Confirmed { request, plan, write_recovery } = confirmed;
     let free = shown.disk.free;
-    let up_to = if plan.frees.at_least < plan.frees.at_most { "up to " } else { "" };
-    let after = text::size(free + plan.frees.at_most);
+    let after = text::free_after(free, plan.frees);
     let mut rows = vec![
         Row::Title(format!("{}?", request.action.name).into()),
-        Row::Frees(plan.frees, format!("freed. Free space goes from {} to {up_to}{after}.", text::size(free)).into()),
+        Row::Frees(plan.frees, format!("freed. Free space goes from {} to {after}.", text::size(free)).into()),
     ];
     if plan.frees.at_least < plan.frees.at_most {
         let least = text::size(plan.frees.at_least);
@@ -237,25 +237,32 @@ fn plan_rows(shown: &Shown, confirmed: &Confirmed) -> Vec<Row> {
         rows.push(Row::Bullet(text::name(&loss.what)));
         rows.extend(loss.names.iter().map(|name| Row::Named(text::name(name))));
     }
-    rows.extend(step_rows(&confirmed.start()));
+    rows.extend(step_rows(confirmed, &confirmed.start()));
     rows
 }
 
 /// The heading of the steps to come, and the steps.
-fn step_rows(run: &Run) -> Vec<Row> {
-    let heading = match run.steps.len() {
+fn step_rows(confirmed: &Confirmed, run: &Run) -> Vec<Row> {
+    let steps = steps(confirmed, run);
+    let heading = match steps.len() {
         1 => "The one step".to_owned(),
         count => format!("All {} steps", text::grouped(count)),
     };
-    std::iter::once(Row::Heading(heading.into())).chain(steps(run)).collect()
+    std::iter::once(Row::Heading(heading.into())).chain(steps).collect()
 }
 
-fn steps(run: &Run) -> impl Iterator<Item = Row> {
-    let steps = run.steps.iter().enumerate();
-    steps.map(|(at, (step, progress))| Row::Step(at, step.clone(), progress.clone()))
+/// Every step with its number. Writing the recovery file is the first one if it was asked for.
+fn steps(confirmed: &Confirmed, run: &Run) -> Vec<Row> {
+    let recovery = confirmed.plan.recovery.as_ref().zip(run.recovery.clone()).map(|(file, progress)| {
+        let what = "Write the recovery file".into();
+        (Step { what, target: Target::Path(file.path.clone()), frees: None }, progress)
+    });
+    let steps = recovery.into_iter().chain(run.steps.iter().cloned()).enumerate();
+    steps.map(|(at, (step, progress))| Row::Step(at + 1, step, progress)).collect()
 }
 
-fn result_rows(shown: &Shown, run: &Run, result: &RunResult) -> Vec<Row> {
+fn result_rows(shown: &Shown, confirmed: &Confirmed, run: &Run, result: &RunResult) -> Vec<Row> {
+    // A recovery file alone removes nothing.
     let undone = run.steps.iter().filter(|(_, progress)| *progress != Progress::Done).count();
     let title = match undone {
         0 => "Done".to_owned(),
@@ -263,7 +270,7 @@ fn result_rows(shown: &Shown, run: &Run, result: &RunResult) -> Vec<Row> {
         1 => "Done, except for 1 step".to_owned(),
         _ => format!("Done, except for {} steps", text::grouped(undone)),
     };
-    let free = text::size(shown.disk.free);
+    let free = text::size(result.free);
     let mut rows =
         vec![Row::Title(title.into()), Row::Frees(result.freed, format!("freed. You now have {free} free.").into())];
     if undone > 0 {
@@ -274,17 +281,12 @@ fn result_rows(shown: &Shown, run: &Run, result: &RunResult) -> Vec<Row> {
         rows.push(Row::Note(format!("Open the recovery file at {}.", shown.path(recovery)).into()));
     }
     rows.push(Row::Heading("What happened".into()));
-    rows.extend(steps(run));
+    rows.extend(steps(confirmed, run));
     rows
 }
 
 /// What a file manager is called.
 pub(crate) const REVEAL: &str = if cfg!(target_os = "macos") { "Show in Finder" } else { "Show in folder" };
-
-/// Where the opened unit is, and what the user would go to look at.
-pub(crate) fn place<'a>(shown: &'a Shown, open: &Open) -> Option<&'a Path> {
-    shown.items[shown.find(&open.id)?].unit.place.as_deref()
-}
 
 /// What is known about a part, on one line.
 pub(crate) fn what_is_known(shown: &Shown, part: &Part) -> Option<SharedString> {
@@ -298,6 +300,6 @@ pub(crate) fn what_is_known(shown: &Shown, part: &Part) -> Option<SharedString> 
             [path, more @ ..] => vec![format!("In {} and {} more", shown.path(path), more.len())],
         },
     };
-    known.extend(part.note.iter().map(ToString::to_string));
+    known.extend(part.note.iter().map(|note| text::name(note).to_string()));
     (!known.is_empty()).then(|| known.join(". ").into())
 }

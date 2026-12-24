@@ -1,22 +1,33 @@
 //! Controls that look like the mockup and work with keys and screen readers.
 
 use gpui_kit::{
-    Div, ElementId, FontWeight, IntoElement, Role, SharedString, Stateful, TestSupportExt as _, Toggled,
-    base::ObservedElement, div, pattern_slash, prelude::*, px,
+    BoxShadow, ClickEvent, Context, Div, ElementId, IntoElement, MouseButton, Rgba, Role, SharedString, Stateful,
+    TestSupportExt as _, Toggled, Window, base::ObservedElement, div, pattern_slash, prelude::*, px,
 };
 
-use crate::theme::{Shades, Theme, fade, mix};
+use crate::{
+    screen::Screen,
+    shown::Group,
+    theme::{Shades, Theme, fade},
+};
 
 pub(crate) type Control = ObservedElement<Stateful<Div>>;
 
+/// Something that tells screen readers what it shows, because GPUI doesn't tell them about text. Without a role they
+/// don't know about it, which is for what is covered by something else.
+pub(crate) fn told(id: impl Into<ElementId>, role: impl Into<Option<Role>>, says: impl Into<SharedString>) -> Control {
+    div().id(id).when_some(role.into(), |told, role| told.role(role)).aria_label(says).test_support()
+}
+
 /// Anything that can be used. It shows when the keyboard is on it.
-pub(crate) fn control(id: impl Into<ElementId>, role: Role, name: impl Into<SharedString>, theme: &Theme) -> Control {
+pub(crate) fn control(
+    id: impl Into<ElementId>,
+    role: impl Into<Option<Role>>,
+    name: impl Into<SharedString>,
+    theme: &Theme,
+) -> Control {
     let ink = theme.ink;
-    div()
-        .id(id)
-        .role(role)
-        .aria_label(name)
-        .test_support()
+    told(id, role, name)
         .cursor_pointer()
         .border_2()
         .border_color(fade(ink, 0.))
@@ -26,6 +37,46 @@ pub(crate) fn control(id: impl Into<ElementId>, role: Role, name: impl Into<Shar
 /// A control that the Tab key leads to.
 pub(crate) fn button(id: impl Into<ElementId>, name: impl Into<SharedString>, theme: &Theme) -> Control {
     control(id, Role::Button, name, theme).focusable().tab_stop(true)
+}
+
+pub(crate) trait ControlExt {
+    /// Runs something for a click or a key. The second click of a double click does nothing, because it was meant for
+    /// what was there before the first one.
+    fn on_press(
+        self,
+        cx: &Context<Screen>,
+        run: impl Fn(&mut Screen, &mut Window, &mut Context<Screen>) + 'static,
+    ) -> Self;
+
+    /// Colors a control that stands out, such as the last confirmation. When the keyboard is on it, it gets a line at
+    /// a distance, because one on its edge couldn't be told from its color.
+    fn stands_out(self, theme: &Theme) -> Self;
+}
+
+impl ControlExt for Control {
+    fn on_press(
+        self,
+        cx: &Context<Screen>,
+        run: impl Fn(&mut Screen, &mut Window, &mut Context<Screen>) + 'static,
+    ) -> Self {
+        // Nor does the second click move the keyboard here, where the next key would press it.
+        self.on_mouse_down(MouseButton::Left, |event, window, _| {
+            if event.click_count > 1 {
+                window.prevent_default();
+            }
+        })
+        .on_click(cx.listener(move |screen, event: &ClickEvent, window, cx| {
+            if event.click_count() == 1 {
+                run(screen, window, cx);
+            }
+        }))
+    }
+
+    fn stands_out(self, theme: &Theme) -> Self {
+        let line = |color: Rgba, spread| BoxShadow::new(px(0.), px(0.), color.into()).spread_radius(px(spread));
+        let lines = vec![line(theme.ink, 4.), line(theme.panel, 2.)];
+        self.bg(theme.ink).text_color(theme.panel).focus_visible(move |style| style.shadow(lines))
+    }
 }
 
 /// Underlined text that does something.
@@ -87,17 +138,10 @@ pub(crate) fn toggled(on: bool) -> Toggled {
 }
 
 /// The color a group of parts has on the ring.
-pub(crate) fn swatch(
-    group: crate::shown::Group,
-    shades: Shades,
-    theme: &Theme,
-    scale: f32,
-) -> impl IntoElement + use<> {
-    use crate::shown::Group;
+pub(crate) fn swatch(group: Group, shades: Shades, scale: f32) -> impl IntoElement + use<> {
     let color = match group {
         Group::Suggested => shades.full,
         Group::YourCall | Group::GrowsBack => shades.soft,
-        Group::Stays => theme.faint,
     };
     div().size(px(15.)).flex_none().rounded(px(4.)).bg(color).overflow_hidden().when(
         group == Group::YourCall,
@@ -105,21 +149,4 @@ pub(crate) fn swatch(
             swatch.child(div().size_full().rounded(px(4.)).bg(pattern_slash(shades.full, 3.5 * scale, 4. * scale)))
         },
     )
-}
-
-/// A wide button with something on its right side, such as what an action frees.
-pub(crate) fn wide(control: Control, name: SharedString, right: Option<SharedString>, theme: &Theme) -> Control {
-    let hover = mix(theme.hover, theme.ink, 0.1);
-    control
-        .flex()
-        .justify_between()
-        .gap(px(10.))
-        .w_full()
-        .px(px(8.))
-        .py(px(5.))
-        .rounded(px(8.))
-        .bg(theme.hover)
-        .hover(move |style| style.bg(hover))
-        .child(div().min_w_0().font_weight(FontWeight::SEMIBOLD).child(name))
-        .children(right.map(|right| div().flex_none().text_color(theme.ink2).child(right)))
 }
