@@ -461,7 +461,7 @@ def changes(walk):
     shutil.rmtree(fixture.path("lantern-side"))
     fixture.fill("scratch/render/more", 900, reserve=True)
     app.scanned().click("Scan again")
-    app.sees("lantern isn't on the disk anymore.", "scratch, 2.4 GB")
+    app.sees("No longer on the disk: lantern", "scratch, 2.4 GB")
     app.shot("open-project-is-gone")
     app.close()
 

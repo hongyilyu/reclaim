@@ -515,3 +515,14 @@ fn the_command_that_undoes_a_removal_can_be_copied(cx: &mut TestAppContext) {
         }
     }
 }
+
+#[gpui_kit::test]
+fn the_last_button_says_all_of_what_it_does(cx: &mut TestAppContext) {
+    let mut test = Test::open(cx, "big", View::Bubbles);
+    plan_for_your_call(&mut test, "Remove 3 worktrees and their branches");
+    let confirm = test.in_window(|window, _| window.find("confirm").bounds());
+    let back = test.see("Go back").bounds();
+    // It needs two lines, and the button next to it stays as it is.
+    assert!(confirm.size.height > back.size.height + px(15.), "{confirm:?} next to {back:?}");
+    assert_eq!(confirm.center().y, back.center().y);
+}

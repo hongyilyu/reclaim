@@ -5,9 +5,12 @@
 //! What has the keyboard can always be seen. That needs the place of each row, so [`Rows::laid_out`] takes care of it
 //! after every layout that moved something, whatever moved it.
 
-use std::collections::HashMap;
+use std::{cell::Cell, collections::HashMap, rc::Rc};
 
-use gpui_kit::{App, Bounds, FocusHandle, ListAlignment, ListOffset, ListState, Pixels, Size, Window, px};
+use gpui_kit::{
+    App, Bounds, FocusHandle, ListAlignment, ListOffset, ListState, Pixels, Point, Size, Window, base::ScrollbarHandle,
+    px, size,
+};
 
 use crate::{
     data::Progress,
@@ -35,6 +38,61 @@ pub(crate) struct Rows {
     follows: bool,
     /// The width at which rows that were never drawn got a height, see [`Rows::guess`].
     guessed: Option<Pixels>,
+    /// What the scrollbar showed last.
+    bar: Rc<Cell<Option<Length>>>,
+}
+
+/// How far a list is scrolled, and how high all of its rows are.
+#[derive(Clone, Copy)]
+struct Length {
+    offset: Point<Pixels>,
+    height: Pixels,
+}
+
+/// A list for its scrollbar. In the frame that gives the list another width, nobody knows how long it is, see
+/// [`Rows::guess`]. The bar then stays as it was, or isn't there yet.
+#[derive(Clone)]
+pub(crate) struct Bar {
+    list: ListState,
+    guessed: Option<Pixels>,
+    last: Rc<Cell<Option<Length>>>,
+}
+
+impl Bar {
+    fn length(&self) -> Option<Length> {
+        if self.guessed == Some(self.list.viewport_bounds().size.width) {
+            let height = self.list.content_size().height;
+            self.last.set(Some(Length { offset: self.list.offset(), height }));
+        }
+        self.last.get()
+    }
+}
+
+impl ScrollbarHandle for Bar {
+    fn viewport_bounds(&self) -> Bounds<Pixels> {
+        self.list.viewport_bounds()
+    }
+
+    fn offset(&self) -> Point<Pixels> {
+        self.length().map_or_else(Point::default, |length| length.offset)
+    }
+
+    fn set_offset(&self, offset: Point<Pixels>) {
+        self.list.set_offset(offset);
+    }
+
+    fn content_size(&self) -> Size<Pixels> {
+        let view = self.list.viewport_bounds().size;
+        size(view.width, self.length().map_or(view.height, |length| length.height))
+    }
+
+    fn start_drag(&self) {
+        self.list.start_drag();
+    }
+
+    fn end_drag(&self) {
+        self.list.end_drag();
+    }
 }
 
 /// Where a list is in its rows, and its size.
@@ -118,7 +176,12 @@ impl Rows {
             leads_to_row: false,
             follows: true,
             guessed: None,
+            bar: Rc::default(),
         }
+    }
+
+    pub(crate) fn bar(&self) -> Bar {
+        Bar { list: self.list.clone(), guessed: self.guessed, last: self.bar.clone() }
     }
 
     /// Shows the same list with rows that changed, such as a step that is done. It doesn't move.
@@ -129,8 +192,15 @@ impl Rows {
             changed.for_each(|at| self.list.remeasure_items(at..at + 1));
             self.rows = rows;
         } else {
-            self.fill(rows, Some(self.kept()), cx);
+            self.refill(rows, cx);
         }
+    }
+
+    /// Replaces all rows of the same list. It stays where it is.
+    pub(crate) fn refill(&mut self, rows: Vec<Row>, cx: &App) {
+        let bar = self.bar.get();
+        self.fill(rows, Some(self.kept()), cx);
+        self.bar.set(bar);
     }
 
     /// Replaces all rows. Rows that are still there keep the focus.
@@ -147,7 +217,7 @@ impl Rows {
         let focus = self.stops.iter().map(|stop| stop.as_ref().map(|(_, focus)| focus.clone()));
         self.list = ListState::new(0, ListAlignment::Top, px(200.));
         self.list.splice_focusable(0..0, focus);
-        self.guessed = None;
+        (self.guessed, self.bar) = (None, Rc::default());
         let mut current = None;
         if let Some(Kept { mut scroll, top, current: was }) = kept {
             scroll.item_ix = top.and_then(|top| self.find(&top)).unwrap_or(scroll.item_ix);

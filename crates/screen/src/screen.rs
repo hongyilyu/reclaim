@@ -317,6 +317,8 @@ impl Screen {
     pub(crate) fn pick(&mut self, action: &Action, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(request) = self.state.pick(&self.shown, action, &*self.answers) {
             cx.emit(Event::Prepare(request));
+            // The plan takes the place of the parts, so the row under the pointer can't say that it was left.
+            self.over_row = None;
             self.refresh(cx);
             self.enter(window, cx);
         }
@@ -517,7 +519,7 @@ impl Screen {
         let left = std::mem::replace(&mut self.on_page, page.clone());
         if left == page {
             if has_newer_data {
-                self.page.fill(rows, Some(self.page.kept()), cx);
+                self.page.refill(rows, cx);
             } else {
                 self.page.update(rows, cx);
             }
@@ -752,11 +754,13 @@ impl Render for Screen {
 #[cfg(test)]
 #[expect(clippy::unwrap_used, reason = "a failed step must stop the test")]
 mod tests {
-    use gpui_kit::{MouseMoveEvent, PlatformInput, TestAppContext, VisualTestContext, point, size};
+    use gpui_kit::{
+        MouseMoveEvent, PlatformInput, TestAppContext, VisualTestContext, base::ScrollbarHandle, point, size,
+    };
 
     use super::*;
     use crate::{
-        data::{Contents, Finding, Part, Selection},
+        data::{Contents, Finding, Offer, Part, Selection},
         shown::tests::{disk, part},
     };
 
@@ -870,5 +874,100 @@ mod tests {
         assert_eq!(lifted(&mut cx, c.x.into(), c.y.into()), ["c"]);
         scroll(&mut cx, px(500.) + down);
         assert_eq!(screen.read_with(&cx, |screen, _| screen.over_row.clone()), None);
+    }
+
+    #[gpui_kit::test]
+    fn a_plan_lets_go_of_the_row_under_the_pointer(cx: &mut TestAppContext) {
+        struct Clears;
+        impl Answers for Clears {
+            fn frees(&self, _: &Selection) -> Freed {
+                Freed::default()
+            }
+
+            fn actions(&self, _: &Selection) -> Vec<Action> {
+                vec![Action { key: "clear".into(), name: "Clear".into(), offer: Offer::Frees(Freed::default()) }]
+            }
+        }
+        cx.update(|cx| crate::init(cx).unwrap());
+        let mut disk = disk(100, 0, &[&[1]]);
+        let grows = || Some(Finding::GrowsBack);
+        disk.sections[0].units[0].contents = Contents::Parts(vec![part("a", 60, grows()), part("b", 40, grows())]);
+        let window = cx.open_window(size(px(900.), px(680.)), |window, cx| {
+            let mut screen = Screen::new(disk, Rc::new(Clears), News::default(), View::Bubbles, window, cx);
+            cx.set_reduce_motion(true);
+            screen.go_to_item(&screen.shown.items[0].id.clone(), window, cx);
+            screen
+        });
+        let screen = window.root(cx).unwrap();
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        let row = screen.read_with(&cx, |screen, _| {
+            let is_b = |at: &usize| matches!(screen.page.row(*at), Some(Row::Part(key, _)) if key == "b");
+            screen.page.list.bounds_for_item((0..9).find(is_b).unwrap()).unwrap().center()
+        });
+        let to = MouseMoveEvent { position: row, ..MouseMoveEvent::default() };
+        cx.update(|window, cx| {
+            window.dispatch_event(PlatformInput::MouseMove(to), cx);
+            window.draw(cx).clear(cx);
+        });
+        assert_eq!(screen.read_with(&cx, |screen, _| screen.over_row.clone()).as_deref(), Some("b"));
+        // The keyboard does the rest, and the pointer stays where it is.
+        cx.update(|window, cx| {
+            screen.update(cx, |screen, cx| {
+                screen.toggle_part(&"a".into(), cx);
+                let action = screen.offered.as_ref().unwrap().actions[0].0.clone();
+                screen.pick(&action, window, cx);
+                assert!(screen.has_dialog() && screen.over_row.is_none());
+            });
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_scrollbar_stays_as_it_is_while_nobody_knows_how_long_the_list_is(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init(cx).unwrap());
+        let grows = |at: usize| Part { key: format!("part {at}").into(), ..part("", 1, Some(Finding::GrowsBack)) };
+        let made = move || {
+            let mut disk = disk(1_000, 0, &[&[1]]);
+            disk.sections[0].units[0].contents = Contents::Parts((0..400).map(grows).collect());
+            disk
+        };
+        let window = cx.open_window(size(px(900.), px(680.)), |window, cx| {
+            let mut screen = Screen::new(made(), Rc::new(Nothing), News::default(), View::List, window, cx);
+            screen.go_to_item(&screen.shown.items[0].id.clone(), window, cx);
+            screen
+        });
+        let screen = window.root(cx).unwrap();
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        let settle = |cx: &mut VisualTestContext| {
+            (0..3).for_each(|_| cx.update(|window, cx| window.draw(cx).clear(cx)));
+        };
+        settle(&mut cx);
+        screen.read_with(&cx, |screen, _| screen.page.list.scroll_by(px(5_000.)));
+        settle(&mut cx);
+        // How far it is scrolled and how long it is, as the bar has it and as GPUI has it.
+        let both = |screen: &Screen| {
+            let of = |of: &dyn ScrollbarHandle| (f32::from(-of.offset().y), f32::from(of.content_size().height));
+            (of(&screen.page.bar()), of(&screen.page.list))
+        };
+        let (before, real) = screen.read_with(&cx, |screen, _| both(screen));
+        assert_eq!(before, real);
+        assert!(before.0 > 4_000. && before.1 > 12_000., "{before:?}");
+
+        // Each of these draws one frame, and nothing can follow from it before the next one.
+        let change = |cx: &mut VisualTestContext, change: &dyn Fn(&mut Screen, &mut Window, &mut Context<Screen>)| {
+            let (bar, real) = cx.update(|window, cx| {
+                screen.update(cx, |screen, cx| change(screen, window, cx));
+                window.draw(cx).clear(cx);
+                both(screen.read(cx))
+            });
+            assert!(real.1 < before.1 / 2., "this isn't the frame in which GPUI has forgotten it: {real:?}");
+            settle(cx);
+            let (settled, real) = screen.read_with(cx, |screen, _| both(screen));
+            assert_eq!(settled, real);
+            bar
+        };
+        assert_eq!(change(&mut cx, &|screen, _, cx| screen.set_view(View::Bubbles, cx)), before, "another width");
+        let before = screen.read_with(&cx, |screen, _| both(screen).0);
+        assert_eq!(change(&mut cx, &|screen, window, cx| screen.show(made(), Rc::new(Nothing), window, cx)), before);
     }
 }

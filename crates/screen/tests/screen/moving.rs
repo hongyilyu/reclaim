@@ -19,11 +19,11 @@ fn a_unit_that_disappears_says_so(cx: &mut TestAppContext) {
         let mut test = Test::open(&mut *cx, "big", view);
         test.click("platform-services-monorepo");
         test.later();
-        test.starting("platform-services-monorepo-with-legacy-billing-and-reporting isn't on the disk anymore.");
+        test.starting("No longer on the disk: platform-services-monorepo-with-legacy-billing-and-reporting");
         // Its build output grew by 1.8 GB.
         test.starting("lantern, 189 GB, 71.8 GB suggested");
         test.click("There is something to know about this scan");
-        assert!(test.labels().iter().all(|label| !label.contains("isn't on the disk anymore")));
+        assert!(test.labels().iter().all(|label| !label.contains("No longer on the disk")));
     }
 }
 

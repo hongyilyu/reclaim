@@ -128,7 +128,7 @@ pub(crate) fn name(name: &str) -> SharedString {
 
 /// A path as people write it, with `~` for the home folder. Two paths look the same only if they differ in what emoji
 /// and some scripts need. Bytes that aren't text are written as `\xFF`. Backslashes are written as their number, and so
-/// are spaces at the ends of a name.
+/// are spaces at the ends of a name, and everywhere the spaces that look like the usual one.
 pub(crate) fn path(path: &Path, home: &Path) -> SharedString {
     // The top folder is nobody's home.
     let (start, inside) = match path.strip_prefix(home) {
@@ -143,8 +143,8 @@ pub(crate) fn path(path: &Path, home: &Path) -> SharedString {
         let mut at = 0;
         for chunk in bytes.utf8_chunks() {
             for c in chunk.valid().chars() {
-                let is_end = c == ' ' && (at == 0 || at >= last);
-                if is_end || c == '\\' {
+                let is_blank = c.is_whitespace() && (c != ' ' || at == 0 || at >= last);
+                if is_blank || c == '\\' {
                     shown.extend(c.escape_unicode())
                 } else {
                     push(&mut shown, c)
@@ -273,6 +273,8 @@ mod tests {
         assert_eq!(shown(b"/tmp/a\xffb"), r"/tmp/a\xFFb");
         assert_eq!(shown(b"/tmp/a\xfeb"), r"/tmp/a\xFEb");
         assert_eq!(shown(br"/tmp/a\xFFb"), r"/tmp/a\u{5c}xFFb");
+        assert_eq!(shown(b"/tmp/my file/ out "), r"/tmp/my file/\u{20}out\u{20}");
+        assert_eq!(shown("/tmp/my\u{a0}file/out\u{3000}".as_bytes()), r"/tmp/my\u{a0}file/out\u{3000}");
     }
 
     #[test]

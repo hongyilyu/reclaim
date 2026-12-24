@@ -404,3 +404,19 @@ fn bubbles_have_names_for_screen_readers_and_for_who_asks(cx: &mut TestAppContex
     VisualTestContext::from_window(window.into(), cx).simulate_accessibility_activation();
     assert!(has_names(cx));
 }
+
+#[gpui_kit::test]
+fn the_keyboard_gets_to_every_reason_why_something_is_not_possible(cx: &mut TestAppContext) {
+    let smallest = (f32::from(SMALLEST.width), f32::from(SMALLEST.height));
+    for view in VIEWS {
+        let mut test = Test::open_with(&mut *cx, "trouble", view, smallest);
+        test.click("unplugged-drive");
+        test.click("Select all");
+        let last = "Clear build output in 1 worktree isn't possible";
+        test.tab_to(last);
+        let reason = test.starting(last).bounds();
+        assert!(reason.bottom() <= px(600.), "it has the keyboard at {reason:?}");
+        test.press(&["enter", "space"]);
+        assert!(test.events.borrow().is_empty(), "nothing can be asked for");
+    }
+}

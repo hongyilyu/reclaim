@@ -154,8 +154,12 @@ impl Screen {
 
     fn head(&self, theme: &Theme, inset: f32, name: SharedString, about: SharedString, window: &Window) -> AnyElement {
         let is_long = name.chars().count() > 26;
-        // In a low window the rows need the space more.
-        let lines = if self.page_height(window) < 600. { 2 } else { 4 };
+        // In a low window the rows need the space more, and then a message needs it more than the name and the place.
+        let (lines, of_message) = match (self.page_height(window) < 600., self.state.notice.is_some()) {
+            (false, _) => (4, 6),
+            (true, false) => (2, 0),
+            (true, true) => (1, 4),
+        };
         div()
             .flex_none()
             .px(px(20. + inset))
@@ -179,7 +183,7 @@ impl Screen {
                     .text_ellipsis()
                     .child(about)
             }))
-            .children(self.notice(theme).map(|notice| notice.line_clamp(lines).text_ellipsis()))
+            .children(self.notice(theme).map(|notice| notice.line_clamp(of_message).text_ellipsis()))
             .into_any_element()
     }
 
@@ -241,7 +245,7 @@ impl Screen {
             .flex_1()
             .min_h(px(ROOM))
             .child(list(rows.list.clone(), draw).size_full())
-            .child(scrollbar(format!("{id} scrollbar"), &rows.list, theme))
+            .child(scrollbar(format!("{id} scrollbar"), &rows.bar(), theme))
             .child(after_layout(
                 known,
                 move || Place::of(&state),
@@ -320,11 +324,14 @@ impl Screen {
                 }
                 Offer::Blocked(reason) => {
                     let reason = text::message(reason);
-                    widgets::told(("action", at), Role::Note, format!("{name} isn't possible. {reason}"))
+                    // It does nothing, but the keyboard has to get here to scroll to it.
+                    let says = format!("{name} isn't possible. {reason}");
+                    widgets::control(("action", at), Role::Note, says, theme)
+                        .track_focus(focus)
+                        .cursor_default()
                         .px(px(10.))
                         .py(px(7.))
                         .rounded(px(8.))
-                        .border_1()
                         .border_color(theme.line)
                         .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme.ink2).child(name))
                         .child(div().text_size(px(14.)).child(reason))
@@ -362,15 +369,14 @@ impl Screen {
 
     fn dialog(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let open = self.state.open()?;
-        let foot = div().flex_none().flex().gap(px(8.)).px(px(20.)).pt(px(12.)).pb(px(16.));
+        let foot = div().flex_none().flex().items_center().gap(px(8.)).px(px(20.)).pt(px(12.)).pb(px(16.));
         let foot = foot.border_t_1().border_color(theme.line);
         let shape = |button: Control| {
             button.min_w_0().px(px(14.)).py(px(7.)).rounded(px(9.)).text_center().font_weight(FontWeight::SEMIBOLD)
         };
-        let main = |button: Control, name: SharedString| {
+        let main = |button: Control, name: AnyElement| {
             let hover = mix(theme.ink, theme.panel, 0.14);
-            let button = shape(button).flex_1().stands_out(theme).hover(move |style| style.bg(hover));
-            button.child(div().truncate().child(name))
+            shape(button).flex_1().stands_out(theme).hover(move |style| style.bg(hover)).child(name)
         };
         let waiting = |name: &'static str| {
             shape(widgets::told("waiting", Role::Status, name))
@@ -390,12 +396,13 @@ impl Screen {
             Stage::Confirming(confirmed) => {
                 let name = text::name(&confirmed.request.action.name);
                 let confirm = widgets::button("confirm", name.clone(), theme).on_press(cx, Self::confirm);
-                foot.child(go_back()).child(main(confirm, name))
+                // Nobody should have to guess what they confirm, so all of it is there.
+                foot.child(go_back()).child(main(confirm, name.into_any_element()))
             }
             Stage::Running(..) => foot.child(waiting("Working")),
             Stage::Finished(..) => {
                 let name = SharedString::from(format!("Back to {}", self.name_behind(open)));
-                foot.child(main(back(name.clone()), name))
+                foot.child(main(back(name.clone()), div().truncate().child(name).into_any_element()))
             }
         };
         // A press that began on another plan is over.

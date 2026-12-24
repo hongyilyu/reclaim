@@ -77,12 +77,20 @@ impl Test {
     /// Waits until something on the screen starts with this.
     #[track_caller]
     pub fn see(&mut self, start: &str) -> ElementSnapshot {
+        self.see_with(start, "")
+    }
+
+    /// Waits until the first thing on the screen that starts with this also has the other text in it.
+    #[track_caller]
+    pub fn see_with(&mut self, start: &str, text: &str) -> ElementSnapshot {
         let until = Instant::now() + Duration::from_secs(20);
         loop {
-            if let Some(seen) = self.look(start) {
+            let seen = self.look(start);
+            if let Some(seen) = seen.filter(|seen| seen.label().is_some_and(|label| label.contains(text))) {
                 return seen;
             }
-            assert!(Instant::now() < until, "nothing starts with {start:?}. There is {:#?}", self.labels());
+            let labels = self.labels();
+            assert!(Instant::now() < until, "nothing starts with {start:?} and has {text:?}. There is {labels:#?}");
             thread::sleep(Duration::from_millis(5));
             self.cx.executor().advance_clock(Duration::from_millis(100));
         }

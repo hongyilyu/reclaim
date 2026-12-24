@@ -139,7 +139,7 @@ fn what_is_open_stays_open_when_a_scan_brings_something_new(cx: &mut TestAppCont
     fs::remove_dir_all(fixture.path("home/.npm")).unwrap();
     test.see("Scan again");
     test.click("Scan again");
-    test.see("Node isn't on the disk anymore.");
+    test.see("No longer on the disk: Node");
     test.see("app, 7.0 MB, project at ~/app, 100%");
 }
 
@@ -151,10 +151,10 @@ fn what_goes_wrong_is_told_and_the_last_scan_stays(cx: &mut TestAppContext) {
     let (home, away) = (fixture.path("home"), fixture.path("away"));
     fs::rename(&home, &away).unwrap();
     test.click("Scan again");
+    // The scan is saved after it has ended, so what went wrong with that comes a moment later.
     let news = |test: &mut Test, says: &str| {
         test.see("Scan again");
-        let news = test.see("Scanned on ").label().unwrap().to_owned();
-        assert!(news.contains(says), "{news:?} doesn't say {says:?}");
+        test.see_with("Scanned on ", says);
     };
     news(&mut test, &format!("The scan didn't work: {}: No such file", home.display()));
     test.see("Git projects, 7.0 MB");

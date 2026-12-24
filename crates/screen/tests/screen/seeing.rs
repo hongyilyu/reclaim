@@ -214,6 +214,8 @@ fn the_parts_have_room_below_long_names_and_above_the_actions(cx: &mut TestAppCo
             lantern.name = "lantern-and-so-on-".repeat(14).into();
             lantern.place = Some(["deep-in-a-folder"; 30].iter().collect());
             test.show(sample.clone());
+            let problem = "This scan isn't saved, because there is no space left on the disk that it would go to";
+            test.tell(News { problems: vec![problem.into()], ..News::default() });
             test.click("lantern-and-so-on-");
             test.click("Select all");
             test.click("Remove everything selected");
@@ -223,12 +225,13 @@ fn the_parts_have_room_below_long_names_and_above_the_actions(cx: &mut TestAppCo
             test.show_plan();
             test.starting("The steps couldn't be worked out. Git can't read this.");
 
+            let bar = test.starting(problem).bounds();
             let list = test.see("Contents").bounds();
             assert!(list.size.height >= px(96.), "{view:?} at {size:?} leaves the list {:?}", list.size);
             for name in ["Remove everything selected", "Delete 7 branches"] {
                 test.tab_to(name);
                 let action = test.starting(name).bounds();
-                let is_inside = action.top() >= list.bottom() && action.bottom() <= px(size.1);
+                let is_inside = action.top() >= list.bottom() && action.bottom() <= bar.top();
                 assert!(is_inside, "{view:?} at {size:?}: {name} is at {action:?}");
             }
             test.tab_to("Select none");

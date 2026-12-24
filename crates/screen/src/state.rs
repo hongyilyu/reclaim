@@ -299,7 +299,7 @@ impl State {
         let Some(item) = new.item(&open.id) else {
             if !is_removing {
                 let name = old.item(&open.id).map(|item| &item.name);
-                self.notice = name.map(|name| format!("{name} isn't on the disk anymore.").into());
+                self.notice = name.map(|name| format!("No longer on the disk: {name}").into());
                 self.place = behind(new, &open.id, open.from_section);
             }
             return None;

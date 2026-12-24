@@ -36,7 +36,7 @@ What the main screen shows and how it behaves. **Owner** means the project's own
 | On the first screen the list mixes all kinds, biggest first, with a button for each kind and its share of the disk. | Owner |
 | Each row says what it is and where, such as "Project at ~/code/lantern", because a color doesn't say that to everybody and names repeat. What has no single place says which kind it is. Bubbles say it next to the pointer or the keyboard, and to screen readers. | Default |
 | The app remembers which view was picked last, also after it is closed. | Owner |
-| A list keeps room for two rows in every window, and the actions below it scroll in what is left. The name, the place and a message above it get up to four lines each, or two if the page is lower than 600 pixels. | Default |
+| A list keeps room for two rows in every window, and the actions below it scroll in what is left. The name and the place above it get up to four lines each, or two if the page is lower than 600 pixels. A message gets up to six, or four on such a low page, where the name and the place then get one. | Default |
 
 ## Selecting and removing
 
@@ -48,7 +48,7 @@ What the main screen shows and how it behaves. **Owner** means the project's own
 | A branch shows no size, and deleting one promises no space. | Default |
 | The app can remove a large folder. An opened one has "Remove the folder", which leads to the same confirmation every time. It is never suggested or preselected, and there is no recovery file for it. The confirmation says so, and names the user's own work in repositories inside it. | Owner |
 | When something is in the way of an action, the screen says what, in place of the button. An example is a worktree inside a large folder. | Owner |
-| Large single files can only be viewed. | Owner |
+| Large single files can only be viewed. | Default |
 | Turning off the recovery file counts for that one removal. The next one starts with it on again. | Owner |
 | With the recovery file turned off, the list of what can't be undone names each commit, uncommitted change and `.env` file that would be lost. Ignored files that the recovery file doesn't hold are always named. | Owner |
 | If there is a command that brings back what the recovery file holds, the result shows it, with a button that copies it. | Default |
@@ -65,7 +65,7 @@ What the main screen shows and how it behaves. **Owner** means the project's own
 |---|---|
 | Escape, a click next to the bubbles, a click on the one bubble of an opened unit, and the names at the top go back. The list comes back at the same place, and the keyboard returns to what was open. | Default |
 | The ring is one stop for the Tab key. Arrow keys move from bubble to bubble, Page Up and Page Down from kind to kind, and Enter opens. The lists are one stop too. There, Page Up and Page Down move ten rows, because a list mixes all kinds. While something is open, the keyboard is for its parts, and the ring isn't a stop. | Default |
-| What has the keyboard always shows it, and is scrolled into view. A row or an action that the user scrolls out of view gives the keyboard to the list, so a key never does something out of sight. | Default |
+| What has the keyboard always shows it, and is scrolled into view. A row or an action that the user scrolls out of view gives the keyboard to the list, so a key never does something out of sight. The Tab key also stops at an action that isn't possible, because its reason can be out of view too. | Default |
 | A click on something that can't use the keyboard, such as a heading or the ring of an opened unit, leaves the keyboard where it was. | Default |
 | Whatever has more than fits shows a scrollbar. | Default |
 | Every bubble, row and button has a name for screen readers. A plan is an alert dialog for them, and they don't find the page it covers. | Default |

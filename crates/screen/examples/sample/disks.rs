@@ -727,7 +727,7 @@ fn names() -> Sample {
     let place = format!("~/{}{name}", "code/for-somebody-else/in-a-folder-of-its-own/".repeat(3));
     let work = |at: usize| {
         let why = if at < 4 { suggested("Merged 3 weeks ago") } else { your_call("2 commits not merged") };
-        worktree(&name, &format!("some-of-the-work-{at}"), 0.7, why)
+        worktree("the-long-one", &format!("some-of-the-work-{at}"), 0.7, why)
     };
     b.parts(PROJECTS, &name, Some(home(&place)), (1..9).map(work).collect());
     b.app("微信", 0.4, 12.3, 3.2);
