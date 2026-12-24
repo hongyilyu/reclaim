@@ -104,7 +104,9 @@ impl GitProjects {
         let owned: Vec<_> =
             projects.iter().flat_map(Repository::folders).map(Path::to_path_buf).chain(caches).collect();
         let tools = Tools::new();
-        let units = projects.into_par_iter().map(|project| unit(project, &tools, disk));
+        // Nobody sees what a stopped scan has found, and the app doesn't wait long for it to end.
+        let not_cancelled = projects.into_par_iter().filter(|_| !disk.is_cancelled());
+        let units = not_cancelled.map(|project| unit(project, &tools, disk));
         units.collect::<Vec<_>>().into_iter().chain(lone_worktrees(disk, &owned)).collect()
     }
 }

@@ -518,7 +518,8 @@ def interrupted(walk):
     app.click("Scan again")
     app.find("Stop")
     app.kill()
-    app = walk.start(big).open()
+    # On one processor, as on a busy machine. The scan has to end soon there too, or its temporary folder stays.
+    app = walk.start(big, processors="0").open()
     app.sees("project-", "Stop")
     app.shot("after-it-was-killed-while-it-scanned")
     shutil.rmtree(big.check(big.root / "temporary"))
