@@ -216,4 +216,6 @@ def environment(fixture):
     # The file manager and the settings of this computer have nothing to do with this. The bus is only there if a part
     # has a desktop.
     changed |= {"PATH": f"{fixture.programs}:{os.environ['PATH']}", "DBUS_SESSION_BUS_ADDRESS": f"unix:path={fixture.bus}"}
-    return {name: value for name, value in os.environ.items() if name != "XDG_DATA_HOME"} | changed
+    # A made-up disk has nobody's login for GitHub.
+    is_theirs = lambda name: name in ("XDG_DATA_HOME", "XDG_CONFIG_HOME") or name.startswith(("GH_", "GITHUB_"))
+    return {name: value for name, value in os.environ.items() if not is_theirs(name)} | changed

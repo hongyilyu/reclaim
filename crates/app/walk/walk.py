@@ -9,7 +9,8 @@ can't exist yet, and has to be outside of the repository. Without PART all of th
 measures how long the window ever stands still, so it runs alone.
 
 With --disk it looks at the disk of this computer instead. Scanning only reads, and the app's data goes into a temporary
-folder. The pictures have real names in them, so they stay on this computer.
+folder. The pictures have real names in them, so they stay on this computer. It can ask GitHub with the login of `gh`, like
+the app does for its user, and fails at its end if that didn't work.
 
 A part stops at the first step that doesn't lead where it should, and the end says which ones did.
 
@@ -45,13 +46,13 @@ DISPLAY = ROOT / "crates/screen/walk/display.sh"
 class App:
     """The program in its window."""
 
-    def __init__(self, walk, fixture, processors=None, program=None):
+    def __init__(self, walk, fixture, processors=None, program=None, more=None):
         self.walk, self.fixture, self.window, self.answers = walk, fixture, None, queue.Queue()
         only = ["taskset", "-c", processors] if processors else []
         self.clicked = (-100, -100), 0
         self.started = time.monotonic()
         self.process = subprocess.Popen(
-            [*only, *(program or command(fixture, "examples/answers"))], env=environment(fixture), text=True,
+            [*only, *(program or command(fixture, "examples/answers"))], env=environment(fixture) | (more or {}), text=True,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=walk.log,
         )
         walk.running.append(self.process)
@@ -823,16 +824,25 @@ def pauses(walk):
         app.close()
 
 
+def of_the_user():
+    """Where the home folder and the login of `gh` are. This works only before a display starts, because there `HOME` is a
+    temporary folder."""
+    home = os.path.expanduser("~")
+    settings = os.environ.get("XDG_CONFIG_HOME") or f"{home}/.config"
+    return {"WALK_HOME": home, "WALK_GH": os.environ.get("GH_CONFIG_DIR") or f"{settings}/gh"}
+
+
 def real_disk(walk):
     """The disk of this computer. This only looks, and writes nothing outside of its temporary folder."""
     fixture = walk.fixture()
-    program = [RELEASE / "examples/answers", "--home", os.path.expanduser("~"), "--data", fixture.data]
+    program = [RELEASE / "examples/answers", "--home", os.environ["WALK_HOME"], "--data", fixture.data]
+    login = {"GH_CONFIG_DIR": os.environ["WALK_GH"]}
 
     def memory(app):
         lines = dict(line.split(":", 1) for line in Path(f"/proc/{app.process.pid}/status").read_text().splitlines())
         return ", ".join(f"{what} {int(lines[name].split()[0]) / 1000:.0f} MB" for what, name in [("now", "VmRSS"), ("at most", "VmHWM")])
 
-    app = walk.start(fixture, program=program).open(has_names=False)
+    app = walk.start(fixture, program=program, more=login).open(has_names=False)
     app.news("The first scan. Scanning. ")
     app.shot("first-start", scans=True)
     for number in range(3):
@@ -872,7 +882,7 @@ def real_disk(walk):
     walk.note(f"the longest pause of each step in ms: {', '.join(pauses)}")
     app.close()
 
-    app = walk.start(fixture, program=program).open(has_names=False)
+    app = walk.start(fixture, program=program, more=login).open(has_names=False)
     app.sees("Contents", "Stop")
     walk.note(f"after a restart, the last scan and the list are there after {time.monotonic() - app.started:.2f} s")
     app.shot("opened-again", scans=True)
@@ -884,6 +894,14 @@ def real_disk(walk):
     walk.note(f"the longest pause during another scan and at its end was {app.ask('pause'):.0f} ms. Memory: {memory(app)}")
     app.shot("ring-again")
     app.close()
+    # A scan that can't ask knows of fewer finished branches, and nothing else would show that.
+    with sqlite3.connect(f"file:{fixture.data}/reclaim.sqlite?mode=ro", uri=True) as saved:
+        (scan,), = saved.execute("SELECT scan FROM scans")
+    saved.close()
+    failed = [warning["message"] for warning in json.loads(scan)["warnings"] if "GitHub couldn't be asked" in warning["message"]]
+    if failed:
+        raise Wrong(f"this scan knows less than it should. {failed[0]}")
+    walk.note("GitHub answered, or there was nothing to ask")
 
 
 PARTS = [interrupted, database, mouse, whole_disk, numbers, keyboard, colors, changes, failures, names, display]
@@ -929,6 +947,7 @@ def main():
         return ended.returncode == 0
 
     if looks_at_the_disk:
+        os.environ |= of_the_user()
         sys.exit(not run(real_disk))
     with ThreadPoolExecutor(4) as pool:
         results = list(pool.map(run, [part for part in PARTS if not wanted or part.__name__ in wanted]))

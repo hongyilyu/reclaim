@@ -729,7 +729,8 @@ def main():
     except FileExistsError:
         print(f"{out} exists already. Pick a new folder, so that no older picture is in it.")
         return 2
-    if not subprocess.run(["fc-list", ":charset=1f3d5"], capture_output=True).stdout:
+    # It needs no display, but this keeps what it writes away from the home folder.
+    if not subprocess.run([HERE / "display.sh", "fc-list", ":charset=1f3d5"], capture_output=True).stdout:
         print("This system has no emoji font, so emoji show as boxes in the pictures.")
     build = ["cargo", "build", "-p", "reclaim-screen", "--examples"]
     subprocess.run(build, cwd=ROOT, check=True)
