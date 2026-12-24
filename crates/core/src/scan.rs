@@ -11,7 +11,7 @@ use std::{
 use serde::{Deserialize, Serialize, de::Error as _};
 
 use crate::{
-    Disk, Error, Frees, Held, Holder, Kind, Noun, Progress, Rank, Round, Unit, Warning, Words, amount,
+    Disk, Error, Frees, Held, Holder, Kind, Noun, Progress, Rank, Unit, Warning, Words,
     measure::{Claim, Claims, Plan, measure},
     text,
     walk::{Tree, find_names},
@@ -168,11 +168,11 @@ pub struct Unasked {
 }
 
 impl Unasked {
-    /// What there is to know about them, if there are any. For one folder, nothing says what couldn't be read.
+    /// What there is to know about them, if there are any, with [`Unasked::bytes`] as it is written there. For one folder,
+    /// nothing says what couldn't be read.
     #[must_use]
-    pub fn text(&self, is_whole_disk: bool) -> Option<String> {
+    pub fn text(&self, is_whole_disk: bool, twice: &str) -> Option<String> {
         let files = Noun::new("file", "files").count(self.files);
-        let twice = amount(self.bytes, Round::Up);
         let text = format!(
             "{files} couldn't be checked for space shared with others, so they count in full. Up to {twice} may be \
              counted twice"

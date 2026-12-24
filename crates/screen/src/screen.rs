@@ -747,7 +747,7 @@ impl Render for Screen {
                     .children(stage)
                     .children(panel),
             )
-            .child(news::bar(&self.news, bar, &self.scan_focus, &theme, cx))
+            .child(news::bar(&self.news, bar, &self.scan_focus, &theme, window, cx))
             .children(tip)
     }
 }

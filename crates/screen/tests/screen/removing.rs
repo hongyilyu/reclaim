@@ -506,10 +506,11 @@ fn the_command_that_undoes_a_removal_can_be_copied(cx: &mut TestAppContext) {
         assert_eq!(test.try_see("Copy this command").is_some(), is_written);
         if is_written {
             test.starting("Open the recovery file at ~/.reclaim/");
+            let command = "reclaim restore /home/robin/.reclaim/recovery/2026-12-24.tar.zst";
             test.tab_to("Copy this command");
+            assert_eq!(test.about_focused()["description"], command, "nothing else reads it");
             test.press(&["enter"]);
             let copied = test.cx.read_from_clipboard().and_then(|copied| copied.text());
-            let command = "reclaim restore /home/robin/.reclaim/recovery/2026-12-24.tar.zst";
             assert_eq!(copied.as_deref(), Some(command));
             test.see(command);
         }

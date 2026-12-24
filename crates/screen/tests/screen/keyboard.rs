@@ -509,3 +509,45 @@ fn a_row_that_is_higher_than_the_list_is_read_to_its_end(cx: &mut TestAppContext
     test.press(&["down"]);
     assert!(!test.focused().unwrap().starts_with("some-of-the-work-4"));
 }
+
+/// The list is one stop, also when newer data comes in while a row that only says something has the keyboard.
+#[gpui_kit::test]
+fn newer_data_leaves_the_tab_key_with_the_row_that_has_the_keyboard(cx: &mut TestAppContext) {
+    let mut test = Test::open(cx, "folders", View::List);
+    test.click("old-laptop/out, 11.9 GB");
+    test.press(&["up"]);
+    let note = "No project, application or cache owns this folder.";
+    assert_eq!(test.focused().as_deref(), Some(note));
+    test.show((*test.sample).clone());
+    assert_eq!(test.focused().as_deref(), Some(note));
+    test.press(&["tab"]);
+    let next = test.focused().unwrap();
+    assert!(next.starts_with("Remove the folder"), "the Tab key leads to {next:?} and not out of the list");
+}
+
+/// Only a row that is higher than the list needs more than one press.
+#[gpui_kit::test]
+fn a_row_that_is_cut_at_the_edge_is_left_with_one_press(cx: &mut TestAppContext) {
+    let mut test = Test::open(cx, "big", View::List);
+    let list = test.see("Contents of This laptop").bounds();
+    // The keyboard brings a row into view at the lower end, and the wheel puts it onto the edge.
+    test.press(&["home", "pagedown", "down", "down", "down", "down"]);
+    let name = test.focused().unwrap();
+    test.wheel(list.center(), 20.);
+    let row = test.see(&name).bounds();
+    assert!(row.bottom() > list.bottom() + px(8.) && row.top() < list.bottom() - px(8.), "{row:?} in {list:?}");
+    assert_eq!(test.focused().as_ref(), Some(&name));
+    test.press(&["down"]);
+    assert_ne!(test.focused().unwrap(), name);
+}
+
+/// Only the rows in view are there, so nobody could count them.
+#[gpui_kit::test]
+fn a_row_says_which_one_of_how_many_it_is(cx: &mut TestAppContext) {
+    let mut test = Test::open(cx, "crowd", View::List);
+    test.press(&["home", "down"]);
+    let about = test.about_focused();
+    // Every unit, and what couldn't be read.
+    let count = test.sample.disk.sections.iter().map(|section| section.units.len()).sum::<usize>() + 1;
+    assert_eq!((&about["position_in_set"], &about["size_of_set"]), (&2.into(), &count.into()), "{about}");
+}

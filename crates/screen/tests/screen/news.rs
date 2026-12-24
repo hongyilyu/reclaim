@@ -32,6 +32,32 @@ fn a_scan_can_be_started_and_stopped_from_everywhere(cx: &mut TestAppContext) {
     }
 }
 
+/// The Tab key gets to the button and not to the text next to it.
+#[gpui_kit::test]
+fn the_scan_button_says_what_happened_to_the_last_scan(cx: &mut TestAppContext) {
+    let mut test = Test::open(cx, "big", View::List);
+    test.tell(News {
+        problems: vec!["The scan didn't work: it is gone.".into()],
+        ..running("Scanning. 5 files found")
+    });
+    test.tab_to("Stop");
+    assert_eq!(test.about_focused()["description"], "Scanned yesterday. The scan didn't work: it is gone.");
+}
+
+/// How much of it there is room for depends on the window.
+#[gpui_kit::test]
+fn a_problem_is_only_shortened_as_far_as_it_has_to_be(cx: &mut TestAppContext) {
+    let height = |cx: &mut TestAppContext, width: f32, problem: &str| {
+        let mut test = Test::open_with(cx, "big", View::List, (width, 600.));
+        test.tell(News { problems: vec![problem.to_owned().into()], ..News::default() });
+        f32::from(test.starting(&problem[..12]).bounds().size.height)
+    };
+    let lines = |lines: f32| 8. + lines * 19. + 33.;
+    let long = format!("The scan didn't work: /{}: No such file", "very-long/".repeat(30));
+    assert_eq!(height(&mut *cx, 560., &long), lines(4.));
+    assert_eq!(height(&mut *cx, 1_300., &long), lines(3.), "all of it is there");
+}
+
 /// The same button stops the scan that its first click started.
 #[gpui_kit::test]
 fn a_double_click_starts_a_scan_and_does_not_stop_it(cx: &mut TestAppContext) {

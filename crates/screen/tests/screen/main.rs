@@ -220,6 +220,13 @@ impl<'a> Test<'a> {
         serde_json::from_str(&tree.expect("there is no accessibility tree")).unwrap()
     }
 
+    /// Everything a screen reader is told about what has the keyboard.
+    fn about_focused(&mut self) -> serde_json::Value {
+        let tree = self.tree();
+        let focus = tree["active_descendant_focus"].as_str().or(tree["gpui_focus"].as_str()).unwrap();
+        tree["nodes"][focus]["aria"].clone()
+    }
+
     /// The name of what has the keyboard.
     fn focused(&mut self) -> Option<String> {
         let tree = self.tree();

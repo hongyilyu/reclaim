@@ -77,7 +77,7 @@ pub(crate) fn write(output: &mut String, scan: &Scan, with_parts: bool, selectio
             writeln!(output, "  {}  ({})", text(&folder.path), folder.reason)?;
         }
     }
-    if let Some(unasked) = scan.unasked.text(scan.is_whole_disk) {
+    if let Some(unasked) = scan.unasked.text(scan.is_whole_disk, &at_most(scan.unasked.bytes)) {
         writeln!(output, "\n{unasked}")?;
     }
     if !scan.warnings.is_empty() {

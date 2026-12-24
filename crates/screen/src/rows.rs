@@ -119,6 +119,8 @@ pub(crate) struct Kept {
     top: Option<Stop>,
     /// The row the Tab key led to, and its place.
     current: Option<(usize, Stop)>,
+    /// Whether any row could be used.
+    had_use: bool,
 }
 
 /// Where a key leads.
@@ -220,13 +222,12 @@ impl Rows {
         self.list.splice_focusable(0..0, focus);
         (self.guessed, self.bar) = (None, Rc::default());
         let mut current = None;
-        if let Some(Kept { mut scroll, top, current: was }) = kept {
+        if let Some(Kept { mut scroll, top, current: was, had_use }) = kept {
             scroll.item_ix = top.and_then(|top| self.find(&top)).unwrap_or(scroll.item_ix);
             self.list.scroll_to(scroll);
             current = was.and_then(|(at, stop)| match self.find(&stop) {
-                // Rows that can be used can have come to a list that had none.
-                Some(at) if self.rows[at].can_be_used() || !self.rows.iter().any(Row::can_be_used) => Some(at),
-                Some(_) => None,
+                // The first rows that can be used can have come now, such as those of a plan. The Tab key leads there then.
+                Some(at) => (had_use || !self.rows.iter().any(Row::can_be_used)).then_some(at),
                 // It is gone, so the keyboard goes to what took its place.
                 None => {
                     let at = at.min(self.rows.len());
@@ -244,7 +245,11 @@ impl Rows {
         let scroll = self.list.logical_scroll_top();
         let top = self.stops.get(scroll.item_ix).map(|(stop, _)| stop.clone());
         let current = self.current.as_ref().and_then(|stop| Some((self.find(stop)?, stop.clone())));
-        Kept { scroll, top, current }
+        Kept { scroll, top, current, had_use: self.rows.iter().any(Row::can_be_used) }
+    }
+
+    pub(crate) fn count(&self) -> usize {
+        self.rows.len()
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -271,7 +276,9 @@ impl Rows {
     /// The rows in view.
     fn in_view(&self) -> impl Iterator<Item = usize> + Clone {
         let rows = self.list.logical_scroll_top().item_ix..self.rows.len();
-        rows.take_while(|&at| self.list.bounds_for_item(at).is_some()).filter(|&at| self.shows(at))
+        let end = self.list.viewport_bounds().bottom();
+        let is_before = move |at: &usize| self.list.bounds_for_item(*at).is_some_and(|row| row.top() < end);
+        rows.take_while(is_before).filter(|&at| self.shows(at))
     }
 
     /// The focus of a row, and whether the Tab key leads to it.
@@ -413,10 +420,11 @@ impl Rows {
         }
     }
 
-    /// Whether there is more of a row in this direction than can be seen.
+    /// Whether a row is higher than the list, and has more in this direction.
     fn goes_on(&self, at: usize, go: Go) -> bool {
         let view = self.list.viewport_bounds();
-        self.list.bounds_for_item(at).is_some_and(|row| match go {
+        let high = self.list.bounds_for_item(at).filter(|row| row.size.height > view.size.height);
+        high.is_some_and(|row| match go {
             Go::Up => row.top() + px(1.) < view.top(),
             Go::Down => row.bottom() > view.bottom() + px(1.),
             _ => false,

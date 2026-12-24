@@ -22,13 +22,16 @@ const BESIDE: f32 = 16.;
 const FONT_SIZE: f32 = 14.;
 /// A path can be very long. More of it than this would leave no room for the disk.
 const MOST_LINES: usize = 4;
-/// About this many characters fit into these lines in the smallest window.
-const MOST: usize = 240;
 
 /// How high the bar is in a window of this width. The ring needs to know that before anything is laid out.
 pub(crate) fn height(news: &News, width: f32, window: &Window) -> f32 {
-    let lines = |problem: &SharedString| {
-        let text = text::shortened(&text::message(problem), MOST);
+    let problems: usize = news.problems.iter().map(|problem| fitted(problem, width - 2. * BESIDE, window).1).sum();
+    BAR + if problems > 0 { problems as f32 * LINE + ABOVE } else { 0. }
+}
+
+/// A problem as it is shown at this width, and how many lines it takes. One that takes too many loses its middle.
+fn fitted(problem: &SharedString, width: f32, window: &Window) -> (SharedString, usize) {
+    let lines = |text: &SharedString| {
         let run = TextRun {
             len: text.len(),
             font: sans(FontWeight::NORMAL),
@@ -37,12 +40,18 @@ pub(crate) fn height(news: &News, width: f32, window: &Window) -> f32 {
             underline: None,
             strikethrough: None,
         };
-        let width = px(width - 2. * BESIDE);
-        let lines = window.text_system().shape_text(text, px(FONT_SIZE), &[run], Some(width), None);
+        let lines = window.text_system().shape_text(text.clone(), px(FONT_SIZE), &[run], Some(px(width)), None);
         lines.map_or(1, |lines| lines.iter().map(|line| line.wrap_boundaries().len() + 1).sum::<usize>())
     };
-    let problems: usize = news.problems.iter().map(|problem| lines(problem).min(MOST_LINES)).sum();
-    BAR + if problems > 0 { problems as f32 * LINE + ABOVE } else { 0. }
+    let whole = text::message(problem);
+    let (mut text, mut most) = (whole.clone(), whole.chars().count());
+    loop {
+        match lines(&text) {
+            all if all > MOST_LINES && most > MOST_LINES => most = (most * MOST_LINES / all).min(most * 9 / 10),
+            all => return (text, all.min(MOST_LINES)),
+        }
+        text = text::shortened(&whole, most);
+    }
 }
 
 /// The bar, with the height that [`height`] says. Its last line says which scan this is and how far a new one is, and
@@ -52,6 +61,7 @@ pub(crate) fn bar<V: EventEmitter<Event>>(
     height: f32,
     focus: &FocusHandle,
     theme: &Theme,
+    window: &Window,
     cx: &Context<V>,
 ) -> impl IntoElement + use<V> {
     let about = text::message(&news.about);
@@ -85,7 +95,7 @@ pub(crate) fn bar<V: EventEmitter<Event>>(
                 .line_height(px(LINE))
                 .text_color(theme.ink2)
                 .when(!news.problems.is_empty(), |bar| bar.pt(px(ABOVE)))
-                .children(problems(news, theme))
+                .children(problems(news, f32::from(window.viewport_size().width) - 2. * BESIDE, theme, window))
                 .child(last),
         )
 }
@@ -97,11 +107,10 @@ fn says(news: &News) -> String {
     states.chain(news.problems.iter().map(|text| text::message(text).to_string())).collect::<Vec<_>>().join(" ")
 }
 
-fn problems(news: &News, theme: &Theme) -> Vec<gpui_kit::Div> {
+fn problems(news: &News, width: f32, theme: &Theme, window: &Window) -> Vec<gpui_kit::Div> {
     let ink = theme.ink;
     let problem = |problem: &SharedString| {
-        let text = text::shortened(&text::message(problem), MOST);
-        div().text_color(ink).line_clamp(MOST_LINES).text_ellipsis().child(text)
+        div().text_color(ink).line_clamp(MOST_LINES).text_ellipsis().child(fitted(problem, width, window).0)
     };
     news.problems.iter().map(problem).collect()
 }
@@ -116,7 +125,10 @@ fn scan_button<V: EventEmitter<Event>>(news: &News, focus: &FocusHandle, theme: 
     let is_running = news.scanning.is_some();
     let name = name_of_button(news);
     let button = widgets::control(name, Role::Button, name, theme).track_focus(focus);
-    let button = button.flex_none().text_color(theme.ink);
+    // Somebody who listens gets here with the Tab key, and hears what the button is about. How far a scan is changes all
+    // the time, so that isn't in it.
+    let about = says(&News { scanning: None, ..news.clone() });
+    let button = button.flex_none().text_color(theme.ink).aria_description(about);
     button.on_press(cx, move |_, _, cx| cx.emit(if is_running { Event::Stop } else { Event::Scan }))
 }
 
@@ -146,7 +158,8 @@ impl Start {
         }
     }
 
-    fn content(&self, news: &News, theme: &Theme, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn content(&self, news: &News, theme: &Theme, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
+        const WIDTH: f32 = 500.;
         let is_running = news.scanning.is_some();
         let promise = "This can take a few minutes. It only reads, and changes nothing on the disk.";
         let button = scan_button(news, &self.focus, theme, cx).px(px(14.)).py(px(7.)).rounded(px(9.)).bg(theme.hover);
@@ -154,7 +167,7 @@ impl Start {
         let small = || div().text_size(px(FONT_SIZE)).text_color(theme.ink2);
         div()
             .w_full()
-            .max_w(px(500.))
+            .max_w(px(WIDTH))
             .flex()
             .flex_col()
             .items_start()
@@ -170,7 +183,7 @@ impl Start {
                     )
                     // Its numbers get longer all the time, and nothing else should move for that.
                     .children(news.scanning.as_ref().map(|text| div().truncate().child(text::message(text))))
-                    .children(problems(news, theme)),
+                    .children(problems(news, WIDTH, theme, window)),
             )
             .children(is_running.then(|| small().child(widgets::told("promise", Role::Note, promise).child(promise))))
             .child(button.mt(px(6.)).font_weight(FontWeight::SEMIBOLD).child(name_of_button(news)))
@@ -191,6 +204,6 @@ impl Render for Start {
             .font_family(SANS)
             .text_size(px(15.))
             .line_height(relative(1.35))
-            .children(self.news.as_ref().map(|news| self.content(news, &theme, cx)))
+            .children(self.news.as_ref().map(|news| self.content(news, &theme, window, cx)))
     }
 }

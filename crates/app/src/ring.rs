@@ -191,7 +191,7 @@ fn disk(scan: &Checked, kinds: &[&dyn Kind]) -> Disk {
         .warnings
         .iter()
         .map(|warning| data::Warning { path: warning.path.clone(), message: warning.message.clone().into() });
-    let unasked = scan.unasked.text(scan.is_whole_disk);
+    let unasked = scan.unasked.text(scan.is_whole_disk, &format!("about {}", size(scan.unasked.bytes)));
     let unasked = unasked.map(|text| data::Warning { path: None, message: text.into() });
     let name = scan.root.file_name().map_or_else(|| text(&scan.root), |name| text(name.as_ref()));
     Disk {
@@ -467,8 +467,8 @@ mod tests {
         assert_eq!(disk.size - disk.free - known, scan.remainder());
         assert_eq!(disk.unreadable[0].path, PathBuf::from("/root"));
         let warnings: Vec<_> = disk.warnings.iter().map(|warning| warning.message.to_string()).collect();
-        let unasked = "2 files couldn't be checked for space shared with others, so they count in full. Up to 4.0 GB \
-                       may be counted twice, and what couldn't be read may be larger than shown by up to as much.";
+        let unasked = "2 files couldn't be checked for space shared with others, so they count in full. Up to about \
+                       4.0 GB may be counted twice, and what couldn't be read may be larger than shown by up to as much.";
         assert_eq!(warnings, [unasked, "Look at this"]);
     }
 
@@ -518,7 +518,7 @@ mod tests {
         assert_eq!(of("/", true).name, "This computer");
         let folder = of("/home/ada/two\nlines", false);
         assert_eq!((folder.name.as_ref(), folder.is_whole_disk), (r"two\u{a}lines", false));
-        assert!(folder.warnings[0].message.ends_with("Up to 4.0 GB may be counted twice."));
+        assert!(folder.warnings[0].message.ends_with("Up to about 4.0 GB may be counted twice."));
         assert_eq!(of("/", false).name, "/");
     }
 

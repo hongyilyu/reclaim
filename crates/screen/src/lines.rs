@@ -29,9 +29,13 @@ impl Screen {
         // Nothing behind a plan can be reached until it is gone.
         let is_behind = which == Which::Page && self.has_dialog();
         let focus = rows.focus_of(at).map(|focus| if is_behind { focus.tab_stop(false) } else { focus });
-        let use_with = |control: Control| match &focus {
-            Some(focus) => control.track_focus(focus),
-            None => control,
+        let use_with = |control: Control| {
+            // Only rows in view are there, so nobody could count them.
+            let control = control.aria_position_in_set(at + 1).aria_size_of_set(rows.count());
+            match &focus {
+                Some(focus) => control.track_focus(focus),
+                None => control,
+            }
         };
         let line = |role: Role, says: String, line: Div| {
             let row = readable(("line", at), self.role(which, role), says, theme);
@@ -64,8 +68,9 @@ impl Screen {
             Row::Reveal => div().flex().child(use_with(self.reveal_button(theme, cx))).into_any_element(),
             Row::Recovery(is_on, about) => use_with(recovery_row(*is_on, about, theme, cx)).into_any_element(),
             Row::Restore(command) => {
-                let copy = div().flex().child(use_with(copy_button(command, theme, cx)));
+                let copy = use_with(copy_button(command, theme, cx));
                 let command = text::message(command);
+                let copy = div().flex().child(copy.aria_description(command.clone()));
                 let command =
                     widgets::told("command", self.role(which, Role::ListItem), command.clone()).child(small(command));
                 div().px(px(8.)).flex().flex_col().gap(px(4.)).child(command).child(copy).into_any_element()
