@@ -4,12 +4,16 @@
 //!
 //! - `look` is answered with everything that has a name, and where it is.
 //! - `name` gives every bubble a name, as for a screen reader. Without that a frame takes less time.
-//! - `pause` is answered with the longest time in milliseconds that the main thread needed to react, since the last
-//!   time this was asked. A thread asks it for a sign of life every 5 milliseconds.
+//! - `pause` is answered with the longest time that the main thread needed to react since the last time this was asked,
+//!   then with how long it ran in that time, and how long it was ready and had no processor. All are milliseconds. A
+//!   thread asks it for a sign of life every 5 milliseconds.
 
 use std::{
+    array,
     cell::Cell,
+    fs,
     io::BufRead as _,
+    process,
     rc::Rc,
     thread,
     time::{Duration, Instant},
@@ -27,17 +31,26 @@ fn main() -> anyhow::Result<()> {
 }
 
 fn answer(window: AnyWindowHandle, cx: &mut AsyncApp) {
-    let longest = Rc::new(Cell::new(Duration::ZERO));
-    let (ask, asked) = async_channel::unbounded::<Instant>();
+    let longest = Rc::new(Cell::new([Duration::ZERO; 3]));
+    let (ask, asked) = async_channel::unbounded();
     thread::spawn(move || {
-        while ask.send_blocking(Instant::now()).is_ok() {
+        loop {
+            let before = ran_and_was_ready();
+            if ask.send_blocking((Instant::now(), before)).is_err() {
+                break;
+            }
             thread::sleep(Duration::from_millis(5));
         }
     });
     let noted = longest.clone();
     cx.spawn(async move |_| {
-        while let Ok(asked) = asked.recv().await {
-            noted.set(noted.get().max(asked.elapsed()));
+        while let Ok((asked, before)) = asked.recv().await {
+            let took = asked.elapsed();
+            if took > noted.get()[0] {
+                let now = ran_and_was_ready();
+                let [ran, ready] = array::from_fn(|at| now[at].saturating_sub(before[at]));
+                noted.set([took, ran, ready]);
+            }
         }
     })
     .detach();
@@ -57,13 +70,21 @@ fn answer(window: AnyWindowHandle, cx: &mut AsyncApp) {
                     Value::Null
                 }),
                 "look" => cx.update_window(window, |_, window, _| look(window)).unwrap_or_default(),
-                "pause" => json!(longest.take().as_secs_f64() * 1000.),
+                "pause" => json!(longest.take().map(|time| time.as_secs_f64() * 1000.)),
                 _ => Value::Null,
             };
             println!("{answer}");
         }
     })
     .detach();
+}
+
+/// How long the main thread has run so far, and how long it was ready and had no processor. Only Linux says that. It counts
+/// what a thread runs only at each tick of its clock, and when the thread stops, so this can lack 10 milliseconds.
+fn ran_and_was_ready() -> [Duration; 2] {
+    let said = fs::read_to_string(format!("/proc/self/task/{}/schedstat", process::id())).unwrap_or_default();
+    let mut times = said.split(' ').map_while(|time| time.parse().ok()).map(Duration::from_nanos);
+    array::from_fn(|_| times.next().unwrap_or_default())
 }
 
 fn look(window: &gpui_kit::Window) -> Value {

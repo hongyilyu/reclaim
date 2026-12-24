@@ -6,7 +6,8 @@
 
 It builds the app, opens it on a private virtual display for each part, and saves numbered pictures in OUT/PART. OUT
 can't exist yet, and has to be outside of the repository. Without PART all of them run, side by side. The last one
-measures how long the window ever stands still, so it runs alone.
+measures how long the window ever stands still, so it runs alone. With `taskset -c 24-31` in front of it, it measures on
+those processors, which helps where others work on the rest.
 
 With --disk it looks at the disk of this computer instead. Scanning only reads, and the app's data goes into a temporary
 folder. The pictures have real names in them, so they stay on this computer. It can ask GitHub with the login of `gh`, like
@@ -32,6 +33,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import NamedTuple
 
 # These would leave compiled files in the repository.
 sys.dont_write_bytecode = True
@@ -41,6 +43,27 @@ from fixture import BINARIES, RELEASE, ROOT, Fixture, Wrong, command, environmen
 
 # Both walks use the same one.
 DISPLAY = ROOT / "crates/screen/walk/display.sh"
+
+
+def processors(count):
+    """The first ones of those that this walk may use, for `taskset`."""
+    return ",".join(map(str, sorted(os.sched_getaffinity(0))[:count]))
+
+
+class Pause(NamedTuple):
+    """How long the main thread needed to react, and what it did in that time, in milliseconds. This tells a slow app from a
+    busy computer."""
+
+    took: float
+    ran: float
+    ready: float
+
+    def __str__(self):
+        rest = max(self.took - self.ran - self.ready, 0)
+        return (
+            f"{self.took:.0f} ms (it ran for {self.ran:.0f}, was ready without a processor for {self.ready:.0f}, and waited "
+            f"for something else for {rest:.0f})"
+        )
 
 
 class App:
@@ -79,6 +102,10 @@ class App:
             return self.answers.get(timeout=20)
         except (BrokenPipeError, queue.Empty):
             raise Wrong(f"the program doesn't answer. It ended with {self.process.poll()}") from None
+
+    def pause(self):
+        """The longest one since this was asked the last time."""
+        return Pause(*self.ask("pause"))
 
     def look(self):
         return [element for element in self.ask("look") if element["visible"]]
@@ -575,7 +602,7 @@ def interrupted(walk):
         for name in range(120):
             big.path(f"project-{number:03}/file-{name}").touch()
     # With a single processor there is time for a picture.
-    app = walk.start(big, processors="0").open()
+    app = walk.start(big, processors=processors(1)).open()
     app.news("The first scan. Scanning. ")
     app.shot("first-start", scans=True)
     app.click("Stop")
@@ -790,20 +817,22 @@ def pauses(walk):
     program = [RELEASE / "examples/answers", *command(fixture, "examples/answers")[1:]]
     # The software driver compiles something for each new kind of shape, and keeps it for this number of processors. A
     # real one doesn't draw with the processors at all, so that isn't measured.
-    for processors in (None, "0-3"):
-        app = walk.start(fixture, processors=processors, program=program).open(has_names=False).scanned()
+    most = len(os.sched_getaffinity(0))
+    for count in (most, 4):
+        app = walk.start(fixture, processors=processors(count), program=program).open(has_names=False).scanned()
         app.settle()
-        where = f"processors {processors}" if processors else "all processors"
-        walk.note(f"{where}: {app.ask('pause'):.0f} ms until the first ring was there, with a driver that has never drawn one")
+        walk.note(f"processors {processors(count)}, with a driver that has never drawn a ring")
+        walk.note(f"  the longest pause until the first one was there: {app.pause()}")
         for view in ("List", "Bubbles"):
             app.view(view)
         app.close()
-    for processors, view in ((None, "Bubbles"), (None, "List"), ("0-3", "Bubbles"), ("0-3", "List")):
-        app = walk.start(fixture, processors=processors, program=program).open(has_names=False).scanned()
-        opening = app.ask("pause")
+    worst = 0
+    for count, view in ((most, "Bubbles"), (most, "List"), (4, "Bubbles"), (4, "List")):
+        app = walk.start(fixture, processors=processors(count), program=program).open(has_names=False).scanned()
+        opening = app.pause()
         # It opens with the view of the last time.
         app.list() if view == "List" else app.view("Bubbles")
-        longest, scans, end = app.ask("pause"), 0, time.monotonic() + 9
+        longest, scans, end = app.pause(), 0, time.monotonic() + 9
         while time.monotonic() < end:
             for number in range(scans, 1500, 50):
                 fill(number, (number + scans) * 53 % 200)
@@ -814,14 +843,17 @@ def pauses(walk):
                 if view == "List":
                     app.wheel(15)
                 app.keys("down", "enter", "down", "escape", "end", "home")
-            longest = max(longest, app.ask("pause"))
-        app.shot(f"{view}-{processors}")
+            longest = max(longest, app.pause())
+        app.shot(f"{view}-{count}")
         load = " ".join(f"{number:.1f}" for number in os.getloadavg())
-        where = f"{view} on processors {processors}" if processors else f"{view} on all processors"
-        walk.note(f"{where}: longest pause {longest:.0f} ms in {scans} scans, {opening:.0f} ms while opening, load {load}")
-        if max(longest, opening) > 100:
-            raise Wrong(f"the main thread stood still for {max(longest, opening):.0f} ms")
+        walk.note(f"{view} on processors {processors(count)}, load {load}")
+        walk.note(f"  the longest pause in {scans} scans: {longest}")
+        walk.note(f"  the longest pause while opening: {opening}")
+        worst = max(worst, longest.took, opening.took)
         app.close()
+    # All four are measured first, so that they can be compared.
+    if worst > 100:
+        raise Wrong(f"the main thread stood still for {worst:.0f} ms")
 
 
 def of_the_user():
@@ -849,17 +881,17 @@ def real_disk(walk):
         time.sleep(4)
         if any(element["label"] == "Stop" for element in app.look()):
             app.shot(f"first-start-{number}", scans=True)
-    app.ask("pause")
+    app.pause()
     app.find("Scan again", seconds=600)
     took = time.monotonic() - app.started
     app.shot("ring")
     walk.note(f"the first scan took {took:.0f} s. Memory: {memory(app)}")
-    walk.note(f"the longest pause until its ring was there was {app.ask('pause'):.0f} ms, with a driver that has never drawn one")
+    walk.note(f"the longest pause until its ring was there, with a driver that has never drawn one: {app.pause()}")
     pauses = []
 
     def did(step):
         app.shot(step)
-        pauses.append(f"{step} {app.ask('pause'):.0f}")
+        pauses.append(f"{step} {app.pause().took:.0f}")
 
     app.click("Git projects, ")
     did("projects")
@@ -886,12 +918,12 @@ def real_disk(walk):
     app.sees("Contents", "Stop")
     walk.note(f"after a restart, the last scan and the list are there after {time.monotonic() - app.started:.2f} s")
     app.shot("opened-again", scans=True)
-    app.ask("pause")
+    app.pause()
     app.view("Bubbles")
     while any(element["label"] == "Stop" for element in app.look()):
         app.tab_to("What takes the space on This computer")
         app.keys("right", "enter", "down", "escape", "pagedown", "home")
-    walk.note(f"the longest pause during another scan and at its end was {app.ask('pause'):.0f} ms. Memory: {memory(app)}")
+    walk.note(f"the longest pause during another scan and at its end: {app.pause()}. Memory: {memory(app)}")
     app.shot("ring-again")
     app.close()
     # A scan that can't ask knows of fewer finished branches, and nothing else would show that.
