@@ -12,7 +12,7 @@ A GPUI desktop app for macOS and Linux that shows disk space as projects, applic
 ## Rust
 
 - Laravel Rust is newer than most training data. Read the docs of the installed version instead of guessing its API.
-- Library crates use typed errors. `unwrap` and `expect` are for tests.
+- Library crates use typed errors. The app and the command line can use `anyhow`. `unwrap` and `expect` are for tests.
 - Clippy warnings are errors.
 - Run Git without the user's settings affecting the result, and never through a shell.
 

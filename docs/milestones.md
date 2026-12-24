@@ -6,7 +6,7 @@ Each milestone ends with something the owner can run. The main thread may split 
 |---|---|---|---|
 | 1 | Sizes and ownership | nothing | done |
 | 2 | Git projects | 1 | done |
-| 3 | The app, as a list | 1, 2 | not started |
+| 3 | The app, as a list | 1, 2 | done |
 | 4 | Applications | 1 | done |
 | 5 | Cleaning up | 2, 3 | not started |
 

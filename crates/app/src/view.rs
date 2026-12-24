@@ -32,6 +32,11 @@ pub trait View: Render + EventEmitter<Event> {
 
     /// Shows something newer. What is open stays open, as far as it is still there.
     ///
+    /// This also comes without a new scan, such as when one starts, stops, fails or was saved. [`Scan::made`] says
+    /// whether it is another one. An answer to an [`Event`] comes this way too, so it needs a place in [`Shown`].
+    ///
+    /// [`Scan::made`]: reclaim_core::Scan::made
+    ///
     /// While a scan runs, the numbers in its [`Progress`] change all the time. The app draws the view again for them,
     /// and doesn't call this.
     fn show(&mut self, shown: Shown, window: &mut Window, cx: &mut Context<Self>);

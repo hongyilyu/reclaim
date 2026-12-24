@@ -55,7 +55,8 @@ pub trait Kind: Sync {
 pub struct Words {
     /// One unit and several, such as "project" and "projects".
     pub unit: Noun,
-    /// What stands above the shares of an opened unit, such as "Of project". There is little room for it.
+    /// What stands above the shares of an opened unit, such as "Of project". There is little room for it, so it is
+    /// "Of app" for an application, although nothing else says "app" for one.
     pub share_of: &'static str,
     /// What it means that a part is suggested. `None` if this kind never suggests anything.
     pub suggested: Option<&'static str>,
