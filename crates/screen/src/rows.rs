@@ -26,7 +26,8 @@ pub(crate) struct Kept {
     scroll: ListOffset,
     /// The row at the top. Newer data can have it at another place.
     top: Option<Stop>,
-    current: Option<Stop>,
+    /// The row the Tab key led to, and its place.
+    current: Option<(usize, Stop)>,
 }
 
 /// Where a key leads.
@@ -102,7 +103,14 @@ impl Rows {
         if let Some(Kept { mut scroll, top, current: was }) = kept {
             scroll.item_ix = top.and_then(|top| self.find(&top)).unwrap_or(scroll.item_ix);
             self.list.scroll_to(scroll);
-            current = was.filter(|stop| self.find(stop).is_some());
+            current = was.and_then(|(at, stop)| match self.find(&stop) {
+                Some(_) => Some(stop),
+                // It is gone, so the keyboard goes to what took its place.
+                None => {
+                    let (before, after) = self.stops.split_at(at.min(self.stops.len()));
+                    after.iter().chain(before.iter().rev()).flatten().next().map(|(stop, _)| stop.clone())
+                }
+            });
         }
         self.current = current.or_else(|| self.stops.iter().flatten().next().map(|(stop, _)| stop.clone()));
     }
@@ -110,7 +118,8 @@ impl Rows {
     pub(crate) fn kept(&self) -> Kept {
         let scroll = self.list.logical_scroll_top();
         let top = self.stops.get(scroll.item_ix).and_then(|stop| Some(stop.as_ref()?.0.clone()));
-        Kept { scroll, top, current: self.current.clone() }
+        let current = self.current.as_ref().and_then(|stop| Some((self.find(stop)?, stop.clone())));
+        Kept { scroll, top, current }
     }
 
     pub(crate) fn is_empty(&self) -> bool {

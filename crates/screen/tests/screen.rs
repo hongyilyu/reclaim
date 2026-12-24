@@ -680,6 +680,25 @@ fn newer_data_does_not_move_the_list(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_keyboard_goes_to_the_neighbor_of_a_row_that_is_gone(cx: &mut TestAppContext) {
+    let mut test = Test::open(cx, "crowd", View::List);
+    test.press(&["pagedown", "pagedown", "pagedown", "pagedown"]);
+    let gone = test.focused().unwrap();
+    test.press(&["down"]);
+    let neighbor = test.focused().unwrap();
+    test.press(&["up"]);
+    let place = test.see(&gone).bounds();
+    let mut newer = (*test.sample).clone();
+    for section in &mut newer.disk.sections {
+        section.units.retain(|unit| !gone.starts_with(&format!("{},", unit.name)));
+    }
+    test.show(newer);
+    assert!(test.try_see(&gone).is_none());
+    assert_eq!(test.focused().as_ref(), Some(&neighbor));
+    assert_eq!(test.see(&neighbor).bounds().top(), place.top(), "the list doesn't move");
+}
+
+#[gpui_kit::test]
 fn newer_data_keeps_what_is_open_and_selected(cx: &mut TestAppContext) {
     let mut test = Test::open(cx, "big", View::Bubbles);
     test.click("lantern, 187 GB");
