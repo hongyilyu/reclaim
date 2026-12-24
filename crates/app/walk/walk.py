@@ -109,6 +109,8 @@ class Fixture:
         self.path(name).mkdir()
         for number in range(100):
             self.path(f"{name}/file-{number}").write_text(f"{number}\n")
+        self.path(f"{name}/package.json").write_text("{}")
+        self.path(f"{name}/.gitignore").write_text("node_modules\n")
         self.git(name, "init", "--quiet")
         self.git(name, "add", "--all")
         self.git(name, "commit", "--quiet", "-m", "Start")
@@ -119,6 +121,8 @@ class Fixture:
             self.git(worktree, "add", "--all")
             self.git(worktree, "commit", "--quiet", "-m", f"Add {number}")
             self.git(name, "merge", "--quiet", "--no-ff", "-m", f"Merge {number}", branch)
+            for package in range(400):
+                self.path(f"{worktree}/node_modules/package-{package}/source").mkdir(parents=True)
 
     def compared_project(self, name, count):
         """A project with this many branches that all changed one large text, which is slow to compare."""
@@ -572,14 +576,16 @@ def interrupted(walk):
     worktrees, texts = walk.fixture(), walk.fixture()
     worktrees.finished_project("harbor", 60)
     texts.compared_project("novel", 20)
-    for one, what in ((worktrees, "with 60 worktrees"), (texts, "with a large text")):
+    for one, what in ((worktrees, "a project with 60 worktrees"), (texts, "a project with a large text")):
         for wait in (0, 0.7, 1.4, 2.1):
             app = walk.start(one, processors=slow).open()
             app.news("Looking at: Git projects")
             time.sleep(wait)
+            when = "during" if any("Git projects" in seen["label"] for seen in app.look()) else "after"
             asked = time.monotonic()
             app.close()
-            walk.note(f"closing the window {wait} s into a project {what} took {time.monotonic() - asked:.2f} s")
+            took = time.monotonic() - asked
+            walk.note(f"{what}, {wait} s after the start and {when} the look at it, closing took {took:.2f} s")
 
     # The journal is there while SQLite writes, and an app that is killed then leaves it behind.
     journal, hits = big.data / "reclaim.sqlite-journal", 0
