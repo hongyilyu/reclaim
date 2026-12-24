@@ -16,11 +16,11 @@ Decision numbers refer to [decisions.md](decisions.md), and trap numbers to [kno
 
 The shared core, and the interface every kind implements. It comes with two real kinds, package caches and a first version of Git projects that only finds them, so the interface is shaped by more than one. A small command-line program prints the result.
 
-- **1a.** `reclaim scan` lists units by size, with everything else and free space. The parts add up to the used space of the disk, and anything it couldn't read is named.
-- **1b.** Every byte has one owner. A worktree stored in another program's folder counts under its project (11), and a repository a program downloaded for itself isn't a project (13).
-- **1c.** Hard-linked files are counted once, and the space clearing one side would free is correct (14, 16, trap 14).
+- **1a.** `reclaim scan` lists units by size, with everything else, free space, and a row for what couldn't be read or is used by the file system (34). Together they are the size of the disk. That row is a remainder, is never negative, and names the unreadable folders. Exact totals are checked on fixtures, because a live disk changes during a scan.
+- **1b.** Every byte has one owner. A worktree stored in another program's folder counts under its project (11), and a repository a program downloaded for itself isn't a project (13, 31). Build output outside a project counts under its language (32).
+- **1c.** Files shared through hard links or clones are counted once (16, 30, trap 14). The space a selection frees is worked out for the whole selection. It is never promised when a file the scan couldn't check may hold the same bytes (trap 23).
 - **1d.** Node, Rust and Python are each defined once, with caches and build output together (15).
-- **1e.** Adding a kind means one new file and one line that registers it. A test kind in the test suite proves it.
+- **1e.** Adding a kind means one new file and one line that registers it. A test kind in the test suite proves it. It is shaped like an application, with folders in three places, another kind's folder inside one of them, and a part without a folder.
 - **1f.** The interface has a place for actions that return steps (25), even though none exist yet.
 - **1g.** Scanning changes nothing on disk (trap 20), and the traps about sizes have tests.
 
@@ -28,28 +28,28 @@ The shared core, and the interface every kind implements. It comes with two real
 
 What a project is made of, and what is finished.
 
-- **2a.** A project lists its worktrees, branches and build output, each with its size and when it was last used.
+- **2a.** A project lists its history, worktrees, branches and build output, and when each was last used. All but branches have a size (33). A worktree whose repository is gone is listed on its own, as your call.
 - **2b.** Merged work is recognized after a normal merge, a squash and a rebase, using Git first and `gh` only when Git can't tell (4, 19).
 - **2c.** Everything the app can't prove is your call, with the reason in plain words (19, 20).
-- **2d.** Traps 1 to 13 each have a test on a temporary repository. None of them ends as suggested.
+- **2d.** Traps 1 to 13 and 24 to 26 each have a test on a temporary repository. None of them ends as suggested.
 - **2e.** Without `gh`, or without a network, the scan still works and says what it couldn't check.
 
 ## 3. The app, as a list
 
 The first window. It opens with the last scan at once, and refreshes in the background.
 
-- **3a.** Start by proving that a GPUI window opens on this machine and that Laravel Rust runs beside it, before building screens.
-- **3b.** The list shows units by size with free space, and opening one shows its parts, with suggested and your call kept apart (6, 8, 19).
+- **3a.** A GPUI window opens on this machine with Laravel Rust running beside it. The plan check of 2026-12-24 proved this on a virtual display, so start from its findings. Without a display the app says so, because GPUI reports success and shows nothing.
+- **3b.** The list shows units by size with free space, and opening one shows its parts, with suggested, your call and what grows back kept apart (6, 8, 19, 37).
 - **3c.** Scans are saved in SQLite through migrations. A failed or empty scan never replaces the last good one (trap 18).
-- **3d.** The window stays responsive during a scan and shows its progress.
-- **3e.** The list can be replaced by the bubble screen without changes outside the view (6).
+- **3d.** The window stays responsive during a scan and shows its progress. The main thread never pauses for more than 100 ms while a large fixture is scanned.
+- **3e.** The list can be replaced by the bubble screen without changes outside the view (6). A second, trivial view compiled in its place proves it.
 
 ## 4. Applications
 
 Installed applications with the data that belongs to them, on macOS and Linux.
 
 - **4a.** Each application shows its program, data and caches, and why each folder was matched to it.
-- **4b.** Folders that can't be matched with confidence stay in everything else.
+- **4b.** The accepted evidence for matching a folder is a short list with a test for each entry. Any other folder stays in everything else.
 - **4c.** T3 Code's unit has no worktrees in it (11).
 - **4d.** The interface from milestone 1 needed no special case for applications. If it did, change the interface.
 
@@ -57,8 +57,8 @@ Installed applications with the data that belongs to them, on macOS and Linux.
 
 Actions, in the app.
 
-- **5a.** Git projects offer: remove worktrees and keep the branches, remove both, delete branches, and clear build output. Package caches can be cleared (21, 22).
-- **5b.** Before anything runs, the user sees each step, the space it frees and what can't be undone, and confirms (24, 25).
+- **5a.** Git projects offer: remove worktrees and keep the branches, remove both, delete branches, forget a worktree whose folder is gone, and clear build output. Package caches can be cleared (21, 22). Applications have no actions yet.
+- **5b.** Before anything runs, the user sees each step, the space it frees and what can't be undone, and confirms (24, 25). Sharing is worked out again for this, not taken from the last scan (trap 23). Ignored files the recovery file won't hold are listed.
 - **5c.** Everything is checked again just before it is removed. Anything that changed since the scan is skipped and reported.
 - **5d.** The recovery file restores the commits, uncommitted changes and `.env` files of a removed worktree. A test restores one (26).
 - **5e.** A step that fails or is interrupted leaves a clear state, and running the action again finishes it.
@@ -66,4 +66,4 @@ Actions, in the app.
 
 ## What can't be proven here
 
-This machine runs Linux without a display. GPUI windows are checked on a virtual one. macOS code can be compiled for in part, but running it needs a real Mac, so each milestone lists what is still unchecked there.
+This machine runs Linux without a display. GPUI windows are checked on a virtual one. The core and the kinds can be type-checked for macOS. The app can't, because GPUI and a cryptography library it needs only build there with Apple's tools. Running anything needs a real Mac, so each milestone lists what is still unchecked there.
