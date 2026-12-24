@@ -9,7 +9,7 @@ A throwaway prototype was reviewed on 2026-12-24, and the review found the cases
 1. **Something else lives inside the folder.** A worktree or another repository can sit inside `target/`, `build/` or another worktree. Removing the outer folder would take it along.
 2. **The path was reused.** Git still lists a worktree at a path where a different repository now lives. Check that the folder links back to the repository being judged. Copying a repository with `cp -a` causes the same mix-up.
 3. **Submodules.** Commits, stashes, edits and `.env` files inside a submodule disappear with the worktree, while `git status` outside looks clean.
-4. **Hidden edits.** `git status` doesn't report files marked `assume-unchanged` or `skip-worktree`, a repository created inside a tracked folder, or folders it couldn't read. It still exits with 0.
+4. **Hidden edits.** `git status` doesn't report files marked `assume-unchanged` or `skip-worktree`, a repository created inside a tracked folder, or folders it couldn't read. It still exits with 0. `git ls-files -v` shows the marks.
 5. **Ignored doesn't mean replaceable.** `build`, `out`, `dist` and `.wrangler` can hold real data. A `target` folder is Cargo's only if it has Cargo's `CACHEDIR.TAG`.
 6. **"Missing" worktrees may still exist.** They can have been moved, be on a drive that isn't mounted, or be unreadable. Forgetting one also deletes its staged work.
 7. **Commits outside any branch.** A detached worktree can hold the only copy of a commit, in its own log or refs.
@@ -34,7 +34,7 @@ A throwaway prototype was reviewed on 2026-12-24, and the review found the cases
 
 18. **An empty or failed scan replaced the last good one.** A mistyped path, an unmounted drive or an old Git version all looked like "nothing to clean up".
 19. **Warnings must reach every output,** including JSON. Paths that aren't valid UTF-8 broke the JSON.
-20. **Scanning must not change anything.** `git status` can run filters such as Git LFS, which write into the repository. Partial clones can download files.
+20. **Scanning must not change anything.** `git status` can run filters such as Git LFS, which write into the repository. Partial clones can download files. With a split index, `git status` updates the time of the `sharedindex` file even when `GIT_OPTIONAL_LOCKS` is 0. An old `sharedindex` file can stay behind when the index is no longer split, so its presence proves nothing. The names of the index's extensions do. With a sparse index, Git writes the folders that the index leaves out, and with `index.sparse` it does that for any other index too.
 21. **Time limits must cover helper processes.** Killing only `git` left its helpers holding the output open, and the scan hung.
 22. **Two copies starting at once** raced while creating the database.
 
