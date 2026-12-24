@@ -595,16 +595,21 @@ def database(walk):
         ):
             raise Wrong(f"{name}: the file changed")
 
+    busy = 0
     for _ in range(8):
         shutil.rmtree(fixture.check(fixture.data))
         apps = [walk.start(fixture) for _ in range(3)]
         for app in apps:
             said = app.scanned().news("This is ")
-            if "because" in said or "didn't work" in said:
+            app.sees(f"{fixture.home}/scratch, ")
+            # On a busy disk a copy can give up on the others, and says so (85).
+            is_busy = "because another copy of reclaim has had " in said
+            busy += is_busy
+            if "because" in said and not is_busy or "didn't work" in said:
                 raise Wrong(f"one of three copies says {said!r}")
         for app in apps:
             app.kill()
-    walk.note("three copies started at once 8 times, and all of them worked")
+    walk.note(f"three copies started at once 8 times, all showed their scan, and {busy} said that another had the data")
     app = walk.start(fixture).open()
     app.sees(f"{fixture.home}/scratch, ")
     app.scanned().close()

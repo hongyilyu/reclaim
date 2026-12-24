@@ -42,12 +42,6 @@ impl<V: View> App<V> {
         let shown = Shown { last: None, now, trouble: None };
         let view = cx.new(|cx| V::new(shown.clone(), window, cx));
         let events = cx.subscribe_in(&view, window, |app, _, event, window, cx| app.on_event(event, window, cx));
-        // macOS ends the app without dropping anything.
-        cx.on_app_quit(|app, _| {
-            app.finish();
-            async {}
-        })
-        .detach();
         Self { view, shown, setup, store, has_read: false, scanning, _events: events }
     }
 
@@ -145,9 +139,10 @@ impl<V: View> App<V> {
     }
 }
 
-impl<V> App<V> {
+/// Comes when the window closes, and also when the app ends with the window open, as on macOS.
+impl<V> Drop for App<V> {
     /// Stops the scan, so that it removes its temporary files, and waits for what isn't saved yet.
-    fn finish(&mut self) {
+    fn drop(&mut self) {
         if let Now::Running(progress) = &self.shown.now {
             progress.cancel();
         }
@@ -156,12 +151,6 @@ impl<V> App<V> {
             thread::sleep(Duration::from_millis(5));
         }
         self.store.finish();
-    }
-}
-
-impl<V> Drop for App<V> {
-    fn drop(&mut self) {
-        self.finish();
     }
 }
 

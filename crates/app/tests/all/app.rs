@@ -10,6 +10,8 @@ use std::{
         LazyLock,
         atomic::{AtomicUsize, Ordering::Relaxed},
     },
+    thread,
+    time::{Duration, Instant},
 };
 
 use gpui_kit::{
@@ -91,6 +93,8 @@ fn describe(scan: &Checked) -> String {
     format!("last: {:?} frees {}", units.collect::<Vec<_>>(), megabytes(scan.frees(&selected).at_most))
 }
 
+/// The same with 3 MB more in the npm cache.
+const NOW_FOUND: &str = "last: [\"language  5\", \"project app 7\"] frees 9";
 /// What the fixture has.
 const FOUND: &str = "last: [\"language  2\", \"project app 7\"] frees 6";
 
@@ -110,7 +114,7 @@ fn another_view_takes_the_place_of_the_list(cx: &mut TestAppContext) {
     test.see("now: finished");
     fixture.fill("home/.npm/other", 3);
     test.click("Scan");
-    test.see("last: [\"language  5\", \"project app 7\"] frees 9");
+    test.see(NOW_FOUND);
 }
 
 #[gpui_kit::test]
@@ -235,6 +239,83 @@ fn a_new_scan_waits_for_the_last_one(cx: &mut TestAppContext) {
     drop(lock);
     test.see(FOUND);
     test.see("now: nothing that reclaim knows is left here");
+}
+
+/// Another copy has the database for too long. What was found is shown, and what was saved before stays.
+#[gpui_kit::test]
+fn a_scan_that_can_not_be_saved_is_shown_and_loses_nothing(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let mut test = Test::open::<Plain>(cx, fixture.setup());
+    test.see("now: finished");
+    test.see("trouble: None");
+    let before = saved(&fixture.setup());
+    let lock = File::open(fixture.path("data/lock")).unwrap();
+    lock.lock().unwrap();
+    fixture.fill("home/.npm/other", 3);
+    test.click("Scan");
+    test.see("trouble: Some(\"This scan isn't saved, because another copy of reclaim has had ");
+    test.see("now: finished");
+    test.see(NOW_FOUND);
+    drop(lock);
+    assert_eq!(saved(&fixture.setup()), before);
+    test.click("Scan");
+    test.see("trouble: None");
+    assert_ne!(saved(&fixture.setup()), before);
+}
+
+/// As when the user quits on macOS. Nothing closes the window first there.
+#[gpui_kit::test]
+fn quitting_with_the_window_open_stops_the_scan_and_saves_the_last_one(cx: &mut TestAppContext) {
+    static WAITS: Waits = Waits::new();
+    static KINDS: LazyLock<Vec<&'static dyn Kind>> =
+        LazyLock::new(|| ALL.iter().copied().chain([&WAITS as &dyn Kind]).collect());
+    let fixture = Fixture::new();
+    // The folder has to be there before someone can hold the lock.
+    assert_eq!(saved(&fixture.setup()), None);
+    WAITS.may_go_on.store(true, Relaxed);
+    let lock = File::open(fixture.path("data/lock")).unwrap();
+    let mut test = Test::open::<Plain>(cx, fixture.setup_with(&KINDS));
+    test.see("trouble: None");
+    test.see("now: finished");
+    lock.lock().unwrap();
+    WAITS.may_go_on.store(false, Relaxed);
+    test.click("Scan");
+    test.see("now: Scanning. 12 files and folders found. Looking at: Waits");
+    drop(lock);
+    test.quit();
+    assert_eq!(WAITS.here.load(Relaxed), 0);
+    assert!(saved(&fixture.setup()).is_some());
+}
+
+/// Goes on for a while after the scan was stopped, like a program that a kind waits for.
+struct Slow;
+
+impl Kind for Slow {
+    fn name(&self) -> &'static str {
+        "Slow"
+    }
+
+    fn words(&self) -> Words {
+        Words::default()
+    }
+
+    fn find(&self, _: &Disk) -> Vec<Unit> {
+        thread::sleep(Duration::from_secs(6));
+        Vec::new()
+    }
+}
+
+/// Decision 88.
+#[gpui_kit::test]
+fn quitting_waits_once_for_a_scan_that_does_not_end(cx: &mut TestAppContext) {
+    static KINDS: [&dyn Kind; 1] = [&Slow];
+    let fixture = Fixture::new();
+    let mut test = Test::open::<Plain>(cx, fixture.setup_with(&KINDS));
+    test.see("now: Scanning. 12 files and folders found. Looking at: Slow");
+    let asked = Instant::now();
+    test.quit();
+    let took = asked.elapsed();
+    assert!((2..4).contains(&took.as_secs()), "{took:?}");
 }
 
 /// A database of another program stays, and the app works without one.

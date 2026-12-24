@@ -15,13 +15,14 @@ use reclaim_app::{Setup, View, open};
 pub struct Test {
     pub cx: TestAppContext,
     pub window: AnyWindowHandle,
+    is_open: bool,
 }
 
 /// Closes the window like a user. The app waits for the scan and the database then.
 impl Drop for Test {
     fn drop(&mut self) {
         // After a failed step, a second one would end all tests.
-        if !thread::panicking() {
+        if self.is_open && !thread::panicking() {
             self.cx.update_window(self.window, |_, window, _| window.remove_window()).unwrap();
             self.cx.run_until_parked();
         }
@@ -36,9 +37,15 @@ impl Test {
         cx.update(gpui_kit::init);
         let window = cx.update(|cx| open::<V>(setup, cx)).unwrap();
         let window = cx.foreground_executor().block_test(window).unwrap().into();
-        let mut test = Self { cx, window };
+        let mut test = Self { cx, window, is_open: true };
         test.within(|window, _| window.activate_window());
         test
+    }
+
+    /// Ends the app while the window is open.
+    pub fn quit(mut self) {
+        self.is_open = false;
+        self.cx.quit();
     }
 
     pub fn within<R>(&mut self, run: impl FnOnce(&mut Window, &mut gpui_kit::App) -> R) -> R {

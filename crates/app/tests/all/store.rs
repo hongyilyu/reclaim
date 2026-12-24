@@ -10,7 +10,7 @@ use std::{
 
 use reclaim_app::{
     Checked, Setup,
-    store::{Error, read, save},
+    store::{Done, Error, Store, read, save},
 };
 use reclaim_core::{Options, Progress, Scan};
 use reclaim_kinds::ALL;
@@ -265,21 +265,52 @@ fn a_copy_that_never_lets_go_is_told() {
     assert_eq!(read_again(&fixture.setup()), Some(last()));
 }
 
-/// Trap 22.
+/// As if it was made so many seconds later.
+fn later(seconds: u64) -> Checked {
+    let scan = scan();
+    Checked::new(Scan { made: scan.made + Duration::from_secs(seconds), ..scan }).unwrap()
+}
+
+/// Trap 22. On a busy disk a copy can give up on the others (85). Nothing else may go wrong, and what one has saved
+/// isn't lost.
 #[test]
 fn many_copies_can_start_at_once() {
+    fn unless_busy<T>(result: Result<T, Error>) -> Option<T> {
+        match result {
+            Err(Error::Busy(_)) => None,
+            result => Some(result.unwrap()),
+        }
+    }
     let fixture = Fixture::new();
-    let copy = || {
+    let copy = |number| {
         let setup = fixture.setup();
         move || {
-            read(&setup).unwrap();
-            save(&setup, &last()).unwrap();
-            read(&setup).unwrap().unwrap()
+            unless_busy(read(&setup));
+            let scan = later(number);
+            unless_busy(save(&setup, &scan)).map(|()| scan)
         }
     };
-    let copies: Vec<_> = (0..8).map(|_| thread::spawn(copy())).collect();
-    for copy in copies {
-        assert_eq!(copy.join().unwrap(), last());
-    }
+    let copies: Vec<_> = (0..8).map(|number| thread::spawn(copy(number))).collect();
+    let saved: Vec<_> = copies.into_iter().filter_map(|copy| copy.join().unwrap()).collect();
+    // The last one that asks only has to wait for others that save.
+    assert!(!saved.is_empty());
+    assert!(saved.contains(&read_again(&fixture.setup()).unwrap()));
     assert!(!fixture.path("data/reclaim.sqlite-journal").exists());
+}
+
+/// Each could have to wait for another copy, and closing the window waits for all of them.
+#[test]
+fn only_the_newest_scan_that_waits_is_saved() {
+    let fixture = Fixture::new();
+    save(&fixture.setup(), &last()).unwrap();
+    let lock = fs::File::open(fixture.path("data/lock")).unwrap();
+    lock.lock().unwrap();
+    let (mut store, results) = Store::start(fixture.setup());
+    (1..=3).for_each(|number| store.save(later(number)));
+    drop(lock);
+    store.finish();
+    assert!(matches!(results.try_recv(), Ok(Done::Read(Ok(Some(scan)))) if scan == last()));
+    assert!(matches!(results.try_recv(), Ok(Done::Saved(Ok(())))));
+    assert!(results.try_recv().is_err());
+    assert_eq!(read_again(&fixture.setup()), Some(later(3)));
 }

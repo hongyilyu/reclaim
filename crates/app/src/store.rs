@@ -74,7 +74,7 @@ pub enum Error {
 pub enum Done {
     /// It looked for the last good scan. This comes once, before anything else.
     Read(Result<Option<Checked>, Error>),
-    /// It saved a scan.
+    /// It saved a scan, the newest of those that waited.
     Saved(Result<(), Error>),
 }
 
@@ -93,7 +93,11 @@ impl Store {
         let work = move || {
             // Nobody listens anymore once the window is closed. What is left is saved all the same.
             _ = done.send_blocking(Done::Read(read(&setup)));
-            while let Ok(scan) = new.recv_blocking() {
+            while let Ok(mut scan) = new.recv_blocking() {
+                // Only the newest counts, and each could have to wait for another copy.
+                while let Ok(newer) = new.try_recv() {
+                    scan = newer;
+                }
                 _ = done.send_blocking(Done::Saved(save(&setup, &scan)));
             }
         };
