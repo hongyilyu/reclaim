@@ -38,7 +38,8 @@ pub struct Scan {
     pub units: Vec<FoundUnit>,
     /// Folders with 1 GB or more that no part claims, by path.
     pub large_folders: Vec<LargeFolder>,
-    /// Files of 1 GB or more that no part claims and that are in no large folder, by path.
+    /// Files of 1 GB or more that no part claims, by path. One in a large folder counts for that folder
+    /// and isn't here, unless the folder also holds a part.
     pub large_files: Vec<LargeFile>,
     /// Who holds which bytes. This is the source of every size.
     pub held: Vec<Held>,
@@ -74,7 +75,7 @@ impl FoundUnit {
 }
 
 /// A folder that no part claims and that is large. It owns everything in it that nothing else does. A
-/// project inside it isn't part of it.
+/// project inside it isn't part of it, and with one inside, large files aren't either.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LargeFolder {
     /// Identifies it, and stays the same between scans.

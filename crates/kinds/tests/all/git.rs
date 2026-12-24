@@ -187,10 +187,61 @@ fn a_repository_called_like_build_output_is_not_build_output() {
     fixture.git("app", &["clone", "--quiet", "--bare", ".", "packages/one/node_modules"]);
     fixture.fill("app/packages/one/node_modules/objects/pack/pack", 2);
 
+    // A submodule, and a worktree whose repository is gone.
+    fixture.repository("library", OWNER);
+    fixture.write("app/packages/two/package.json", "{}");
+    let library = fixture.path("library").display().to_string();
+    let add =
+        ["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", &library, "packages/two/node_modules"];
+    fixture.git("app", &add);
+    fixture.fill("app/packages/two/node_modules/file", 4);
+    fixture.write("app/packages/three/package.json", "{}");
+    fixture.write("app/packages/three/node_modules/.git", "gitdir: /nowhere\n");
+    fixture.fill("app/packages/three/node_modules/file", 8);
+
     let found = fixture.scan();
-    assert_eq!(found.sizes("app"), ["worktree:app/node_modules: 1"]);
+    assert_eq!(found.sizes("app"), ["worktree:app: 12", "worktree:app/node_modules: 1"]);
     assert_eq!(found.part("app", "worktree:app/node_modules").finding, None);
     assert_eq!(found.sizes("app/packages/one/node_modules"), ["history: 2"]);
+}
+
+/// Nothing shows that anyone can recreate what a program keeps in its own repository.
+#[test]
+fn build_output_in_a_repository_that_is_no_project_is_not_the_projects() {
+    let fixture = Fixture::new();
+    fixture.repository("app", OWNER);
+    fixture.repository("app/.tools/plugin", STRANGER);
+    fixture.cargo_target("app/.tools/plugin/target", 1);
+    fixture.cargo_target("app/target", 2);
+    assert_eq!(fixture.scan().sizes("app"), ["worktree:app: 1", "build:Rust:app: 2"]);
+}
+
+/// Git leaves the shared file behind, and that alone doesn't mean that the index is split.
+#[test]
+fn an_index_that_is_no_longer_split_is_read() {
+    let fixture = Fixture::new();
+    for name in ["split", "not-split-anymore"] {
+        let folder = format!("home/.data/{name}");
+        fixture.repository(&folder, STRANGER);
+        fixture.git(&folder, &["remote", "add", "origin", "https://example.com/one.git"]);
+        // A new index has no extensions. So when it is no longer split, it ends with the same checksum as
+        // the shared file, which is also that file's name.
+        fs::remove_file(fixture.path(&format!("{folder}/.git/index"))).unwrap();
+        fixture.git(&folder, &["add", "tracked"]);
+        fixture.git(&folder, &["update-index", "--split-index"]);
+    }
+    fixture.git("home/.data/not-split-anymore", &["update-index", "--no-split-index"]);
+    for name in ["split", "not-split-anymore"] {
+        fixture.write(&format!("home/.data/{name}/tracked"), "changed by the user\n");
+    }
+    let files = fs::read_dir(fixture.path("home/.data/not-split-anymore/.git")).unwrap();
+    let names = files.map(|file| file.unwrap().file_name().into_string().unwrap());
+    assert_eq!(names.filter(|name| name.starts_with("sharedindex.")).count(), 1);
+
+    let found = fixture.scan();
+    assert_eq!(found.projects(), ["home/.data/not-split-anymore"]);
+    let warnings: Vec<_> = found.scan.warnings.iter().filter_map(|warning| warning.path.as_deref()).collect();
+    assert_eq!(warnings, [fixture.path("home/.data/split")]);
 }
 
 #[test]

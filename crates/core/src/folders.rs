@@ -29,6 +29,15 @@ struct Folder {
 /// Bytes, and the number of the folder they count for.
 pub(crate) type FolderBytes = Vec<(usize, u64)>;
 
+/// A folder that gets a row.
+#[derive(Clone, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) struct Row {
+    pub(crate) path: PathBuf,
+    pub(crate) folder: usize,
+    /// Then it can't be removed as a whole, so the large files in it have rows of their own.
+    pub(crate) holds_a_part: bool,
+}
+
 /// What decides which folders get a row.
 pub(crate) struct Rule<'a> {
     pub(crate) home: &'a Path,
@@ -84,16 +93,7 @@ impl Folders {
 
     /// Picks the folders that get a row, in order of their paths. `shared` has the unclaimed bytes
     /// that several places hold, and `in_large_files` those of large files, each counted for one folder.
-    ///
-    /// The row should have a name the user recognizes. So this starts at the scanned folder, and opens
-    /// a folder that only holds what the rows are about. A folder that a tool made is never opened,
-    /// because only the tool knows the names inside.
-    pub(crate) fn choose(
-        &self,
-        rule: &Rule,
-        shared: FolderBytes,
-        in_large_files: FolderBytes,
-    ) -> Vec<(PathBuf, usize)> {
+    pub(crate) fn choose(&self, rule: &Rule, shared: FolderBytes, in_large_files: FolderBytes) -> Vec<Row> {
         let mut besides_large_files: Vec<_> = self.0.iter().map(|folder| folder.unclaimed).collect();
         shared.into_iter().for_each(|(id, bytes)| besides_large_files[id] += bytes);
         let mut sizes = besides_large_files.clone();
@@ -108,38 +108,53 @@ impl Folders {
                 large_inside.entry(parent).or_default().push(id);
             }
         }
-
-        let mut rows = Vec::new();
-        let mut candidates = Vec::new();
-        if sizes.first().is_some_and(|all| *all >= LARGE) {
-            candidates.push((0, false));
+        if sizes.first().is_none_or(|all| *all < LARGE) {
+            return Vec::new();
         }
-        while let Some((id, is_in_tool_folder)) = candidates.pop() {
-            let path = self.path(id);
-            let inside = large_inside.remove(&id).unwrap_or_default();
-            let is_tool_folder = is_in_tool_folder || rule.kept_whole.contains(&path);
-            let is_part = |claim: &Claim| matches!(claim, Claim::Part(_));
-            let holds_a_part = rule.claims.iter().any(|(claimed, claim)| is_part(claim) && claimed.starts_with(&path));
-
-            let is_never_a_row = rule.home.starts_with(&path) || self.0[id].part.is_some();
-            let is_kept_whole = is_tool_folder && !holds_a_part;
-            let is_split = inside.len() >= if holds_a_part { 1 } else { 2 };
-            let is_about_large_files = besides_large_files[id] < LARGE;
-            if is_never_a_row || (!is_kept_whole && (is_split || is_about_large_files)) {
-                candidates.extend(inside.into_iter().map(|inside| (inside, is_tool_folder)));
-            } else {
-                rows.push((path, id));
-            }
-        }
+        let mut rows = self.rows_in(0, false, rule, &besides_large_files, &large_inside);
         rows.sort_unstable();
         rows
     }
 
+    /// The rows for a folder of 1 GB or more: either the folder itself, or what opening it shows. The
+    /// name should be one the user recognizes, so the folder is opened if that says more.
+    fn rows_in(
+        &self,
+        id: usize,
+        is_in_tool_folder: bool,
+        rule: &Rule,
+        besides_large_files: &[u64],
+        large_inside: &HashMap<usize, Vec<usize>>,
+    ) -> Vec<Row> {
+        let path = self.path(id);
+        let is_part = |claim: &Claim| matches!(claim, Claim::Part(_));
+        let holds_a_part = rule.claims.iter().any(|(claimed, claim)| is_part(claim) && claimed.starts_with(&path));
+        let is_in_tool_folder = is_in_tool_folder || rule.kept_whole.contains(&path);
+        let is_never_a_row = rule.home.starts_with(&path) || self.0[id].part.is_some();
+        if is_in_tool_folder && !holds_a_part && !is_never_a_row {
+            return vec![Row { path, folder: id, holds_a_part }];
+        }
+
+        let inside = large_inside.get(&id).map_or(&[][..], Vec::as_slice);
+        let below: Vec<_> = inside
+            .iter()
+            .flat_map(|id| self.rows_in(*id, is_in_tool_folder, rule, besides_large_files, large_inside))
+            .collect();
+        let is_about_large_files = besides_large_files[id] < LARGE;
+        // What is left of an opened folder has no row, so opening it has to show a large folder.
+        let is_split = !below.is_empty() && (holds_a_part || inside.len() > 1);
+        if is_never_a_row || is_about_large_files || is_split {
+            below
+        } else {
+            vec![Row { path, folder: id, holds_a_part }]
+        }
+    }
+
     /// The row each folder is in, as an index into `rows`.
-    pub(crate) fn rows_around(&self, rows: &[(PathBuf, usize)]) -> Vec<Option<usize>> {
+    pub(crate) fn rows_around(&self, rows: &[Row]) -> Vec<Option<usize>> {
         let mut around = vec![None; self.0.len()];
-        for (row, (_, id)) in rows.iter().enumerate() {
-            around[*id] = Some(row);
+        for (at, row) in rows.iter().enumerate() {
+            around[row.folder] = Some(at);
         }
         for id in 1..around.len() {
             around[id] = around[id].or(around[self.0[id].parent]);

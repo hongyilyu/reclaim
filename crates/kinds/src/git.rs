@@ -88,7 +88,8 @@ fn is_on_this_disk(url: &str) -> bool {
 fn divide_build_output(projects: &mut [Repository], others: &[Repository], disk: &Disk) {
     enum Place {
         Checkout(usize, usize),
-        OtherRepository,
+        /// A Git folder, or a repository that is no project. Build output in it isn't the project's.
+        Boundary,
         BuildOutput(&'static str),
     }
     let mut places = Vec::new();
@@ -97,12 +98,15 @@ fn divide_build_output(projects: &mut [Repository], others: &[Repository], disk:
             places.push((checkout.path.clone(), Place::Checkout(project_at, checkout_at)));
         }
     }
-    let others_folders = others.iter().flat_map(Repository::folders);
-    places.extend(others_folders.map(|folder| (folder.to_path_buf(), Place::OtherRepository)));
+    let git_folders = projects.iter().map(|project| project.git_folder.as_path());
+    let boundaries = git_folders.chain(others.iter().flat_map(Repository::folders));
+    places.extend(boundaries.map(|folder| (folder.to_path_buf(), Place::Boundary)));
     // A repository is never build output, whatever its folder is called.
-    let repositories: HashSet<_> =
-        projects.iter().chain(others).flat_map(Repository::folders).map(Path::to_path_buf).collect();
-    let build_output = find_build_output(disk).into_iter().filter(|(folder, _)| !repositories.contains(folder));
+    let git_folders: HashSet<_> =
+        projects.iter().chain(others).map(|repository| repository.git_folder.clone()).collect();
+    let is_repository =
+        |folder: &PathBuf| git_folders.contains(folder) || folder.join(".git").symlink_metadata().is_ok();
+    let build_output = find_build_output(disk).into_iter().filter(|(folder, _)| !is_repository(folder));
     places.extend(build_output.map(|(folder, language)| (folder, Place::BuildOutput(language))));
     // This puts a folder before everything inside it.
     places.sort_by(|a, b| a.0.cmp(&b.0));
@@ -111,13 +115,13 @@ fn divide_build_output(projects: &mut [Repository], others: &[Repository], disk:
     for (folder, place) in places {
         let outer = folder.ancestors().skip(1).find_map(|folder| around.get(folder));
         match (&place, outer) {
-            (Place::Checkout(..), _) => {}
-            (Place::OtherRepository, Some(Place::BuildOutput(_))) => disk.set_apart(folder.clone()),
+            (Place::Boundary, Some(Place::BuildOutput(_))) => disk.set_apart(folder.clone()),
+            (Place::Checkout(..) | Place::Boundary, _) => {}
             (Place::BuildOutput(language), Some(Place::Checkout(project_at, checkout_at))) => {
                 let checkout = &mut projects[*project_at].checkouts[*checkout_at];
                 checkout.build_output.entry(language).or_default().push(folder.clone());
             }
-            _ => continue,
+            (Place::BuildOutput(_), _) => continue,
         }
         around.insert(folder, place);
     }

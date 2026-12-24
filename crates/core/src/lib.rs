@@ -54,10 +54,7 @@ pub fn text(path: &Path) -> String {
     let mut text = String::new();
     for chunk in path.as_os_str().as_bytes().utf8_chunks() {
         for character in chunk.valid().chars() {
-            // The last three ranges change the direction of the text after them.
-            let is_escaped = character.is_control()
-                || matches!(character, '\\' | '\u{61c}' | '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
-            if is_escaped {
+            if character == '\\' || changes_terminal(character) {
                 text.extend(character.escape_unicode());
             } else {
                 text.push(character);
@@ -66,4 +63,11 @@ pub fn text(path: &Path) -> String {
         text.extend(chunk.invalid().iter().map(|byte| format!("\\x{byte:02X}")));
     }
     text
+}
+
+/// Whether a terminal does something else than show this character. The ranges change the direction of
+/// the text after them.
+pub(crate) fn changes_terminal(character: char) -> bool {
+    character.is_control()
+        || matches!(character, '\u{61c}' | '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }

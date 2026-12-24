@@ -168,10 +168,15 @@ fn a_path_that_is_not_text_reaches_every_output() {
 #[test]
 fn a_name_can_not_change_what_the_terminal_shows() {
     let home = home();
-    make_git_folder(&home.path().join("evil\n\x1b[31m  0 B  forged/.git"));
+    make_git_folder(&home.path().join("evil\n\x1b[31m  0 B  forged\u{202e}/.git"));
+    // Git repeats the name in its message about this one.
+    let broken = home.path().join(".hidden/evil\n\x1b[31m\u{202e}/.git");
+    make_git_folder(&broken);
+    fs::write(broken.join("config"), "[core\n").unwrap();
     for arguments in [&["--parts"][..], &["--json"]] {
         let output = String::from_utf8(run(home.path(), arguments).stdout).unwrap();
-        assert!(!output.contains('\x1b') && output.contains("[31m  0 B  forged"));
+        assert!(!output.contains(['\x1b', '\u{202e}']) && output.contains("[31m  0 B  forged"));
+        assert!(output.contains("couldn't be checked"), "{output}");
         assert!(!output.lines().any(|line| line.starts_with("\u{1b}") || line.starts_with("  0 B  forged")));
     }
 }

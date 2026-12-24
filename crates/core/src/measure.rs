@@ -40,7 +40,8 @@ pub(crate) struct Plan {
     pub(crate) claims: Claims,
     /// How many parts there are.
     pub(crate) parts: usize,
-    /// Folders a tool made, so that no row is about something inside them.
+    /// Folders with names inside that only a tool knows, such as build output or a repository that is
+    /// no project.
     pub(crate) kept_whole: HashSet<PathBuf>,
     pub(crate) threads: usize,
 }
@@ -236,9 +237,12 @@ impl Meter {
         let rows_around = folders.rows_around(&rows);
         let row_around = |folder: usize| rows_around[folder].map(|row| self.plan.parts + row);
 
-        // A large file in a large folder counts for that folder. `None` is a name in everything else.
+        // A large file in a large folder that can be removed as a whole counts for that folder. `None`
+        // is a name anywhere else.
+        let removable_row =
+            |folder: usize| rows_around[folder].filter(|row| !rows[*row].holds_a_part).map(|row| self.plan.parts + row);
         let mut file_holders: Vec<Vec<Option<Holder>>> =
-            files.iter().map(|file| file.names.values().map(|folder| row_around(*folder)).collect()).collect();
+            files.iter().map(|file| file.names.values().map(|folder| removable_row(*folder)).collect()).collect();
         let is_alone = |file: &LargeFile| file_holders[file.number].iter().all(Option::is_none);
         let mut large_files: Vec<_> = files.iter().filter(|file| is_alone(file)).collect();
         large_files.sort_unstable_by_key(|file| file.names.first_key_value());
@@ -274,31 +278,35 @@ impl Meter {
         Measured {
             held: held.into_held(),
             large_files: large_files.into_iter().filter_map(first_name).collect(),
-            large_folders: rows.into_iter().map(|(path, _)| path).collect(),
+            large_folders: rows.into_iter().map(|row| row.path).collect(),
             unreadable: into_inner(self.unreadable),
             unasked: self.unasked.into_inner(),
         }
     }
 }
 
-/// The bytes in the ledger that no part holds, each counted for one folder: the first of those that
-/// hold them. The second list has those that only large files hold, which count where the first name is.
+/// The bytes in the ledger that no part holds, each counted for the first folder that has them. The
+/// second list has those that count as part of a large file.
 fn unclaimed_bytes(places: &Table<Place>, files: &[LargeFile], folders: &Folders) -> (FolderBytes, FolderBytes) {
-    let (mut in_folders, mut in_large_files) = (Vec::new(), Vec::new());
-    // The places are sorted, and parts come first.
-    for (places, _, bytes) in places.iter().filter(|(places, ..)| !matches!(places.first(), Some(Place::Part(_)))) {
-        let holding =
-            places.iter().filter_map(|place| if let Place::Folder(folder) = place { Some(*folder) } else { None });
-        let names = places.iter().filter_map(|place| {
-            if let Place::LargeFile(file) = place { files[*file].names.first_key_value() } else { None }
+    let (mut besides, mut in_large_files) = (Vec::new(), Vec::new());
+    for (places, _, bytes) in places.iter() {
+        if places.iter().any(|place| matches!(place, Place::Part(_))) {
+            continue;
+        }
+        // Large folders are numbered by path, so this is the order in which they own bytes too.
+        let holding = places.iter().filter_map(|place| match place {
+            Place::Part(_) => None,
+            Place::Folder(folder) => Some((folders.path(*folder), *folder, false)),
+            Place::LargeFile(file) => {
+                let folder = *files[*file].names.values().next()?;
+                Some((folders.path(folder), folder, true))
+            }
         });
-        if let Some(folder) = holding.min_by_key(|folder| folders.path(*folder)) {
-            in_folders.push((folder, bytes));
-        } else if let Some((_, folder)) = names.min() {
-            in_large_files.push((*folder, bytes));
+        if let Some((_, folder, is_large_file)) = holding.min() {
+            if is_large_file { &mut in_large_files } else { &mut besides }.push((folder, bytes));
         }
     }
-    (in_folders, in_large_files)
+    (besides, in_large_files)
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -307,4 +315,28 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 fn into_inner<T>(mutex: Mutex<T>) -> T {
     mutex.into_inner().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsStr;
+
+    use super::*;
+
+    /// A row must not be chosen for bytes that another row then owns.
+    #[test]
+    fn shared_bytes_count_for_the_first_folder_whether_a_large_file_has_them_or_not() {
+        let mut folders = Folders::default();
+        folders.add(0, None, OsStr::new("/scratch"), None);
+        folders.add(2, Some(0), OsStr::new("a"), None);
+        folders.add(1, Some(0), OsStr::new("b"), None);
+        let file = |number, name: &str, folder| LargeFile { number, names: BTreeMap::from([(name.into(), folder)]) };
+        let files = [file(0, "/scratch/a/archive", 2), file(1, "/scratch/b/archive", 1)];
+
+        let mut places = Table::default();
+        places.add(vec![Place::Folder(1), Place::LargeFile(0)], Frees::Maybe, 10);
+        places.add(vec![Place::Folder(2), Place::LargeFile(1)], Frees::Maybe, 20);
+        places.add(vec![Place::Part(0), Place::Folder(2)], Frees::Maybe, 40);
+        assert_eq!(unclaimed_bytes(&places, &files, &folders), (vec![(2, 20)], vec![(2, 10)]));
+    }
 }

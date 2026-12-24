@@ -455,6 +455,40 @@ fn a_large_file_counts_for_the_large_folder_it_is_in() {
     assert_eq!(scan.frees(&[0]), exactly(scan.sizes()[0]));
 }
 
+/// Opening the folder would only show the films, and nothing would show the pictures.
+#[test]
+fn a_folder_stays_a_row_when_only_large_files_are_large_inside() {
+    let root = folder();
+    let root = root.path();
+    let trip = root.join("home/trip");
+    fill(&trip, 1200);
+    for name in ["clips", "drone"] {
+        fs::create_dir(trip.join(name)).unwrap();
+        allocate(&trip.join(name).join("film"), 1100);
+    }
+    let (scan, paths) = large_folders(root, &Claims::default());
+    assert_eq!(paths, [Path::new("home/trip")]);
+    assert_eq!((gigabytes(scan.sizes()[0]), scan.large_files.len()), (3.4, 0));
+}
+
+/// The folder can't be removed as a whole, so its row can't stand for the large files.
+#[test]
+fn a_large_file_beside_a_project_has_its_own_row() {
+    let root = folder();
+    let root = root.path();
+    let work = root.join("home/work");
+    fill(&work, 1200);
+    fill(&work.join("project"), 100);
+    fs::create_dir(work.join("clips")).unwrap();
+    allocate(&work.join("clips/film"), 1100);
+    allocate(&work.join("dump"), 2000);
+    let kind = Claims { parts: vec![("project", Rank::Project, vec![work.join("project")])], ..Claims::default() };
+    let (scan, paths) = large_folders(root, &kind);
+    assert_eq!(paths, [Path::new("home/work")]);
+    assert_eq!(large_files(root, &scan), [Path::new("home/work/clips/film"), Path::new("home/work/dump")]);
+    assert_eq!(scan.sizes().into_iter().map(gigabytes).collect::<Vec<_>>(), [0.1, 1.2, 1.1, 2.0]);
+}
+
 #[test]
 fn a_folder_of_large_files_shows_the_files() {
     let root = folder();

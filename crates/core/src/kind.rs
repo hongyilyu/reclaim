@@ -4,7 +4,7 @@ use std::{
     sync::{Mutex, PoisonError},
 };
 
-use crate::Progress;
+use crate::{Progress, changes_terminal};
 
 /// A type of unit, such as Git projects. Each kind is one file and one entry in the list of kinds.
 ///
@@ -155,7 +155,7 @@ impl Disk<'_> {
 
     /// Adds a warning to the result, on one line.
     pub fn warn(&self, path: Option<&Path>, message: &str) {
-        let message = message.replace(char::is_control, " ");
+        let message = message.replace(changes_terminal, " ");
         let warning = Warning { path: path.map(Path::to_path_buf), message };
         self.warnings.lock().unwrap_or_else(PoisonError::into_inner).push(warning);
     }

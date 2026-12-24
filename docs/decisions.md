@@ -22,7 +22,7 @@ Made in the design discussion of 2026-12-24. **Owner** means the project's owner
 | 9 | Bubbles are sized accurately at the level you are on. What is inside them is only hinted at, because packed circles always look bigger than their contents. | Default |
 | 10 | Free space gets its own bubble with its number. Small scattered files share one "everything else" bubble. | Default |
 | 34 | The scan covers the whole disk that holds the home folder. Space the app can't read, or that the file system uses itself, is shown as its own row, so the parts still add up. | Default |
-| 35 | A large single file is one of 1 GB or more. A large folder has 1 GB or more that nothing else owns, without counting large files. A large file inside a large folder counts for the folder and has no row of its own. | Default |
+| 35 | A large single file is one of 1 GB or more. A large folder has 1 GB or more that nothing else owns, without counting large files. A large file in it counts for the folder and has no row of its own. If the folder also holds a unit's part, it can't be removed as a whole (48), so there the large files keep their rows. | Default |
 
 ## What belongs to what
 
@@ -45,7 +45,7 @@ Made in the design discussion of 2026-12-24. **Owner** means the project's owner
 | 42 | Build output needs proof besides its name: Cargo's own cache tag, a `package.json` next to `node_modules`, `.next` or `.turbo`, or a file next to a Python environment that lists what to install. | Default |
 | 43 | Package caches are looked for where the tools put them by default, and so are the user's Git settings. A cache that a setting moved isn't recognized. | Default |
 | 44 | On Linux, an application is a program with a desktop entry, or one in the user's own `bin` folder or run as a user service, when it has data folders of its own. | Default |
-| 45 | A large folder is shown under a name the user recognizes. The scan starts at the scanned folder and opens a folder when it is the home folder or one around it, when it holds a unit's part and something large, when it holds two large folders, or when only large files make it large. Otherwise it is the row. A folder is never opened when only a tool knows the names inside, unless it holds a unit's part. Those are folders that a build tool made, Python environments, and repositories that are no project. | Default |
+| 45 | A large folder is shown under a name the user recognizes. The scan starts at the scanned folder, and opens a folder if that shows a large folder inside and one of these is true: it holds a unit's part, or two of its subfolders have 1 GB or more. It also opens the home folder, the folders around that, and a folder that is only large because of large files. Any other folder is the row. A folder is never opened when only a tool knows the names inside, unless it holds a unit's part. Those are folders that a build tool made, Python environments, and repositories that are no project. | Default |
 
 ## Extending it
 

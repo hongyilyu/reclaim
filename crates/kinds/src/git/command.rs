@@ -119,8 +119,7 @@ pub(crate) fn has_commit_by(repository: &Repository, emails: &[String]) -> Resul
 /// Whether a tracked file differs from the last commit in any checkout.
 pub(crate) fn has_edits(repository: &Repository) -> Result<bool, GitError> {
     for checkout in &repository.checkouts {
-        let mut files = fs::read_dir(&checkout.git_folder)?.flatten();
-        if files.any(|file| file.file_name().as_encoded_bytes().starts_with(b"sharedindex.")) {
+        if has_split_index(&checkout.git_folder)? {
             return Err(GitError::SplitIndex);
         }
         let ask =
@@ -139,6 +138,26 @@ pub(crate) fn has_edits(repository: &Repository) -> Result<bool, GitError> {
         }
     }
     Ok(false)
+}
+
+/// Whether the index only has changes to a shared one. Git leaves old shared files behind for a while,
+/// so having such a file says nothing. A split index names its file in an extension called `link`.
+fn has_split_index(git_folder: &Path) -> io::Result<bool> {
+    let index = match fs::read(git_folder.join("index")) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        index => index?,
+    };
+    let checksums = fs::read_dir(git_folder)?.flatten().filter_map(|file| {
+        let name = file.file_name();
+        let checksum = name.to_str()?.strip_prefix("sharedindex.")?;
+        let byte = |at| u8::from_str_radix(checksum.get(at..at + 2)?, 16).ok();
+        (0..checksum.len()).step_by(2).map(byte).collect::<Option<Vec<_>>>()
+    });
+    // Between the name and the checksum are four bytes with the length.
+    let is_named = |checksum: &Vec<u8>| {
+        index.windows(8 + checksum.len()).any(|bytes| bytes.starts_with(b"link") && bytes[8..] == checksum[..])
+    };
+    Ok(checksums.into_iter().any(|checksum| is_named(&checksum)))
 }
 
 fn ask<S: AsRef<OsStr>>(repository: &Repository, arguments: &[S]) -> Result<String, GitError> {
