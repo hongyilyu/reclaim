@@ -85,7 +85,9 @@ The fonts are Sofia Sans and Sofia Sans Semi Condensed, under the SIL Open Font 
 ## Known limits
 
 - Screen readers aren't told that a scan ended or that something went wrong, because GPUI can't announce a change. The bar at the bottom says it when they get there.
-- The very first time the ring is drawn, the window stands still for up to about half a second, because the software graphics driver of the tests compiles something and keeps it. The first emoji takes 150 ms for the same reason. After that it never stood still for more than 100 ms with 1,500 projects, also on four processors. Nobody has looked at a real graphics card yet.
+- The very first time the ring is drawn, the window stands still for 0.4 to 0.5 seconds on eight processors, and for 0.6 to 0.7 on four. The software graphics driver of the tests compiles something then, and keeps it. The first emoji takes 0.17 to 0.24 seconds for the same reason.
+- After that, the window can still stand still for more than 100 ms, which it should never do. The walk measures this with 1,500 projects, on eight and on four processors, during scans and while the app opens. Seven of eight runs stayed below 90 ms. In the other one it was 198 ms during a scan and 113 ms while opening, both on four processors. Other programs used these processors too, in every run. In the 198 ms the app itself ran for 23, was ready without a processor for 40, and waited for something else for 134. Samples from another run show the software graphics driver there. In all eight runs, the app itself never ran for more than 50 ms in such a pause.
+- Nobody has measured any of this with a real graphics card.
 
 ## Not checked
 
