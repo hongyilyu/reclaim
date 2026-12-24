@@ -195,7 +195,7 @@ fn unit(project: Repository) -> Unit {
     // The place depends on what was scanned, and this doesn't.
     let key = text(&project.git_folder);
     let name = |path: &Path| text(path.file_name().map_or(path, Path::new));
-    let part = |key, name, paths, finding| Part { key, name, rank: Rank::Project, paths, finding };
+    let part = |key, name, paths, finding| Part { key, name, rank: Rank::Project, paths, last_used: None, finding };
 
     let mut parts = Vec::new();
     // That of a submodule stays with the project around it, whether it has other worktrees or not (52).

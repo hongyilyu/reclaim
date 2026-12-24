@@ -155,6 +155,7 @@ impl Application {
                 name: format!("{role_name}{reason}"),
                 rank: Rank::Application,
                 paths,
+                last_used: None,
                 finding: (role == Role::Cache).then_some(Finding::GrowsBack),
             }
         };
@@ -165,6 +166,7 @@ impl Application {
             name: format!("Program, without a size of its own: {}", programs.join(", ")),
             rank: Rank::Application,
             paths: Vec::new(),
+            last_used: None,
             finding: None,
         });
         let parts = unclaimed.into_iter().chain(parts.into_iter().map(part)).collect();

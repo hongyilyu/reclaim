@@ -17,6 +17,7 @@ impl Kind for Applications {
             name: key.to_owned(),
             rank: Rank::Application,
             paths: paths.iter().map(|path| disk.home().join(path)).collect(),
+            last_used: None,
             finding,
         };
         vec![Unit {

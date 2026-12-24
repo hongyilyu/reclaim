@@ -2,6 +2,7 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     sync::{Mutex, PoisonError},
+    time::SystemTime,
 };
 
 use crate::{Progress, changes_terminal};
@@ -62,6 +63,10 @@ pub struct Part {
     /// The folders this part claims, or single files, such as a program. Anything inside them that
     /// another part claims belongs to that part. A branch claims nothing, so this can be empty.
     pub paths: Vec<PathBuf>,
+    /// When someone last worked with it, such as the last commit or the last edit. Each kind says what it
+    /// takes this from. `None` means that it isn't known, and never that nobody used it. It can be in the
+    /// future or before 1970, because a clock can be wrong, and age proves nothing about the finding.
+    pub last_used: Option<SystemTime>,
     /// What is known about clearing it.
     pub finding: Option<Finding>,
 }

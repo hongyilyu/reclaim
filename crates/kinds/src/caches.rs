@@ -24,6 +24,7 @@ impl Kind for PackageCaches {
                     name: format!("{} cache", cache.tool),
                     rank: Rank::Cache,
                     paths: cache.folders(disk.home()),
+                    last_used: None,
                     finding: Some(Finding::GrowsBack),
                 })
                 .collect(),

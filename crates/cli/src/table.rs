@@ -1,6 +1,7 @@
 use std::{
     cmp::Reverse,
     fmt::{self, Write},
+    time::SystemTime,
 };
 
 use reclaim_core::{Finding, Freed, Holder, Part, Scan, text};
@@ -96,11 +97,21 @@ fn part_rows(part: &Part, size: u64, frees: &str) -> String {
         Some(Finding::YourCall(_)) => "  (your call)",
         Some(Finding::GrowsBack) => "  (grows back)",
     };
-    let mut rows = row(size, frees, &format!("    {}{finding}", part.name));
+    let used = part.last_used.map(|time| format!("  used {}", ago(time))).unwrap_or_default();
+    let mut rows = row(size, frees, &format!("    {}{finding}{used}", part.name));
     for path in &part.paths {
         rows += &format!("{:>10}  {:>24}        {}\n", "", "", text(path));
     }
     rows
+}
+
+/// How long ago something was. A clock that is wrong can put it in the future, and that counts as today.
+fn ago(time: SystemTime) -> String {
+    match time.elapsed().unwrap_or_default().as_secs() / (24 * 60 * 60) {
+        0 => "today".to_owned(),
+        1 => "yesterday".to_owned(),
+        days => format!("{days} days ago"),
+    }
 }
 
 fn freed(freed: Freed) -> String {
@@ -139,7 +150,7 @@ fn rounded(bytes: u64, round: impl Fn(u64, u64) -> u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::{path::PathBuf, time::Duration};
 
     use reclaim_core::{
         FoundUnit, Frees, Held, LargeFile, LargeFolder, Rank, Space, Unasked, Unit, Unreadable, Warning,
@@ -154,6 +165,7 @@ mod tests {
             name: key.to_owned(),
             rank,
             paths: paths.iter().map(PathBuf::from).collect(),
+            last_used: None,
             finding,
         };
         let unit = |kind: &str, key: &str, place: Option<&str>, first, parts| FoundUnit {
@@ -272,6 +284,31 @@ Warnings:
             (say(999_999, 999_999), say(999_940_000, 999_960_000)),
             ("1.0 MB".to_owned(), "999.9 MB, up to 1.0 GB".to_owned())
         );
+    }
+
+    #[test]
+    fn a_time_that_can_not_be_right_is_shown_all_the_same() {
+        let day = Duration::from_secs(24 * 60 * 60);
+        let now = SystemTime::now();
+        assert_eq!(
+            [now + 9 * day, now, now - day, now - 40 * day].map(ago),
+            ["today", "today", "yesterday", "40 days ago"]
+        );
+        assert!(ago(SystemTime::UNIX_EPOCH - day).ends_with(" days ago"));
+
+        let mut scan = scan();
+        let mut show = |time| {
+            scan.units[0].unit.parts[0].last_used = time;
+            let mut table = String::new();
+            write(&mut table, &scan, true, None).unwrap_or_default();
+            (
+                table.contains("checkout  used "),
+                crate::json::of(&scan, None)["units"][1]["parts"][0]["last_used"].clone(),
+            )
+        };
+        assert_eq!(show(None), (false, serde_json::Value::Null));
+        assert_eq!(show(Some(SystemTime::UNIX_EPOCH + day)), (true, 86_400.into()));
+        assert_eq!(show(Some(SystemTime::UNIX_EPOCH - day)), (true, (-86_400).into()));
     }
 
     #[test]

@@ -1,4 +1,4 @@
-use std::cmp::Reverse;
+use std::{cmp::Reverse, time::SystemTime};
 
 use reclaim_core::{Finding, FoundUnit, Freed, LargeFile, LargeFolder, Scan, Warning, text};
 use serde_json::{Value, json};
@@ -15,6 +15,7 @@ pub(crate) fn of(scan: &Scan, selection: Option<Freed>) -> Value {
                 "paths": part.paths.iter().map(|path| text(path)).collect::<Vec<_>>(),
                 "size": sizes[holder],
                 "frees": freed(scan.frees(&[holder])),
+                "last_used": part.last_used.map(seconds),
                 "finding": part.finding.as_ref().map(finding),
             })
         });
@@ -67,6 +68,15 @@ pub(crate) fn of(scan: &Scan, selection: Option<Freed>) -> Value {
 
 fn freed(freed: Freed) -> Value {
     json!({ "at_least": freed.at_least, "at_most": freed.at_most })
+}
+
+/// Seconds since 1970, and before that less than nothing.
+fn seconds(time: SystemTime) -> i64 {
+    let whole = |seconds: u64| i64::try_from(seconds).unwrap_or(i64::MAX);
+    match time.duration_since(SystemTime::UNIX_EPOCH) {
+        Ok(after) => whole(after.as_secs()),
+        Err(before) => -whole(before.duration().as_secs()),
+    }
 }
 
 fn finding(finding: &Finding) -> Value {
