@@ -4,10 +4,10 @@ Each milestone ends with something the owner can run. The main thread may split 
 
 | # | Milestone | Needs | Status |
 |---|---|---|---|
-| 1 | Sizes and ownership | nothing | not started |
+| 1 | Sizes and ownership | nothing | done |
 | 2 | Git projects | 1 | not started |
 | 3 | The app, as a list | 1, 2 | not started |
-| 4 | Applications | 1 | not started |
+| 4 | Applications | 1 | done |
 | 5 | Cleaning up | 2, 3 | not started |
 
 Decision numbers refer to [decisions.md](decisions.md), and trap numbers to [known-traps.md](known-traps.md).
