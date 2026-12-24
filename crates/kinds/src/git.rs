@@ -5,7 +5,7 @@ mod command;
 mod repository;
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
 };
 
@@ -13,7 +13,7 @@ use rayon::prelude::*;
 use reclaim_core::{Disk, Finding, Kind, Part, Rank, Unit, text};
 
 use crate::language::{TOOL_SIGNS, cache_folders, find_build_output, find_tool_folders, is_tagged_as_cache, signs};
-use command::{GitError, has_commit_by, has_edits, identities, remotes};
+use command::{GitError, check_git, has_commit_by, has_edits, identities, remotes};
 use repository::{Repository, find_repositories};
 
 pub(crate) struct GitProjects;
@@ -28,19 +28,22 @@ impl Kind for GitProjects {
     }
 
     fn find(&self, disk: &Disk) -> Vec<Unit> {
-        let identities = identities(disk.home())
-            .inspect_err(|error| {
+        // Without Git this fails once, and not again for each repository.
+        let identities = match check_git(disk.home()) {
+            Ok(()) => Some(identities(disk)),
+            Err(error) => {
                 let effect = "so no repository in a hidden folder is shown as a project";
-                disk.warn(None, &format!("Git couldn't say who you are, {effect}: {error}"));
-            })
-            .ok();
+                disk.warn(None, &format!("Git doesn't run, {effect}: {error}"));
+                None
+            }
+        };
         // Cargo keeps repositories in its cache, and they can hold commits by the user.
         let caches = cache_folders(disk);
-        let mut repositories = find_repositories(disk);
-        repositories.retain(|repository| !caches.iter().any(|cache| repository.git_folder.starts_with(cache)));
-        let (mut projects, others): (Vec<_>, Vec<_>) = repositories
-            .into_par_iter()
-            .partition(|repository| !disk.is_cancelled() && is_project(repository, identities.as_deref(), disk));
+        let is_cached = |repository: &Repository| caches.iter().any(|cache| repository.git_folder.starts_with(cache));
+        let (mut projects, others): (Vec<_>, Vec<_>) =
+            find_repositories(disk).into_par_iter().partition(|repository| {
+                !disk.is_cancelled() && !is_cached(repository) && is_project(repository, identities.as_deref(), disk)
+            });
 
         divide_checkouts(&mut projects, &others, disk);
         // What is in no project can be a large folder, and its name is the one from outside.
@@ -51,7 +54,7 @@ impl Kind for GitProjects {
 }
 
 /// Decision 31. A repository in a hidden folder or in a cache is most likely a program's own. Without
-/// `identities` nothing can show that it isn't.
+/// `identities` nothing can show that it isn't, because Git doesn't run.
 fn is_project(repository: &Repository, identities: Option<&[String]>, disk: &Disk) -> bool {
     let place = repository.place();
     let is_hidden =
@@ -66,7 +69,13 @@ fn is_project(repository: &Repository, identities: Option<&[String]>, disk: &Dis
         if !remotes.is_empty() && !on_a_network {
             return Ok(false);
         }
-        Ok(has_commit_by(repository, identities)? || (on_a_network && has_edits(repository)?))
+        // One proof is enough, and what Git can't say about the other doesn't change that.
+        let committed = has_commit_by(repository, identities);
+        if matches!(committed, Ok(true)) || !on_a_network {
+            return committed;
+        }
+        let edited = has_edits(repository);
+        if matches!(edited, Ok(true)) { edited } else { committed.and(edited) }
     };
     holds_own_work().unwrap_or_else(|error: GitError| {
         disk.warn(
@@ -82,50 +91,64 @@ fn is_on_this_disk(url: &str) -> bool {
     url.starts_with("file://") || url.split_once(':').is_none_or(|(host, _)| host.contains('/'))
 }
 
-/// Decides what inside the projects' checkouts is something else. Build output is a part of its own, and
-/// belongs to the checkout directly around it. A repository that is no project is set apart, because it
-/// isn't the project's, and neither is build output in it.
+/// Decides what the projects' checkouts own, and what of that is build output. A repository that is no
+/// project claims nothing, so it belongs to the checkout around it (40). Build output is a part of its
+/// own, but nothing with a `.git` entry is, because clearing the output would take it along.
+///
+/// If such repositories should be nobody's instead, as 31 alone would have it, this is the place: set
+/// apart what is [`Place::Foreign`] with a checkout around it.
 fn divide_checkouts(projects: &mut [Repository], others: &[Repository], disk: &Disk) {
     enum Place {
-        Checkout(usize, usize),
-        /// Of a project. Nothing in it is build output.
-        GitFolder,
-        /// A repository that is no project.
-        OtherRepository,
         BuildOutput(&'static str),
+        /// A submodule, or a worktree whose repository is gone or in a cache.
+        DotGit,
+        /// A repository that is no project.
+        Foreign,
+        /// Of a project.
+        GitFolder,
+        /// By the numbers of the project and the checkout.
+        Checkout(usize, usize),
     }
-    let mut places = Vec::new();
+    // Later ones replace earlier ones, so a repository is never build output, whatever it is called.
+    let mut places: BTreeMap<PathBuf, Place> = BTreeMap::new();
+    places.extend(find_build_output(disk).into_iter().map(|(folder, language)| (folder, Place::BuildOutput(language))));
+    let dot_gits = disk.named(".git").iter().filter_map(|dot_git| dot_git.parent());
+    places.extend(dot_gits.map(|folder| (folder.to_path_buf(), Place::DotGit)));
+    places.extend(others.iter().flat_map(Repository::folders).map(|folder| (folder.to_path_buf(), Place::Foreign)));
+    places.extend(projects.iter().map(|project| (project.git_folder.clone(), Place::GitFolder)));
     for (project_at, project) in projects.iter().enumerate() {
         for (checkout_at, checkout) in project.checkouts.iter().enumerate() {
-            places.push((checkout.path.clone(), Place::Checkout(project_at, checkout_at)));
+            places.insert(checkout.path.clone(), Place::Checkout(project_at, checkout_at));
         }
     }
-    places.extend(projects.iter().map(|project| (project.git_folder.clone(), Place::GitFolder)));
-    let others_folders = others.iter().flat_map(Repository::folders);
-    places.extend(others_folders.map(|folder| (folder.to_path_buf(), Place::OtherRepository)));
-    // A repository is never build output, whatever its folder is called.
-    let all_git_folders: HashSet<_> =
-        projects.iter().chain(others).map(|repository| repository.git_folder.clone()).collect();
-    let is_repository =
-        |folder: &PathBuf| all_git_folders.contains(folder) || folder.join(".git").symlink_metadata().is_ok();
-    let build_output = find_build_output(disk).into_iter().filter(|(folder, _)| !is_repository(folder));
-    places.extend(build_output.map(|(folder, language)| (folder, Place::BuildOutput(language))));
-    // This puts a folder before everything inside it.
-    places.sort_by(|a, b| a.0.cmp(&b.0));
 
-    let mut around: HashMap<PathBuf, Place> = HashMap::new();
+    #[derive(Clone, Copy)]
+    enum Around {
+        Checkout(usize, usize),
+        /// Of this checkout.
+        BuildOutput(usize, usize),
+        /// Build output in here isn't the project's.
+        Boundary,
+    }
+    let mut known: HashMap<PathBuf, Around> = HashMap::new();
+    // A folder comes before everything inside it.
     for (folder, place) in places {
-        let outer = folder.ancestors().skip(1).find_map(|folder| around.get(folder));
-        match (&place, outer) {
-            (Place::OtherRepository, Some(_)) => disk.set_apart(folder.clone()),
-            (Place::Checkout(..) | Place::GitFolder | Place::OtherRepository, _) => {}
-            (Place::BuildOutput(language), Some(Place::Checkout(project_at, checkout_at))) => {
-                let checkout = &mut projects[*project_at].checkouts[*checkout_at];
-                checkout.build_output.entry(language).or_default().push(folder.clone());
+        let around = folder.ancestors().skip(1).find_map(|folder| known.get(folder)).copied();
+        let place = match (place, around) {
+            (Place::Checkout(project, checkout), _) => Around::Checkout(project, checkout),
+            (Place::Foreign | Place::DotGit, Some(Around::BuildOutput(project, checkout))) => {
+                projects[project].checkouts[checkout].inside_build_output.push(folder.clone());
+                Around::Boundary
             }
-            (Place::BuildOutput(_), _) => continue,
-        }
-        around.insert(folder, place);
+            (Place::GitFolder | Place::Foreign, _) => Around::Boundary,
+            (Place::BuildOutput(language), Some(Around::Checkout(project, checkout))) => {
+                let build_output = &mut projects[project].checkouts[checkout].build_output;
+                build_output.entry(language).or_default().push(folder.clone());
+                Around::BuildOutput(project, checkout)
+            }
+            (Place::BuildOutput(_) | Place::DotGit, _) => continue,
+        };
+        known.insert(folder, place);
     }
 }
 
@@ -140,7 +163,8 @@ fn unit(project: Repository) -> Unit {
     for checkout in project.checkouts {
         let path = text(&checkout.path);
         let title = if checkout.is_linked { name(&checkout.path) } else { "Main checkout".to_owned() };
-        parts.push(part(format!("worktree:{path}"), title.clone(), vec![checkout.path], None));
+        let paths = [vec![checkout.path], checkout.inside_build_output].concat();
+        parts.push(part(format!("worktree:{path}"), title.clone(), paths, None));
         parts.extend(checkout.build_output.into_iter().map(|(language, folders)| {
             let title = format!("{language} build output in {title}");
             part(format!("build:{language}:{path}"), title, folders, Some(Finding::GrowsBack))

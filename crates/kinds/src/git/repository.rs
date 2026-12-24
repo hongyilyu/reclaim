@@ -24,6 +24,9 @@ pub(crate) struct Checkout {
     pub(crate) is_linked: bool,
     /// Folders inside it that a language can recreate, by the language's name.
     pub(crate) build_output: BTreeMap<&'static str, Vec<PathBuf>>,
+    /// Folders inside that build output with a `.git` entry, which are no project. They are part of the
+    /// checkout and not of the output.
+    pub(crate) inside_build_output: Vec<PathBuf>,
 }
 
 impl Repository {
@@ -83,7 +86,13 @@ fn read_checkout(dot_git: &Path) -> Option<(PathBuf, Checkout)> {
         return None;
     }
     let shared = shared.map_or(Some(own.clone()), |shared| own.join(shared).canonicalize().ok())?;
-    let checkout = Checkout { path: path.to_path_buf(), git_folder: own, is_linked, build_output: BTreeMap::new() };
+    let checkout = Checkout {
+        path: path.to_path_buf(),
+        git_folder: own,
+        is_linked,
+        build_output: BTreeMap::new(),
+        inside_build_output: Vec::new(),
+    };
     is_git_folder(&shared).then_some((shared, checkout))
 }
 

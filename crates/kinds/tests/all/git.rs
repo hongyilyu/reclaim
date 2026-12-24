@@ -205,19 +205,26 @@ fn a_repository_called_like_build_output_is_not_build_output() {
     assert_eq!(found.sizes("app/packages/one/node_modules"), ["history: 2"]);
 }
 
-/// What something is decides who owns it, not where it is stored.
+/// Decision 40, an exception to 31. If the owner decides against it, this is the test that changes: the
+/// plugin's 3 MiB are then nobody's.
 #[test]
-fn a_repository_that_is_no_project_is_not_part_of_the_project_around_it() {
+fn a_repository_that_is_no_project_counts_for_the_checkout_around_it() {
     let fixture = Fixture::new();
-    fixture.repository("app", OWNER);
-    fixture.repository("app/.tools/plugin", STRANGER);
-    fixture.fill("app/.tools/plugin/file", 1);
-    fixture.cargo_target("app/.tools/plugin/target", 2);
-    fixture.cargo_target("app/target", 4);
-    fixture.fill("app/.tools/file", 8);
+    // The second project is in a hidden folder itself, and so is everything inside it.
+    for project in ["app", "home/.config/editor"] {
+        fixture.repository(project, OWNER);
+        fixture.repository(&format!("{project}/.tools/plugin"), STRANGER);
+        fixture.fill(&format!("{project}/.tools/plugin/.git/objects/pack/pack"), 1);
+        fixture.cargo_target(&format!("{project}/.tools/plugin/target"), 2);
+        fixture.cargo_target(&format!("{project}/target"), 4);
+        fixture.fill(&format!("{project}/.tools/file"), 8);
+    }
     let found = fixture.scan();
-    assert_eq!(found.sizes("app"), ["worktree:app: 8", "build:Rust:app: 4"]);
-    assert_eq!(found.everything_else(), 1 + 2);
+    for project in found.projects() {
+        let expected = [format!("worktree:{project}: 11"), format!("build:Rust:{project}: 4")];
+        assert_eq!(found.sizes(&project), expected);
+    }
+    assert_eq!((found.projects().len(), found.everything_else()), (2, 0));
 }
 
 /// One checkout with an edit is proof, whatever Git can't say about the others.
@@ -231,6 +238,57 @@ fn an_edit_in_any_checkout_counts() {
     assert_eq!(fixture.scan().projects(), [""; 0]);
     fixture.write("home/.data/side/tracked", "changed by the user\n");
     assert_eq!(fixture.scan().projects(), ["home/.data/app"]);
+    fixture.git("home/.data/app", &["update-index", "--no-split-index"]);
+    assert_eq!(fixture.scan().projects(), ["home/.data/app"]);
+}
+
+/// Git says nothing about changes to files with these marks (trap 4).
+#[test]
+fn an_edit_that_git_was_told_to_ignore_counts() {
+    for mark in ["--assume-unchanged", "--skip-worktree"] {
+        let fixture = Fixture::new();
+        for name in ["edited", "same", "left-out", "link"] {
+            let folder = format!("home/.data/{name}");
+            fixture.repository(&folder, STRANGER);
+            fixture.git(&folder, &["remote", "add", "origin", "https://example.com/one.git"]);
+        }
+        fixture.git("home/.data/link", &["config", "core.symlinks", "true"]);
+        fs::remove_file(fixture.path("home/.data/link/tracked")).unwrap();
+        std::os::unix::fs::symlink(".git/HEAD", fixture.path("home/.data/link/tracked")).unwrap();
+        fixture.git("home/.data/link", &["commit", "--quiet", "--all", "--message=link"]);
+        for name in ["edited", "same", "left-out", "link"] {
+            fixture.git(&format!("home/.data/{name}"), &["update-index", mark, "tracked"]);
+        }
+        fixture.write("home/.data/edited/tracked", "changed by the user\n");
+        fs::remove_file(fixture.path("home/.data/left-out/tracked")).unwrap();
+
+        let found = fixture.scan();
+        assert_eq!(found.projects(), ["home/.data/edited"], "{mark}");
+        let warnings: Vec<_> = found.scan.warnings.iter().filter_map(|warning| warning.path.as_deref()).collect();
+        assert_eq!(warnings, [fixture.path("home/.data/link")], "{mark}");
+    }
+}
+
+#[test]
+fn an_edit_counts_when_git_can_not_say_who_made_the_commits() {
+    let fixture = Fixture::new();
+    for name in ["edited", "same"] {
+        let folder = format!("home/.data/{name}");
+        fixture.repository(&folder, STRANGER);
+        fixture.git(&folder, &["remote", "add", "origin", "https://example.com/one.git"]);
+        // As after a crash.
+        fixture.write(&format!("{folder}/.git/refs/heads/broken"), "");
+    }
+    fixture.write("home/.data/edited/tracked", "changed by the user\n");
+    // A file that Git can't read doesn't make the others useless.
+    fixture.write("home/.config/git/config", "[user\n");
+    fixture.repository("home/.data/own", OWNER);
+
+    let found = fixture.scan();
+    assert_eq!(found.projects(), ["home/.data/edited", "home/.data/own"]);
+    let mut warnings: Vec<_> = found.scan.warnings.iter().filter_map(|warning| warning.path.as_deref()).collect();
+    warnings.sort();
+    assert_eq!(warnings, [fixture.path("home/.config/git/config"), fixture.path("home/.data/same")]);
 }
 
 /// Git leaves the shared file behind, and that alone doesn't mean that the index is split.
@@ -255,8 +313,14 @@ fn an_index_that_is_no_longer_split_is_read() {
     let names = files.map(|file| file.unwrap().file_name().into_string().unwrap());
     assert_eq!(names.filter(|name| name.starts_with("sharedindex.")).count(), 1);
 
+    // Without an index every file looks removed.
+    fixture.repository("home/.data/no-index", STRANGER);
+    fixture.git("home/.data/no-index", &["remote", "add", "origin", "https://example.com/one.git"]);
+    fixture.git("home/.data/no-index", &["update-index", "--split-index"]);
+    fs::remove_file(fixture.path("home/.data/no-index/.git/index")).unwrap();
+
     let found = fixture.scan();
-    assert_eq!(found.projects(), ["home/.data/not-split-anymore"]);
+    assert_eq!(found.projects(), ["home/.data/no-index", "home/.data/not-split-anymore"]);
     let warnings: Vec<_> = found.scan.warnings.iter().filter_map(|warning| warning.path.as_deref()).collect();
     assert_eq!(warnings, [fixture.path("home/.data/split")]);
 }
@@ -341,10 +405,11 @@ fn a_submodule_is_part_of_the_checkout_around_it() {
     fixture.git("app", &add);
     fixture.fill("app/inner/file", 1);
     fixture.fill("app/.git/modules/inner/objects/pack/pack", 2);
+    fixture.cargo_target("app/inner/target", 4);
 
     let found = fixture.scan();
     assert_eq!(found.projects(), ["app", "library"]);
-    assert_eq!(found.sizes("app"), ["history: 2", "worktree:app: 1"]);
+    assert_eq!(found.sizes("app"), ["history: 2", "worktree:app: 1", "build:Rust:app: 4"]);
 }
 
 #[test]
@@ -395,18 +460,37 @@ fn what_else_lives_inside_build_output_is_not_part_of_it() {
     fixture.fill("app/target/other/file", 16);
     fixture.cargo_target("app/target/other/target", 32);
 
+    // None of these is a repository that the scan could look at on its own.
+    fixture.repository("library", OWNER);
+    let library = fixture.path("library").display().to_string();
+    let add =
+        ["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", "--force", &library, "target/submodule"];
+    fixture.git("app", &add);
+    fixture.fill("app/target/submodule/file", 64);
+    fixture.write("app/target/gone/.git", "gitdir: /nowhere\n");
+    fixture.fill("app/target/gone/file", 128);
+    fixture.repository("home/.cargo/git/db/library", STRANGER);
+    let worktree = fixture.path("app/target/cached").display().to_string();
+    fixture.git("home/.cargo/git/db/library", &["worktree", "add", "--quiet", "-b", "side", &worktree]);
+    fixture.fill("app/target/cached/file", 256);
+
     fixture.cargo_target("loose/target", 1);
     fixture.repository("loose/target/other", STRANGER);
-    fixture.fill("loose/target/other/file", 64);
+    fixture.fill("loose/target/other/file", 2);
 
     let found = fixture.scan();
-    assert_eq!(found.projects(), ["app", "app/target/own"]);
+    assert_eq!(found.projects(), ["app", "app/target/own", "library"]);
     assert_eq!(
         found.sizes("app"),
-        ["build:Rust:app: 1", "worktree:app/target/side: 2", "build:Rust:app/target/side: 4"]
+        [
+            &format!("worktree:app: {}", 16 + 32 + 64 + 128 + 256),
+            "build:Rust:app: 1",
+            "worktree:app/target/side: 2",
+            "build:Rust:app/target/side: 4"
+        ]
     );
     assert_eq!(found.sizes("app/target/own"), ["worktree:app/target/own: 8"]);
-    assert_eq!(found.everything_else(), 16 + 32 + 1 + 64);
+    assert_eq!(found.everything_else(), 1 + 2);
 }
 
 /// Git would write the index, run filters and hooks, and download what a partial clone left out.
