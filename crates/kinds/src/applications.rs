@@ -82,13 +82,14 @@ struct Application {
     place: Option<PathBuf>,
     /// Each path once, with the first evidence for it.
     owns: Vec<(Role, Evidence, PathBuf)>,
-    /// Programs whose space isn't the application's. They are listed all the same.
-    not_counted: BTreeSet<PathBuf>,
+    /// Programs that need no claim, because a folder of the application has them, or that can't have one.
+    /// They are listed all the same.
+    unclaimed: BTreeSet<PathBuf>,
 }
 
 impl Application {
     fn new(key: String, title: String, place: Option<PathBuf>) -> Self {
-        Self { key, title, place, owns: Vec::new(), not_counted: BTreeSet::new() }
+        Self { key, title, place, owns: Vec::new(), unclaimed: BTreeSet::new() }
     }
 
     fn add(&mut self, role: Role, evidence: Evidence, path: Option<PathBuf>) {
@@ -110,9 +111,11 @@ impl Application {
 
     /// One part for each role and evidence, so that every path says why it is here.
     fn into_unit(self) -> Unit {
+        let is_in_own_folder = |program: &&PathBuf| self.owns.iter().any(|(.., folder)| program.starts_with(folder));
+        let (in_own_folder, not_counted) = self.unclaimed.iter().partition(is_in_own_folder);
         let mut parts: BTreeMap<(Role, Evidence), Vec<PathBuf>> = BTreeMap::new();
-        for (role, evidence, path) in self.owns {
-            parts.entry((role, evidence)).or_default().push(path);
+        for (role, evidence, path) in &self.owns {
+            parts.entry((*role, *evidence)).or_default().push(path.clone());
         }
         let part = |((role, evidence), paths)| {
             let (role_key, role_name) = match role {
@@ -136,18 +139,21 @@ impl Application {
                 finding: (role == Role::Cache).then_some(Finding::GrowsBack),
             }
         };
-        let mut parts: Vec<_> = parts.into_iter().map(part).collect();
-        if !self.not_counted.is_empty() {
-            let programs: Vec<_> = self.not_counted.iter().map(|program| text(program)).collect();
-            let not_counted = Part {
-                key: "program:not-counted".to_owned(),
-                name: format!("Program, not counted here: {}", programs.join(", ")),
+        let listed = |key: &str, words: &str, programs: Vec<&PathBuf>| {
+            let programs: Vec<_> = programs.into_iter().map(|program| text(program)).collect();
+            (!programs.is_empty()).then(|| Part {
+                key: format!("program:{key}"),
+                name: format!("Program, {words}: {}", programs.join(", ")),
                 rank: Rank::Application,
                 paths: Vec::new(),
                 finding: None,
-            };
-            parts.insert(0, not_counted);
-        }
+            })
+        };
+        let listed = [
+            listed("in-own-folder", "in a folder of this application", in_own_folder),
+            listed("not-counted", "not counted here", not_counted),
+        ];
+        let parts = listed.into_iter().flatten().chain(parts.into_iter().map(part)).collect();
         Unit { key: self.key, name: self.title, place: self.place, parts }
     }
 }
@@ -164,7 +170,7 @@ fn drop_disputed(applications: &mut [Application]) {
         let (owns, disputed): (Vec<_>, Vec<_>) = owns.into_iter().partition(|(.., path)| claims[path] == 1);
         application.owns = owns;
         let programs = disputed.into_iter().filter(|(_, evidence, _)| *evidence == Evidence::Itself);
-        application.not_counted.extend(programs.map(|(.., path)| path));
+        application.unclaimed.extend(programs.map(|(.., path)| path));
     }
 }
 
@@ -172,13 +178,19 @@ fn drop_disputed(applications: &mut [Application]) {
 const XDG: [(Role, &str); 4] =
     [(Role::Data, ".local/share"), (Role::Data, ".config"), (Role::Data, ".local/state"), (Role::Cache, ".cache")];
 /// More folders that hold something of many applications, starting with the home folder itself.
-const SHARED: [&str; 6] = [
+const SHARED: [&str; 11] = [
     "",
+    ".fonts",
+    ".icons",
+    ".themes",
     ".config/autostart",
+    // Of every application built with Electron that has no name of its own.
+    ".config/Electron",
     ".local/share/applications",
     ".local/share/fonts",
     ".local/share/icons",
     ".local/share/themes",
+    ".local/share/wallpapers",
 ];
 
 /// Says which files and folders can be an application's at all.
@@ -187,17 +199,23 @@ struct Places<'a> {
     /// Where the system starts, which is `/` outside of tests.
     root: &'a Path,
     caches: Vec<PathBuf>,
+    shared: Vec<PathBuf>,
 }
 
 impl<'a> Places<'a> {
     fn new(disk: &'a Disk, root: &'a str) -> Self {
-        Self { home: disk.home(), root: Path::new(root), caches: cache_folders(disk) }
+        let shared: Vec<_> = XDG.iter().map(|(_, folder)| *folder).chain(SHARED).collect();
+        let mut places =
+            Self { home: disk.home(), root: Path::new(root), caches: cache_folders(disk), shared: Vec::new() };
+        places.shared = places.folders(&shared, &[]);
+        places
     }
 
-    /// The paths of some folders of the user, and then of some folders of the system.
+    /// Those that exist of some folders of the user and then of the system, without links in their paths.
     fn folders(&self, users: &[&str], systems: &[&str]) -> Vec<PathBuf> {
         let users = users.iter().map(|folder| self.home.join(folder));
-        users.chain(systems.iter().map(|folder| self.root.join(folder))).collect()
+        let folders = users.chain(systems.iter().map(|folder| self.root.join(folder)));
+        folders.filter_map(|folder| folder.canonicalize().ok()).collect()
     }
 
     /// Finds something of the right type below the home folder. A link never is, because it can lead to
@@ -212,8 +230,7 @@ impl<'a> Places<'a> {
     /// the project, for what is in a package cache, and for folders that hold more than one application.
     fn resolve(&self, path: &Path) -> Option<PathBuf> {
         let path = path.canonicalize().ok()?;
-        let mut shared = XDG.iter().map(|(_, folder)| folder).chain(&SHARED);
-        let is_shared = shared.any(|folder| self.home.join(folder).starts_with(&path));
+        let is_shared = self.shared.iter().any(|folder| folder.starts_with(&path));
         // A home folder that is a checkout owns only its history (41).
         let mut around = path.ancestors().skip(1).take_while(|folder| !self.home.starts_with(folder));
         let is_in_checkout = around.any(|folder| folder.join(".git").exists());

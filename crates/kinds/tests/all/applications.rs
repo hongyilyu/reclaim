@@ -6,11 +6,8 @@ use std::{
     os::unix::fs::{PermissionsExt, symlink},
 };
 
-use reclaim_core::{Finding, Kind};
-use reclaim_kinds::{
-    ALL,
-    applications::{OnLinux, OnMacos},
-};
+use reclaim_core::{Finding, text};
+use reclaim_kinds::ALL;
 
 use crate::fixture::{Fixture, Found, OWNER, STRANGER};
 
@@ -41,19 +38,6 @@ impl Fixture {
         self.fill(&format!("{path}/Contents/MacOS/program"), mib);
         fs::write(self.path(&format!("{path}/Contents/Info.plist")), information).unwrap();
     }
-
-    fn with(&self, applications: &dyn Kind) -> Found {
-        let others = ALL.iter().filter(|kind| kind.name() != applications.name()).copied();
-        self.scan_folder("", &others.chain([applications]).collect::<Vec<_>>())
-    }
-
-    fn on_linux(&self) -> Found {
-        self.with(&OnLinux { root: self.root.to_str().unwrap() })
-    }
-
-    fn on_macos(&self) -> Found {
-        self.with(&OnMacos { root: self.root.to_str().unwrap() })
-    }
 }
 
 impl Found {
@@ -62,7 +46,8 @@ impl Found {
     }
 
     fn names(&self, unit: &str) -> Vec<&str> {
-        let unit = self.scan.units.iter().find(|found| found.unit.key == unit).unwrap();
+        let keys = [unit.to_owned(), text(&self.scan.root.join(unit))];
+        let unit = self.scan.units.iter().find(|found| keys.contains(&found.unit.key)).unwrap();
         [&unit.unit.name].into_iter().chain(unit.unit.parts.iter().map(|part| &part.name)).map(String::as_str).collect()
     }
 }
@@ -97,7 +82,7 @@ fn the_kind_for_this_system_is_registered() {
     fixture.fill("home/.config/editor/file", 1);
     fixture.bundle("home/Applications/Editor.app", &information("com.example.editor"), 1);
     let expected = if cfg!(target_os = "macos") { "home/Applications/Editor.app" } else { "editor" };
-    assert_eq!(fixture.scan().applications(), [expected]);
+    assert_eq!(fixture.scan_folder("", ALL).applications(), [expected]);
 }
 
 #[test]
@@ -129,6 +114,7 @@ fn a_folder_named_in_the_desktop_entry_belongs_to_its_program() {
         ("home/bin/Editor", "editor", ""),
         ("usr/bin/mailer", "org.example.Mailer", "Name=Post\nStartupWMClass=PostWindow"),
         ("home/bin/music player", "music player", "Name=Music"),
+        ("usr/local/bin/org.example.code", "org.example.code", ""),
     ] {
         fixture.program(program, 1);
         let program = program.rsplit('/').next().unwrap();
@@ -144,11 +130,14 @@ fn a_folder_named_in_the_desktop_entry_belongs_to_its_program() {
     fixture.fill("home/.cache/Old Post/file", 128);
     fixture.fill("home/.Music/file", 32);
     fixture.fill("home/.config/New/file", 64);
+    fixture.fill("home/.local/state/org.example.code/file", 2);
+    fixture.write("usr/local/share/applications/mailer.desktop", "[Desktop Entry]\nExec=mailer\nName=New Post\n");
+    fixture.fill("home/.cache/New Post/file", 1);
 
     let found = fixture.on_linux();
-    assert_eq!(found.applications(), ["Editor", "mailer", "music player"]);
+    assert_eq!(found.applications(), ["Editor", "mailer", "music player", "org.example.code"]);
     assert_eq!(found.sizes("Editor"), ["program:itself: 1", "data:entry-name: 2"]);
-    assert_eq!(found.sizes("mailer"), ["program:itself: 1", "data:entry-name: 20", "cache:entry-name: 136"]);
+    assert_eq!(found.sizes("mailer"), ["program:itself: 1", "data:entry-name: 20", "cache:entry-name: 137"]);
     assert_eq!(found.sizes("music player"), ["program:itself: 1", "data:entry-name: 32"]);
     let data = "Data, named in its desktop entry";
     assert_eq!(found.names("mailer"), ["Post", "Program", data, "Cache, named in its desktop entry"]);
@@ -178,7 +167,7 @@ fn an_entry_or_service_that_is_not_about_its_program_says_nothing() {
     fixture.entry("browser", "Exec=browser %U\nName=The Browser");
     fixture.entry("painter", "Exec=env LANGUAGE=en painter");
     fixture.entry("A Game", "Exec=launcher run 7");
-    fixture.service("bot", "/usr/bin/env python bot.py");
+    fixture.service("bot", &format!("{} python bot.py", fixture.path("usr/bin/env").display()));
     fixture.service("server", &format!("{} -m server", fixture.path("usr/bin/python").display()));
     for (folder, mib) in [(".config/Chat", 4), (".cache/a-web-app", 8)] {
         fixture.fill(&format!("home/{folder}/file"), mib);
@@ -208,27 +197,57 @@ fn a_program_that_runs_as_a_user_service_is_an_application() {
 
 #[test]
 fn the_folder_a_program_is_installed_in_is_its_own() {
-    let fixture = Fixture::new();
     let program = "home/.local/bin/viewer";
-    fixture.fill("home/.viewer/file", 4);
-    fixture.program("opt/viewer/bin/viewer", 1);
-    fixture.fill("opt/viewer/lib/library", 2);
-    fixture.link(program, "opt/viewer/bin/viewer");
-    let found = fixture.on_linux();
-    assert_eq!(found.sizes("viewer"), ["program:itself: 1", "program:installed: 2", "data:program-name: 4"]);
-    assert_eq!(found.names("viewer")[2], "Program, installed in a folder named like it");
-
+    let install = |fixture: &Fixture, folder: &str| {
+        fixture.fill("home/.viewer/file", 4);
+        fixture.program(&format!("{folder}/bin/viewer"), 1);
+        fixture.fill(&format!("{folder}/lib/library"), 2);
+        fixture.link(program, &format!("{folder}/bin/viewer"));
+        fixture.path(&format!("{folder}/bin/viewer")).display().to_string()
+    };
+    for place in ["opt", "usr/lib", "usr/lib64", "usr/share", "usr/local/lib", "usr/local/share"] {
+        let fixture = Fixture::new();
+        let path = install(&fixture, &format!("{place}/viewer"));
+        let found = fixture.on_linux();
+        assert_eq!(found.sizes("viewer"), ["program:installed: 3", "data:program-name: 4"], "{place}");
+        let listed = format!("Program, in a folder of this application: {path}");
+        assert_eq!(found.names("viewer")[1..3], [&listed, "Program, installed in a folder named like it"]);
+    }
     // Someone made each of these, and can keep anything in it.
     for folder in ["home/apps/viewer", "home/bin/viewer", "data/viewer", "opt/company/viewer"] {
-        fixture.program(&format!("{folder}/bin/viewer"), 1);
-        fixture.fill(&format!("{folder}/work/file"), 2);
-        fs::remove_file(fixture.path(program)).unwrap();
-        fixture.link(program, &format!("{folder}/bin/viewer"));
+        let fixture = Fixture::new();
+        let path = install(&fixture, folder);
         let found = fixture.on_linux();
         assert_eq!(found.sizes("viewer"), ["data:program-name: 4"], "{folder}");
-        let path = fixture.path(&format!("{folder}/bin/viewer"));
-        assert_eq!(found.names("viewer")[1], format!("Program, not counted here: {}", path.display()));
+        assert_eq!(found.names("viewer")[1], format!("Program, not counted here: {path}"));
     }
+}
+
+/// Packages for the desktop do this, and some systems keep `/opt` somewhere else.
+#[test]
+fn a_program_can_be_installed_in_a_folder_named_in_its_entry() {
+    let fixture = Fixture::new();
+    fixture.program("var/opt/The Viewer/viewer", 1);
+    fixture.link("opt", "var/opt");
+    let program = fixture.path("opt/The Viewer/viewer").display().to_string();
+    fixture.entry("viewer", &format!("Name=The Viewer\nExec=\"{program}\" %U"));
+    fixture.fill("home/.viewer/file", 2);
+    let found = fixture.on_linux();
+    assert_eq!(found.sizes("viewer"), ["program:installed: 1", "data:program-name: 2"]);
+}
+
+/// The folder can also be a repository that is no project, as a tool leaves it that is installed with Git.
+#[test]
+fn a_program_in_a_folder_of_its_application_is_counted_with_the_folder() {
+    let fixture = Fixture::new();
+    fixture.repository("home/.local/share/finder", STRANGER);
+    fixture.program("home/.local/share/finder/bin/finder", 1);
+    fixture.link("home/.local/bin/finder", "home/.local/share/finder/bin/finder");
+    let found = fixture.on_linux();
+    assert_eq!(found.sizes("finder"), ["data:program-name: 1"]);
+    let path = fixture.path("home/.local/share/finder/bin/finder");
+    let program = format!("Program, in a folder of this application: {}", path.display());
+    assert_eq!(found.names("finder"), ["finder", &program, "Data, named like the program"]);
 }
 
 /// The scan leaves out what is on another disk, as the system is when the home folder has its own.
@@ -236,16 +255,32 @@ fn the_folder_a_program_is_installed_in_is_its_own() {
 #[test]
 fn a_program_on_another_disk_is_listed() {
     let fixture = Fixture::new();
-    fixture.entry("editor", "Exec=editor");
-    fixture.fill("home/.config/editor/file", 2);
     let system = tempfile::tempdir_in("/dev/shm").unwrap();
-    let program = system.path().join("usr/bin/editor");
-    fs::create_dir_all(program.parent().unwrap()).unwrap();
-    fs::write(&program, "program").unwrap();
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
-    let found = fixture.with(&OnLinux { root: system.path().to_str().unwrap() });
-    let name = format!("Program, not counted here: {}", program.display());
-    assert_eq!(found.names("editor"), ["editor", &name, "Data, named like the program"]);
+    let programs = ["usr/bin/editor", "opt/viewer/viewer"].map(|program| system.path().join(program));
+    for program in &programs {
+        fs::create_dir_all(program.parent().unwrap()).unwrap();
+        fs::write(program, "program").unwrap();
+        fs::set_permissions(program, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    for (name, program) in ["editor", "viewer"].iter().zip(&programs) {
+        fixture.entry(name, &format!("Exec={}", program.display()));
+        fixture.fill(&format!("home/.config/{name}/file"), 2);
+    }
+    let found = fixture.scan_with(&reclaim_kinds::applications::OnLinux { root: system.path().to_str().unwrap() });
+    for (name, program) in ["editor", "viewer"].iter().zip(&programs) {
+        let program = format!("Program, not counted here: {}", program.display());
+        assert_eq!(found.names(name), [name, program.as_str(), "Data, named like the program"]);
+    }
+}
+
+#[test]
+fn a_home_folder_is_never_where_a_program_is_installed() {
+    let mut fixture = Fixture::new();
+    fixture.home = fixture.path("opt/ada");
+    fixture.program("opt/ada/bin/ada", 1);
+    fixture.fill("opt/ada/.ada/file", 2);
+    fixture.fill("opt/ada/documents/file", 4);
+    assert_eq!(fixture.on_linux().sizes("ada"), ["program:itself: 1", "data:program-name: 2"]);
 }
 
 /// Trap 19. Anyone can write a desktop entry, or give a file such a name.
@@ -342,24 +377,46 @@ fn what_is_not_installed_or_has_no_data_is_no_application() {
     assert_eq!(found.everything_else(), 8);
 }
 
-/// Each of these would otherwise be the home folder, or one that every application uses.
+/// Each of these would otherwise be the home folder, or one that many applications use.
 #[test]
 fn a_folder_that_holds_everything_is_nobodys() {
     let fixture = Fixture::new();
-    for name in ["config", "local", "cache", "fonts"] {
+    let shared = [
+        ".local/share/applications",
+        ".local/share/fonts",
+        ".local/share/icons",
+        ".local/share/themes",
+        ".local/share/wallpapers",
+        ".config/autostart",
+        ".fonts",
+        ".icons",
+        ".themes",
+    ];
+    for name in ["config", "local", "cache", "applications", "fonts", "icons", "themes", "wallpapers", "autostart"] {
         fixture.program(&format!("home/bin/{name}"), 1);
     }
-    fixture.program("home/bin/odd", 1);
-    fixture.entry("odd", "Exec=odd\nName=\nStartupWMClass=..");
-    fixture.program("home/bin/strange", 1);
-    fixture.entry("strange", "Exec=strange\nName=.\nStartupWMClass=other/");
-    let folders = [".config/other", ".local/share/other", ".cache/other", "documents", ".local/share/fonts"];
-    for folder in folders {
+    for (name, entry) in [("odd", "Name=\nStartupWMClass=.."), ("strange", "Name=.\nStartupWMClass=other/")] {
+        fixture.program(&format!("home/bin/{name}"), 1);
+        fixture.entry(name, &format!("Exec={name}\n{entry}"));
+    }
+    fixture.program("home/bin/notes", 1);
+    fixture.entry("notes", "Exec=notes\nStartupWMClass=Electron");
+    let others = [".config/other", ".config/Electron", ".local/share/other", ".cache/other", "documents"];
+    for folder in shared.iter().chain(&others) {
         fixture.fill(&format!("home/{folder}/file"), 1);
     }
     let found = fixture.on_linux();
     assert_eq!(found.applications(), [""; 0]);
-    assert_eq!(found.everything_else(), 11);
+    assert_eq!(found.everything_else(), 12 + 14);
+}
+
+#[test]
+fn the_folder_that_a_shared_one_links_to_is_nobodys() {
+    let fixture = Fixture::new();
+    fixture.program("home/bin/settings", 1);
+    fixture.fill("home/.settings/config/other/file", 2);
+    fixture.link("home/.config", "home/.settings/config");
+    assert_eq!(fixture.on_linux().applications(), [""; 0]);
 }
 
 #[test]
@@ -458,7 +515,8 @@ fn t3_code_owns_neither_worktrees_nor_scratch_folders() {
     let found = fixture.on_linux();
     assert_eq!(found.applications(), ["t3"]);
     assert_eq!(found.names("t3")[0], "T3 Code");
-    assert_eq!(found.sizes("t3"), ["program:itself: 2", "program:known: 18", "data:known: 5", "cache:known: 72"]);
+    assert!(found.names("t3")[1].starts_with("Program, in a folder of this application: "));
+    assert_eq!(found.sizes("t3"), ["program:itself: 1", "program:known: 19", "data:known: 5", "cache:known: 72"]);
     assert_eq!(found.sizes("dev/app"), ["worktree:home/.t3/worktrees/app/side: 2"]);
     assert_eq!(found.large_folders(), ["home/.t3/scratch/first conversation", "home/.t3/scratch/second conversation"]);
     assert_eq!(found.everything_else(), 32);
@@ -504,9 +562,11 @@ fn a_bundle_owns_the_folders_with_its_identifier() {
     for bundle in found.applications() {
         assert_eq!(found.sizes(&bundle), ["program:itself: 1", "data:identifier: 22", "cache:identifier: 8"]);
     }
-    let editor = fixture.path("home/Applications/Editor.app").display().to_string();
     let data = "Data, named by its bundle identifier";
-    assert_eq!(found.names(&editor), ["Editor", "Program", data, "Cache, named by its bundle identifier"]);
+    assert_eq!(
+        found.names("home/Applications/Editor.app"),
+        ["Editor", "Program", data, "Cache, named by its bundle identifier"]
+    );
     assert_eq!(found.everything_else(), 3);
 }
 
@@ -559,11 +619,21 @@ fn t3_code_for_the_desktop_is_the_same_application() {
     fixture.fill("home/.cache/t3code/file", 8);
     let found = fixture.on_linux();
     assert_eq!(found.applications(), ["t3"]);
-    assert_eq!(found.sizes("t3"), ["data:known: 6", "cache:known: 8"]);
+    assert_eq!(found.sizes("t3"), ["program:installed: 1", "data:known: 6", "cache:known: 8"]);
     fixture.program("home/.local/bin/t3", 1);
     let found = fixture.on_linux();
     assert_eq!(found.applications(), ["t3"]);
-    assert_eq!(found.sizes("t3"), ["program:itself: 1", "data:known: 6", "cache:known: 8"]);
+    assert_eq!(found.sizes("t3"), ["program:itself: 1", "program:installed: 1", "data:known: 6", "cache:known: 8"]);
+}
+
+/// Its command is installed separately, and can be anywhere.
+#[test]
+fn t3_code_can_have_only_its_service() {
+    let fixture = Fixture::new();
+    fixture.program("home/.t3/runtime/versions/1/t3", 1);
+    fixture.service("t3code", "%h/.t3/runtime/versions/1/t3 serve");
+    fixture.fill("home/.t3/userdata/file", 2);
+    assert_eq!(fixture.on_linux().sizes("t3"), ["program:known: 1", "data:known: 2"]);
 }
 
 #[test]

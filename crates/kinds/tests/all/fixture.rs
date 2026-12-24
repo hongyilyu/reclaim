@@ -9,6 +9,7 @@ use std::{
 };
 
 use reclaim_core::{Kind, Options, Part, Scan, Unit, scan};
+use reclaim_kinds::applications::{OnLinux, OnMacos};
 use tempfile::TempDir;
 
 pub const MIB: u64 = 1 << 20;
@@ -118,8 +119,23 @@ impl Fixture {
         self.fill(&format!("{folder}/debug/program"), mib);
     }
 
+    /// Scans with the kinds of this system. What is installed on this machine doesn't count.
     pub fn scan(&self) -> Found {
-        self.scan_folder("", reclaim_kinds::ALL)
+        if cfg!(target_os = "macos") { self.on_macos() } else { self.on_linux() }
+    }
+
+    pub fn on_linux(&self) -> Found {
+        self.scan_with(&OnLinux { root: self.root.to_str().unwrap() })
+    }
+
+    pub fn on_macos(&self) -> Found {
+        self.scan_with(&OnMacos { root: self.root.to_str().unwrap() })
+    }
+
+    /// Scans with this kind in place of the one that finds applications of the real system.
+    pub fn scan_with(&self, applications: &dyn Kind) -> Found {
+        let others = reclaim_kinds::ALL.iter().filter(|kind| kind.name() != applications.name()).copied();
+        self.scan_folder("", &others.chain([applications]).collect::<Vec<_>>())
     }
 
     pub fn scan_folder(&self, folder: &str, kinds: &[&dyn Kind]) -> Found {

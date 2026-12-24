@@ -101,8 +101,9 @@ fn descriptions(folders: &[PathBuf], extension: &str, group: &str, command: &str
         let settings = settings(&file, group)?;
         let program = started_by(settings.get(command)?, places)?;
         let id = file.file_stem()?.to_str()?.to_owned();
-        let last = id.rsplit('.').next()?;
-        let is_called_so = |file: &Path| file.file_name().is_some_and(|name| name.eq_ignore_ascii_case(last));
+        let ids = [id.as_str(), id.rsplit('.').next()?];
+        let is_called_so =
+            |file: &Path| file.file_name().is_some_and(|name| ids.iter().any(|id| name.eq_ignore_ascii_case(id)));
         let is_about_program = is_called_so(&program)
             || program.canonicalize().is_ok_and(|program| is_called_so(&program))
             || known(program.file_name()?.to_str()?).is_some();
@@ -115,39 +116,35 @@ fn application(name: &str, starts: Starts, places: &Places) -> Application {
     // Names come from files that anyone can write, and end up in a terminal.
     let title = text(Path::new(starts.title.as_deref().unwrap_or(name)));
     let mut application = Application::new(text(Path::new(name)), title, None);
+    let names = starts.names.iter().map(|name| (Evidence::EntryName, name.as_str()));
+    let names: Vec<_> =
+        [(Evidence::ProgramName, name)].into_iter().chain(names).filter(|(_, name)| is_name(name)).collect();
     if let Some(known) = known(name) {
         application.add_known(known, places);
     } else {
-        let names = starts.names.iter().map(|name| (Evidence::EntryName, name.as_str()));
-        let names = [(Evidence::ProgramName, name)].into_iter().chain(names);
-        for (evidence, name) in names.filter(|(_, name)| is_name(name)) {
+        for (evidence, name) in &names {
             for (role, place) in XDG {
-                application.add(role, evidence, places.find(Path::new(place).join(name), Metadata::is_dir));
+                application.add(role, *evidence, places.find(Path::new(place).join(name), Metadata::is_dir));
             }
-            application.add(Role::Data, evidence, places.find(format!(".{name}"), Metadata::is_dir));
+            application.add(Role::Data, *evidence, places.find(format!(".{name}"), Metadata::is_dir));
         }
     }
+    let bins = places.folders(USERS_BIN, SYSTEMS_BIN);
+    let installed = places.folders(&[], INSTALLED);
+    let installed: Vec<_> = installed.iter().flat_map(|place| names.iter().map(|(_, name)| place.join(name))).collect();
     for file in starts.files.iter().filter_map(|file| file.canonicalize().ok()) {
-        add_program(&mut application, file, name, places);
+        let folder = installed.iter().find(|folder| file.starts_with(folder) && is_on_disk_of_home(folder, places));
+        application.add(Role::Program, Evidence::Installed, folder.and_then(|folder| places.resolve(folder)));
+        // Anywhere but in a `bin` folder, a claim on the file would take apart a folder of the user, or
+        // of the tool that installed the program.
+        let is_in_bin = bins.iter().any(|bin| file.parent() == Some(bin));
+        if is_in_bin && is_on_disk_of_home(&file, places) && places.resolve(&file).is_some() {
+            application.add(Role::Program, Evidence::Itself, Some(file));
+        } else {
+            application.unclaimed.insert(file);
+        }
     }
     application
-}
-
-/// Claims a program that is in a `bin` folder, in a folder of the application, or installed in a folder
-/// with its name. Anywhere else it is in a folder of the user, or of the tool that installed it, and a
-/// claim in there would take that folder apart.
-fn add_program(application: &mut Application, file: PathBuf, name: &str, places: &Places) {
-    let is_in_bin = places.folders(USERS_BIN, SYSTEMS_BIN).iter().any(|bin| file.parent() == Some(bin));
-    let is_in_own_folder = application.owns.iter().any(|(.., folder)| file.starts_with(folder));
-    let installed = places.folders(&[], INSTALLED).into_iter().map(|folder| folder.join(name));
-    let installed = installed.into_iter().find(|folder| file.starts_with(folder));
-    let is_own = is_in_bin || is_in_own_folder || installed.is_some();
-    if is_own && is_on_disk_of_home(&file, places) && places.resolve(&file).is_some() {
-        application.add(Role::Program, Evidence::Installed, installed);
-        application.add(Role::Program, Evidence::Itself, Some(file));
-    } else {
-        application.not_counted.insert(file);
-    }
 }
 
 /// The scan leaves out any other disk. Often the home folder has one of its own.
@@ -164,8 +161,11 @@ fn started_by(command: &str, places: &Places) -> Option<PathBuf> {
         Some(quoted) => quoted.split('"').next()?,
         None => command.split_whitespace().next()?,
     };
-    // An absolute path replaces the folder.
-    places.folders(USERS_BIN, SYSTEMS_BIN).iter().map(|bin| bin.join(first)).find(|file| is_program(file))
+    let files = match first.starts_with('/') {
+        true => vec![PathBuf::from(first)],
+        false => places.folders(USERS_BIN, SYSTEMS_BIN).iter().map(|bin| bin.join(first)).collect(),
+    };
+    files.into_iter().find(|file| is_program(file))
 }
 
 fn is_program(file: &Path) -> bool {
