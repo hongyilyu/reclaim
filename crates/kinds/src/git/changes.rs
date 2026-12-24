@@ -59,7 +59,7 @@ impl Version {
     }
 }
 
-impl Objects {
+impl Objects<'_> {
     /// How the files of two commits differ.
     pub(super) fn difference(&self, from: &str, to: &str) -> Result<Vec<Change>, GitError> {
         let steps = read_steps(&self.ask_for_bytes(&[&DIFF[..], &[from, to]].concat(), Vec::new())?)?;

@@ -105,7 +105,6 @@ impl GitProjects {
         let owned: Vec<_> =
             projects.iter().flat_map(Repository::folders).map(Path::to_path_buf).chain(caches).collect();
         let tools = Tools::new();
-        // Nobody sees what a stopped scan has found, and the app doesn't wait long for it to end.
         let not_cancelled = projects.into_par_iter().filter(|_| !disk.is_cancelled());
         let units = not_cancelled.map(|project| unit(project, &tools, disk));
         units.collect::<Vec<_>>().into_iter().chain(lone_worktrees(disk, &owned)).collect()
@@ -123,7 +122,8 @@ fn find_submodules(repository: &mut Repository, disk: &Disk) {
 
 /// Whether the checkout around the one in this folder has it as a submodule.
 fn is_submodule(checkout: &Path, disk: &Disk) -> bool {
-    let Some(around) = checkout_around(checkout) else { return false };
+    // This asks Git for each checkout, and there can be many.
+    let Some(around) = checkout_around(checkout).filter(|_| !disk.is_cancelled()) else { return false };
     has_submodule(&around, checkout).unwrap_or_else(|error| {
         let effect = "so submodules may count as repositories of their own";
         disk.warn(Some(&around.path.join(".gitmodules")), &format!("Git can't read this file, {effect}: {error}"));
@@ -151,7 +151,7 @@ fn is_project(repository: &Repository, identities: Option<&[String]>, disk: &Dis
             return Ok(false);
         }
         let committed = iter::once_with(|| has_commit_by(repository, identities));
-        any(committed.chain(iter::once_with(|| Ok(remotes.are_on_a_network && has_edits(repository)?))))
+        any(committed.chain(iter::once_with(|| Ok(remotes.are_on_a_network && has_edits(repository, disk)?))))
     };
     holds_own_work().unwrap_or_else(|error: GitError| {
         disk.warn(

@@ -26,13 +26,19 @@ pub(crate) enum GitError {
     System(#[from] io::Error),
     #[error("{0}")]
     Failed(String),
-    /// The app has a limit of its own, and this says what was too much.
+    /// The app didn't go on asking, and this says why.
     #[error("{0}")]
     Stopped(&'static str),
     #[error("its index can't be read")]
     DamagedIndex,
     #[error("Git would change it by reading its index, which is split or sparse")]
     UnsafeIndex,
+}
+
+/// Fails once the scan is stopped. Nobody sees what it finds after that, and the user waits for it to end. So whatever
+/// can take long asks this again and again.
+pub(crate) fn go_on(disk: &Disk) -> Result<(), GitError> {
+    if disk.is_cancelled() { Err(GitError::Stopped("the scan was stopped")) } else { Ok(()) }
 }
 
 /// Says that a question has no answer and why, on one line.

@@ -2,15 +2,17 @@
 
 use std::{ffi::OsStr, io, os::unix::ffi::OsStrExt};
 
+use reclaim_core::Disk;
+
 use super::{
-    command::{GitError, any, entries, git},
+    command::{GitError, any, entries, git, go_on},
     index::has_index,
     repository::{Checkout, Repository},
 };
 
 /// Whether a tracked file differs from the last commit in any checkout.
-pub(crate) fn has_edits(repository: &Repository) -> Result<bool, GitError> {
-    any(repository.checkouts.iter().map(is_edited))
+pub(crate) fn has_edits(repository: &Repository, disk: &Disk) -> Result<bool, GitError> {
+    any(repository.checkouts.iter().map(|checkout| go_on(disk).and_then(|()| is_edited(checkout))))
 }
 
 fn is_edited(checkout: &Checkout) -> Result<bool, GitError> {

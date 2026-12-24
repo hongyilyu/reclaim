@@ -10,7 +10,7 @@ use rayon::prelude::*;
 use reclaim_core::{Disk, Finding, Noun, Part, Rank, text};
 
 use super::{
-    command::{GitError, ask, no_answer},
+    command::{GitError, ask, go_on, no_answer},
     contents::{hidden_edits, hidden_losses, known_losses},
     github::{GitHub, PullRequest, State},
     landed::{Judge, Verdict},
@@ -47,7 +47,7 @@ impl Tools {
         if refs.commits.iter().any(|commit| commit.len() > 40) {
             return Err("Its commits have SHA-256 names, and the app can't compare those".to_owned());
         }
-        let objects = self.scratch.as_ref().map_err(Clone::clone)?.objects(&repository.git_folder);
+        let objects = self.scratch.as_ref().map_err(Clone::clone)?.objects(&repository.git_folder, disk);
         let defaults = if repository.git_folder.join("shallow").exists() {
             Err("Only the latest part of the history is on this disk, so the app can't compare it")
         } else if !refs.defaults.is_empty() {
@@ -57,7 +57,7 @@ impl Tools {
         } else {
             Err("The app can't tell which branch is the default one")
         };
-        Ok(Judge { objects, defaults, disk })
+        Ok(Judge { objects, defaults })
     }
 }
 
@@ -124,7 +124,6 @@ pub(crate) fn examine(repository: &Repository, tools: &Tools, disk: &Disk) -> Kn
     Known { branches: branches.collect(), checkouts }
 }
 
-const STOPPED: &str = "The scan was stopped";
 const UNKNOWN: &str = "The app can't tell whether clearing this would lose commits";
 
 /// The last commit of a branch or of a checkout.
@@ -163,7 +162,6 @@ impl Examined<'_> {
                     if is_certain { "It is the default branch" } else { "It can be the default branch" }.to_owned(),
                 )
             }
-            _ if self.disk.is_cancelled() => Verdict::Unclear(STOPPED.to_owned()),
             Ok(judge) => judge.judge(&tip.commit, tip.log),
             Err(reason) => Verdict::Unclear(reason.clone()),
         });
@@ -248,7 +246,8 @@ impl Examined<'_> {
         losses.splice(0..0, lost_tip);
         if tip.is_some_and(|(_, about)| about.is_finished()) && losses.is_empty() {
             losses.extend(
-                hidden_edits(worktree).unwrap_or_else(|error| Some(no_answer("whether it has other changes", &error))),
+                hidden_edits(worktree, self.disk)
+                    .unwrap_or_else(|error| Some(no_answer("whether it has other changes", &error))),
             );
             if losses.is_empty() {
                 reasons.push("Every file in it is in Git, is a copy or a link, or grows back".to_owned());
@@ -268,18 +267,17 @@ fn find_losses(
     disk: &Disk,
     lost: impl Fn(&HashSet<String>) -> Option<String>,
 ) -> Vec<String> {
+    if let Err(error) = go_on(disk) {
+        return vec![no_answer("what clearing it would lose", &error)];
+    }
     let mut losses = known_losses(worktree);
     losses.extend(match private::named_by(worktree) {
         Ok(named) => lost(&named),
         Err(problem) => Some(unreadable(&problem)),
     });
-    // This goes through all of it.
-    losses.extend(if disk.is_cancelled() {
-        vec![STOPPED.to_owned()]
-    } else {
-        let main = repository.checkouts.iter().find(|checkout| !checkout.is_linked);
-        hidden_losses(worktree, main).unwrap_or_else(|error| vec![no_answer("whether it has other files", &error)])
-    });
+    let main = repository.checkouts.iter().find(|checkout| !checkout.is_linked);
+    let hidden = hidden_losses(worktree, main, disk);
+    losses.extend(hidden.unwrap_or_else(|error| vec![no_answer("whether it has other files", &error)]));
     losses
 }
 

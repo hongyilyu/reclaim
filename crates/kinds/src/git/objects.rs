@@ -8,9 +8,10 @@ use std::{
     process::Command,
 };
 
+use reclaim_core::Disk;
 use tempfile::TempDir;
 
-use super::command::{GitError, answer, prepare};
+use super::command::{GitError, answer, go_on, prepare};
 
 /// An empty repository in a temporary folder that borrows the objects of the real ones. The settings and
 /// attributes of a real repository have no effect in it, and neither do its replaced objects. Nothing that
@@ -20,9 +21,10 @@ use super::command::{GitError, answer, prepare};
 pub(crate) struct Scratch(TempDir);
 
 /// The objects of one real repository.
-pub(crate) struct Objects {
+pub(crate) struct Objects<'a> {
     folder: PathBuf,
     borrowed: OsString,
+    disk: &'a Disk<'a>,
 }
 
 impl Scratch {
@@ -36,25 +38,27 @@ impl Scratch {
         Ok(Self(folder))
     }
 
-    pub(crate) fn objects(&self, git_folder: &Path) -> Objects {
+    pub(crate) fn objects<'a>(&self, git_folder: &Path, disk: &'a Disk) -> Objects<'a> {
         let borrowed = OsString::from_vec(quoted(git_folder.join("objects").as_os_str().as_bytes()));
-        Objects { folder: self.0.path().to_path_buf(), borrowed }
+        Objects { folder: self.0.path().to_path_buf(), borrowed, disk }
     }
 }
 
-impl Objects {
+impl Objects<'_> {
     pub(crate) fn ask(&self, arguments: &[&str]) -> Result<String, GitError> {
         self.ask_about(arguments, String::new())
     }
 
     /// The same with input. The answer is only ids, numbers and text that was read as such.
     pub(crate) fn ask_about(&self, arguments: &[&str], input: String) -> Result<String, GitError> {
-        let output = answer(self.command().args(arguments), input.into_bytes())?;
+        let output = self.ask_for_bytes(arguments, input.into_bytes())?;
         Ok(String::from_utf8_lossy(&output).into_owned())
     }
 
     /// The same without reading the answer as text, because it has paths in it.
     pub(crate) fn ask_for_bytes<S: AsRef<OsStr>>(&self, arguments: &[S], input: Vec<u8>) -> Result<Vec<u8>, GitError> {
+        // Whatever compares work asks many times, and this ends it.
+        go_on(self.disk)?;
         answer(self.command().args(arguments), input)
     }
 

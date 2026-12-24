@@ -55,7 +55,7 @@ pub(super) enum Found {
     Unclear(String),
 }
 
-impl Objects {
+impl Objects<'_> {
     pub(super) fn find_work(&self, default: &DefaultBranch, tip: &str, log: Option<&Log>) -> Result<Found, GitError> {
         let name = &default.name;
         let unclear = |reason: String| Ok(Found::Unclear(reason));
