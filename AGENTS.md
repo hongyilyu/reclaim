@@ -20,7 +20,7 @@ A GPUI desktop app for macOS and Linux that shows disk space as projects, applic
 
 - `cargo test` runs all tests. Tests for clones need the `target` folder on a file system that can clone, such as XFS, and fail elsewhere. They can't run as root. Tests for large folders reserve space there, so keep 40 GB free. Some need a `/dev/shm` in memory, as Linux has it, and `TMPDIR` somewhere else. Some tests only exist on Linux, and none has run on a Mac.
 - `cargo clippy --all-targets -- -D warnings` and `cargo fmt --check` must pass.
-- The same `cargo clippy` command with `--target aarch64-apple-darwin` type-checks everything for macOS.
+- `cargo clippy --workspace --exclude reclaim-screen --all-targets --target aarch64-apple-darwin -- -D warnings` type-checks everything but the screen for macOS. GPUI only builds for macOS on a Mac.
 - `cargo run --release -- scan` scans the disk that holds the home folder. Add a folder to scan only that, `--parts` to list parts, `--json` for everything, and `--select KEY` to ask what clearing something frees.
 - `cargo run --example sample` opens the screen on a made-up disk. It can't remove a real file.
 - `cargo test -p reclaim-screen` tests the screen without a display.
