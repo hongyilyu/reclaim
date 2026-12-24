@@ -3,12 +3,11 @@
 use std::{
     collections::BTreeMap,
     ffi::OsStr,
-    fs,
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
 };
 
-use reclaim_core::Disk;
+use reclaim_core::{Disk, read_small_file};
 
 /// A repository, which is one Git folder and any number of checkouts.
 pub(crate) struct Repository {
@@ -66,21 +65,28 @@ pub(crate) fn find_repositories(disk: &Disk) -> Vec<Repository> {
 }
 
 /// Follows a `.git` folder, or a `.git` file as worktrees have, to the repository's Git folder.
-/// Returns nothing if that is gone.
+/// Returns nothing if that is gone, or if this is a copy of a worktree that is still there.
 fn read_checkout(dot_git: &Path) -> Option<(PathBuf, Checkout)> {
     let path = dot_git.parent()?;
     let own = if dot_git.is_dir() { dot_git.to_path_buf() } else { path.join(read_path(dot_git, b"gitdir: ")?) };
     let own = own.canonicalize().ok()?;
     let shared = read_path(&own.join("commondir"), b"");
     let is_linked = shared.is_some();
+    let original = read_path(&own.join("gitdir"), b"").and_then(|file| own.join(file).canonicalize().ok());
+    if original.is_some_and(|original| dot_git.canonicalize().is_ok_and(|dot_git| dot_git != original)) {
+        return None;
+    }
     let shared = shared.map_or(Some(own.clone()), |shared| own.join(shared).canonicalize().ok())?;
     let checkout = Checkout { path: path.to_path_buf(), git_folder: own, is_linked, build_output: BTreeMap::new() };
     is_git_folder(&shared).then_some((shared, checkout))
 }
 
 fn read_path(file: &Path, prefix: &[u8]) -> Option<PathBuf> {
-    let text = fs::read(file).ok()?;
-    Some(PathBuf::from(OsStr::from_bytes(text.strip_prefix(prefix)?.trim_ascii_end())))
+    let text = read_small_file(file)?;
+    let path = text.strip_prefix(prefix)?;
+    // A name can end in a space, so only the end of the line goes.
+    let end = path.iter().rposition(|byte| !b"\r\n".contains(byte))?;
+    Some(PathBuf::from(OsStr::from_bytes(&path[..=end])))
 }
 
 fn is_git_folder(folder: &Path) -> bool {

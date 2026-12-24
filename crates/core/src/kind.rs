@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{Mutex, PoisonError},
 };
@@ -66,7 +66,8 @@ pub struct Part {
     pub finding: Option<Finding>,
 }
 
-/// The order in which parts get bytes that several of them hold.
+/// The order in which parts get bytes that several of them hold. A kind that fits none of these adds
+/// its own here.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum Rank {
     /// A package cache.
@@ -75,8 +76,6 @@ pub enum Rank {
     Project,
     /// An application.
     Application,
-    /// Build output outside a project.
-    LooseBuildOutput,
 }
 
 /// What is known about clearing a part.
@@ -90,10 +89,11 @@ pub enum Finding {
     GrowsBack,
 }
 
-/// Something a user can do with the parts they selected.
+/// Something a user can do with what they selected. It names no kind, because the core can offer one
+/// too, for large folders.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Action {
-    /// Identifies the action within its kind.
+    /// Identifies the action among those of whatever offers it.
     pub key: String,
     /// The name to show.
     pub name: String,
@@ -102,7 +102,6 @@ pub struct Action {
 /// One exact change an action would make. The shared runner shows every step and asks before it
 /// makes any of them. That runner doesn't exist yet, so nothing carries out a step today.
 #[derive(Clone, Debug, Eq, PartialEq)]
-#[non_exhaustive]
 pub enum Step {
     /// Remove a folder and everything in it.
     RemoveFolder(PathBuf),
@@ -123,6 +122,7 @@ pub struct Disk<'a> {
     pub(crate) named: HashMap<&'static str, Vec<PathBuf>>,
     pub(crate) progress: &'a Progress,
     pub(crate) set_apart: Mutex<Vec<PathBuf>>,
+    pub(crate) kept_whole: Mutex<HashSet<PathBuf>>,
     pub(crate) warnings: Mutex<Vec<Warning>>,
 }
 
@@ -137,18 +137,26 @@ impl Disk<'_> {
     /// [`Kind::looks_for`].
     #[must_use]
     pub fn named(&self, name: &str) -> &[PathBuf] {
+        debug_assert!(self.named.contains_key(name), "no kind looks for {name}");
         self.named.get(name).map_or(&[], Vec::as_slice)
     }
 
-    /// Takes a folder out of whatever claims the folders around it. If no part claims it, it counts
-    /// as everything else.
+    /// Takes a folder out of whatever claims the folders around it. If no part claims it, nothing owns
+    /// it, and it can be a large folder.
     pub fn set_apart(&self, folder: PathBuf) {
         self.set_apart.lock().unwrap_or_else(PoisonError::into_inner).push(folder);
     }
 
-    /// Adds a warning to the result.
-    pub fn warn(&self, path: Option<&Path>, message: impl Into<String>) {
-        let warning = Warning { path: path.map(Path::to_path_buf), message: message.into() };
+    /// Says that a tool made this folder. If it is large and nothing owns it, the row is about all of
+    /// it, and never about something inside with a name that only the tool knows.
+    pub fn keep_whole(&self, folder: PathBuf) {
+        self.kept_whole.lock().unwrap_or_else(PoisonError::into_inner).insert(folder);
+    }
+
+    /// Adds a warning to the result, on one line.
+    pub fn warn(&self, path: Option<&Path>, message: &str) {
+        let message = message.replace(char::is_control, " ");
+        let warning = Warning { path: path.map(Path::to_path_buf), message };
         self.warnings.lock().unwrap_or_else(PoisonError::into_inner).push(warning);
     }
 

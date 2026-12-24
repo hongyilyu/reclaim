@@ -16,8 +16,12 @@ _Avoid_: plugin, category, provider
 Something inside a unit that is listed in its detail view, such as a worktree, a branch, build output or an application's data.
 _Avoid_: child, component
 
+**Large folder**:
+A folder with a lot of space that no unit owns, such as a scratch folder or what a build left behind. It has a name the user recognizes, and counts only what nothing else owns.
+_Avoid_: junk, leftovers
+
 **Everything else**:
-The space no kind claims. Large single files, such as videos, are shown on their own. Small ones are grouped.
+The space no unit claims, without the large folders and large single files, which are shown on their own.
 _Avoid_: other, misc, unknown
 
 **Language**:
@@ -25,7 +29,7 @@ One programming ecosystem, defined once: where its tools keep their caches, and 
 _Avoid_: toolchain, package manager
 
 **Build output**:
-A folder that its language can recreate, such as `node_modules` or `target`. It is usually inside a project.
+A folder inside a project that its language can recreate, such as `node_modules` or `target`. Outside a project nothing owns it, and it can be a large folder.
 _Avoid_: artifact, junk
 
 **Own**:

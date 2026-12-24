@@ -6,8 +6,9 @@ use std::{
 };
 
 use crate::{
-    Disk, Error, Held, Holder, Kind, Progress, Rank, Unit, Warning,
-    measure::{Claims, measure},
+    Disk, Error, Frees, Held, Holder, Kind, Progress, Rank, Unit, Warning,
+    measure::{Claims, Plan, measure},
+    text,
     walk::{Tree, find_names},
 };
 
@@ -34,8 +35,10 @@ pub struct Scan {
     pub space: Space,
     /// Every unit found, by kind and then by key.
     pub units: Vec<FoundUnit>,
-    /// Files of 1 GB or more that no part claims. They are numbered as holders after the last part.
-    pub large_files: Vec<PathBuf>,
+    /// Folders with 1 GB or more that nothing else owns, by path.
+    pub large_folders: Vec<LargeFolder>,
+    /// Files of 1 GB or more that no part claims, by path.
+    pub large_files: Vec<LargeFile>,
     /// Who holds which bytes. This is the source of every size.
     pub held: Vec<Held>,
     /// What couldn't be read, so its size is unknown.
@@ -61,6 +64,36 @@ impl FoundUnit {
     pub fn holders(&self) -> Range<Holder> {
         self.first..self.first + self.unit.parts.len()
     }
+
+    /// The bytes all its parts own. `sizes` comes from [`Scan::sizes`].
+    #[must_use]
+    pub fn size(&self, sizes: &[u64]) -> u64 {
+        sizes[self.holders()].iter().sum()
+    }
+}
+
+/// A folder that no part claims and that is large. It owns what nothing else does: a project inside
+/// it isn't part of it, and neither is a large file.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LargeFolder {
+    /// Identifies it, and stays the same between scans.
+    pub key: String,
+    /// Where it is.
+    pub path: PathBuf,
+    /// Its number.
+    pub holder: Holder,
+    /// Units with a part inside it, by their place in [`Scan::units`]. Removing the folder would take
+    /// those parts along.
+    pub units_inside: Vec<usize>,
+}
+
+/// A large single file, such as a video.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LargeFile {
+    /// Where it is. A file with several names has the first by path here.
+    pub path: PathBuf,
+    /// Its number.
+    pub holder: Holder,
 }
 
 /// The size of a disk.
@@ -92,22 +125,21 @@ pub struct Freed {
 
 impl Scan {
     /// How many bytes each holder owns, by its number. When several hold the same bytes, the first
-    /// by [`Rank`] owns them, and then the one with the lowest number.
+    /// owns them: a part before a large folder or file, parts by [`Rank`], and then by number.
     #[must_use]
     pub fn sizes(&self) -> Vec<u64> {
         let ranks: Vec<Rank> = self.units.iter().flat_map(|unit| &unit.unit.parts).map(|part| part.rank).collect();
-        let mut sizes = vec![0; ranks.len() + self.large_files.len()];
+        let mut sizes = vec![0; ranks.len() + self.large_folders.len() + self.large_files.len()];
         for held in &self.held {
-            // A large file has no rank, because no part claims it. `None` would come first.
-            let owner = held.holders.iter().min_by_key(|holder| (ranks.get(**holder).is_none(), ranks.get(**holder)));
-            if let Some(owner) = owner {
+            let (parts, others) = held.holders.split_at(held.holders.partition_point(|holder| *holder < ranks.len()));
+            if let Some(owner) = parts.iter().min_by_key(|part| ranks[**part]).or(others.first()) {
                 sizes[*owner] += held.bytes;
             }
         }
         sizes
     }
 
-    /// The bytes no part claims, without the large files.
+    /// What is left of the scanned folder: bytes no part claims, outside large folders and files.
     #[must_use]
     pub fn everything_else(&self) -> u64 {
         self.held.iter().filter(|held| held.holders.is_empty()).map(|held| held.bytes).sum()
@@ -124,14 +156,18 @@ impl Scan {
     #[must_use]
     pub fn frees(&self, selected: &[Holder]) -> Freed {
         let selected: HashSet<_> = selected.iter().collect();
-        let freed = self
-            .held
-            .iter()
-            .filter(|held| !held.elsewhere && held.holders.iter().all(|holder| selected.contains(holder)));
-        freed.fold(Freed { at_least: 0, at_most: 0 }, |freed, held| Freed {
-            at_least: freed.at_least + if held.certain { held.bytes } else { 0 },
-            at_most: freed.at_most + held.bytes,
-        })
+        let mut freed = Freed { at_least: 0, at_most: 0 };
+        for held in self.held.iter().filter(|held| held.holders.iter().all(|holder| selected.contains(holder))) {
+            match held.frees {
+                Frees::Always => {
+                    freed.at_least += held.bytes;
+                    freed.at_most += held.bytes;
+                }
+                Frees::Maybe => freed.at_most += held.bytes,
+                Frees::Never => {}
+            }
+        }
+        freed
     }
 
     fn counted(&self) -> u64 {
@@ -155,9 +191,17 @@ pub fn scan(kinds: &[&dyn Kind], options: &Options, progress: &Arc<Progress>) ->
 
     let names = kinds.iter().flat_map(|kind| kind.looks_for()).collect();
     let named = find_names(&tree, names, options.threads, progress)?;
-    let disk = Disk { home, named, progress, set_apart: Mutex::default(), warnings: Mutex::default() };
+    let disk = Disk {
+        home,
+        named,
+        progress,
+        set_apart: Mutex::default(),
+        kept_whole: Mutex::default(),
+        warnings: Mutex::default(),
+    };
     let mut found = Vec::new();
     for kind in kinds {
+        progress.check()?;
         let mut units = kind.find(&disk);
         units.sort_by(|a, b| a.key.cmp(&b.key));
         found.extend(units.into_iter().map(|unit| FoundUnit { kind: kind.name().to_owned(), unit, first: 0 }));
@@ -165,16 +209,28 @@ pub fn scan(kinds: &[&dyn Kind], options: &Options, progress: &Arc<Progress>) ->
     progress.check()?;
 
     let set_apart = disk.set_apart.into_inner().unwrap_or_else(PoisonError::into_inner);
+    let kept_whole = disk.kept_whole.into_inner().unwrap_or_else(PoisonError::into_inner);
     let (units, claims) = claim(found, set_apart, &tree.root);
     let parts = units.last().map_or(0, |unit| unit.holders().end);
-    let measured = measure(&tree, claims, parts, options.threads, progress)?;
+    let plan = Plan { home: disk.home, claims, parts, kept_whole, threads: options.threads };
+    let measured = measure(&tree, plan, progress)?;
 
+    let large_folder = |(at, path): (usize, PathBuf)| {
+        let is_inside =
+            |unit: &FoundUnit| unit.unit.parts.iter().flat_map(|part| &part.paths).any(|part| part.starts_with(&path));
+        let units_inside = (0..units.len()).filter(|unit| is_inside(&units[*unit])).collect();
+        LargeFolder { key: text(&path), holder: parts + at, units_inside, path }
+    };
+    let large_folders: Vec<_> = measured.large_folders.into_iter().enumerate().map(large_folder).collect();
+    let first_file = parts + large_folders.len();
+    let large_file = |(at, path)| LargeFile { path, holder: first_file + at };
     let mut scan = Scan {
         root: tree.root.clone(),
         is_whole_disk: options.folder.is_none(),
         space: space_of(&tree.root)?,
         units,
-        large_files: measured.large_files,
+        large_folders,
+        large_files: measured.large_files.into_iter().enumerate().map(large_file).collect(),
         held: measured.held,
         unreadable: measured
             .unreadable
@@ -185,7 +241,8 @@ pub fn scan(kinds: &[&dyn Kind], options: &Options, progress: &Arc<Progress>) ->
     };
     if measured.unasked > 0 {
         let files = measured.unasked;
-        let message = format!("{files} files couldn't be asked which space they share, so they are counted in full.");
+        let message =
+            format!("Files that couldn't be asked which space they share: {files}. They are counted in full.");
         scan.warnings.push(Warning { path: None, message });
     }
     let used = scan.space.size.saturating_sub(scan.space.free);

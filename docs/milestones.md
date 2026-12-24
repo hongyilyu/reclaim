@@ -16,13 +16,20 @@ Decision numbers refer to [decisions.md](decisions.md), and trap numbers to [kno
 
 The shared core, and the interface every kind implements. It comes with two real kinds, package caches and a first version of Git projects that only finds them, so the interface is shaped by more than one. A small command-line program prints the result.
 
-- **1a.** `reclaim scan` lists units by size, with everything else, free space, and a row for what couldn't be read or is used by the file system (34). Together they are the size of the disk. That row is a remainder, is never negative, and names the unreadable folders. Exact totals are checked on fixtures, because a live disk changes during a scan.
-- **1b.** Every byte has one owner. A worktree stored in another program's folder counts under its project (11), and a repository a program downloaded for itself isn't a project (13, 31). Build output outside a project counts under its language (32).
+- **1a.** `reclaim scan` lists units, large folders and large files by size, with everything else, free space, and a row for what couldn't be read or is used by the file system (34, 35). Together they are the size of the disk. That row is a remainder, is never negative, and names the unreadable folders. Exact totals are checked on fixtures, because a live disk changes during a scan.
+- **1b.** Every byte has one owner. A worktree stored in another program's folder counts under its project (11), and a repository a program downloaded for itself isn't a project (13, 31). Such repositories, and build output outside a project, count as large folders, or as everything else when they are small (31, 32). They don't count under a language.
 - **1c.** Files shared through hard links or clones are counted once (16, 30, trap 14). The space a selection frees is worked out for the whole selection. It is never promised when a file the scan couldn't check may hold the same bytes (trap 23).
 - **1d.** Node, Rust and Python are each defined once, with caches and build output together (15).
 - **1e.** Adding a kind means one new file and one line that registers it. A test kind in the test suite proves it. It is shaped like an application, with folders in three places, another kind's folder inside one of them, and a part without a folder.
 - **1f.** The interface has a place for actions that return steps (25), even though none exist yet.
 - **1g.** Scanning changes nothing on disk (trap 20), and the traps about sizes have tests.
+- **1h.** A large folder has a name the user recognizes (45). The home folder and those around it are never a row, and neither is a folder that holds projects and a large folder beside them. Tests cover a single large subfolder, two large subfolders, a tagged folder, a worktree inside, and bytes shared with a project.
+
+Unchecked, because it needs a Mac or a disk this machine doesn't have:
+
+- Everything on macOS. The code and its tests are only type-checked for it: clones, the system and data volume as one disk, and leaving iCloud folders alone.
+- On macOS only full clones can be matched. A clone that was partly rewritten is counted in full, and what it frees is "up to". The row for the remainder includes the other volumes of the disk.
+- Subvolumes on btrfs. A scan covers the subvolume with the home folder, and the others are in the remainder.
 
 ## 2. Git projects
 

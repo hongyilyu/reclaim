@@ -87,14 +87,3 @@ fn an_action_returns_steps_and_changes_nothing() {
     assert_eq!(fixture.state(), before);
     assert_eq!(Applications.actions(&[found.part("editor", "data").clone()]), []);
 }
-
-#[test]
-fn the_real_kinds_have_no_actions_yet() {
-    let fixture = fixture();
-    let found = fixture.scan();
-    for unit in &found.scan.units {
-        for kind in reclaim_kinds::ALL {
-            assert_eq!(kind.actions(&unit.unit.parts), []);
-        }
-    }
-}

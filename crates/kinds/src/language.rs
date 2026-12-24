@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use reclaim_core::Disk;
+use reclaim_core::{Disk, read_small_file};
 
 /// One programming ecosystem.
 pub(crate) struct Language {
@@ -90,7 +90,7 @@ const CACHE_TAG_START: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
 
 /// Whether this folder is tagged as a cache.
 pub(crate) fn is_tagged_as_cache(folder: &Path) -> bool {
-    fs::read(folder.join(CACHE_TAG)).is_ok_and(|tag| tag.starts_with(CACHE_TAG_START))
+    read_small_file(&folder.join(CACHE_TAG)).is_some_and(|tag| tag.starts_with(CACHE_TAG_START))
 }
 
 fn next_to_package_json(folder: &Path) -> Option<&Path> {
@@ -99,7 +99,7 @@ fn next_to_package_json(folder: &Path) -> Option<&Path> {
 }
 
 fn tagged_by_cargo(tag: &Path) -> Option<&Path> {
-    let text = fs::read(tag).ok()?;
+    let text = read_small_file(tag)?;
     let by_cargo = text.windows(b"created by cargo".len()).any(|words| words == b"created by cargo");
     (text.starts_with(CACHE_TAG_START) && by_cargo).then(|| tag.parent()).flatten()
 }
@@ -109,7 +109,23 @@ fn tagged_by_cargo(tag: &Path) -> Option<&Path> {
 fn environment_of_a_project(configuration: &Path) -> Option<&Path> {
     const MANIFESTS: [&str; 5] = ["pyproject.toml", "requirements.txt", "setup.py", "setup.cfg", "Pipfile"];
     let environment = configuration.parent()?;
-    MANIFESTS.iter().any(|name| environment.with_file_name(name).is_file()).then_some(environment)
+    let has_manifest = MANIFESTS.iter().any(|name| environment.with_file_name(name).is_file());
+    (configuration.is_file() && has_manifest).then_some(environment)
+}
+
+/// Cargo leaves this file in every folder it builds into, also in one without a cache tag. It doesn't
+/// prove that the folder can be recreated, because Cargo can be told to build into any folder.
+const CARGO_BUILD: &str = ".rustc_info.json";
+
+/// The names to look for before calling [`find_tool_folders`].
+pub(crate) const TOOL_SIGNS: &[&str] = &[CACHE_TAG, CARGO_BUILD];
+
+/// Folders whose insides have names that only a tool knows.
+pub(crate) fn find_tool_folders(disk: &Disk) -> impl Iterator<Item = PathBuf> {
+    let tagged =
+        disk.named(CACHE_TAG).iter().filter_map(|tag| tag.parent()).filter(|folder| is_tagged_as_cache(folder));
+    let built = disk.named(CARGO_BUILD).iter().filter_map(|file| file.parent());
+    tagged.chain(built).map(Path::to_path_buf)
 }
 
 /// The names to look for before calling [`find_build_output`].
@@ -124,7 +140,8 @@ pub(crate) fn cache_folders(disk: &Disk) -> Vec<PathBuf> {
 }
 
 /// Every folder on the disk that a language can recreate, in order, with the language's name. Some
-/// are inside others. What is inside a package cache belongs to the cache and is left out.
+/// are inside others. A repository is never one, whatever its folder is called, and what is inside a
+/// package cache belongs to the cache.
 pub(crate) fn find_build_output(disk: &Disk) -> Vec<(PathBuf, &'static str)> {
     let caches = cache_folders(disk);
     let mut found = Vec::new();
@@ -132,6 +149,7 @@ pub(crate) fn find_build_output(disk: &Disk) -> Vec<(PathBuf, &'static str)> {
         for output in language.build_output {
             let folders = disk.named(output.sign).iter().filter_map(|sign| (output.folder)(sign));
             let folders = folders.filter(|folder| !caches.iter().any(|cache| folder.starts_with(cache)));
+            let folders = folders.filter(|folder| fs::symlink_metadata(folder.join(".git")).is_err());
             found.extend(folders.map(|folder| (folder.to_path_buf(), language.name)));
         }
     }

@@ -13,7 +13,7 @@ use rayon::prelude::*;
 use reclaim_core::{Disk, Finding, Kind, Part, Rank, Unit, text};
 
 use crate::language::{cache_folders, find_build_output, is_tagged_as_cache, signs};
-use command::{has_commit_by, has_edits, identities, remotes};
+use command::{GitError, has_commit_by, has_edits, identities, remotes};
 use repository::{Repository, find_repositories};
 
 pub(crate) struct GitProjects;
@@ -31,7 +31,7 @@ impl Kind for GitProjects {
         let identities = identities(disk.home())
             .inspect_err(|error| {
                 let effect = "so no repository in a hidden folder is shown as a project";
-                disk.warn(None, format!("Git couldn't say who you are, {effect}: {error}"));
+                disk.warn(None, &format!("Git couldn't say who you are, {effect}: {error}"));
             })
             .ok();
         // Cargo keeps repositories in its cache, and they can hold commits by the user.
@@ -65,8 +65,11 @@ fn is_project(repository: &Repository, identities: Option<&[String]>, disk: &Dis
         }
         Ok(has_commit_by(repository, identities)? || (on_a_network && has_edits(repository)?))
     };
-    holds_own_work().unwrap_or_else(|error: String| {
-        disk.warn(Some(place), format!("This repository couldn't be checked, so it isn't shown as a project: {error}"));
+    holds_own_work().unwrap_or_else(|error: GitError| {
+        disk.warn(
+            Some(place),
+            &format!("This repository couldn't be checked, so it isn't shown as a project: {error}"),
+        );
         false
     })
 }
@@ -76,8 +79,9 @@ fn is_on_this_disk(url: &str) -> bool {
     url.starts_with("file://") || url.split_once(':').is_none_or(|(host, _)| host.contains('/'))
 }
 
-/// Gives each folder of build output to the checkout directly around it. A repository inside build
-/// output isn't part of that output, so one that is no project itself is set apart.
+/// Gives each folder of build output to the checkout directly around it. If there is none, nothing owns
+/// it. A repository inside build output isn't part of that output, so one that is no project itself is
+/// set apart.
 fn divide_build_output(projects: &mut [Repository], others: &[Repository], disk: &Disk) {
     enum Place {
         Checkout(usize, usize),
@@ -102,7 +106,7 @@ fn divide_build_output(projects: &mut [Repository], others: &[Repository], disk:
     for (folder, place) in places {
         let outer = folder.ancestors().skip(1).find_map(|folder| around.get(folder));
         match (&place, outer) {
-            (Place::Checkout(..), _) | (Place::BuildOutput(_), None) => {}
+            (Place::Checkout(..), _) => {}
             (Place::OtherRepository, Some(Place::BuildOutput(_))) => disk.set_apart(folder.clone()),
             (Place::BuildOutput(language), Some(Place::Checkout(project_at, checkout_at))) => {
                 let checkout = &mut projects[*project_at].checkouts[*checkout_at];
@@ -110,12 +114,14 @@ fn divide_build_output(projects: &mut [Repository], others: &[Repository], disk:
             }
             _ => continue,
         }
-        around.entry(folder).or_insert(place);
+        around.insert(folder, place);
     }
 }
 
 fn unit(project: Repository) -> Unit {
     let place = project.place().to_path_buf();
+    // The place depends on what was scanned, and this doesn't.
+    let key = text(&project.git_folder);
     let name = |path: &Path| text(path.file_name().map_or(path, Path::new));
     let part = |key, name, paths, finding| Part { key, name, rank: Rank::Project, paths, finding };
 
@@ -129,5 +135,5 @@ fn unit(project: Repository) -> Unit {
             part(format!("build:{language}:{path}"), title, folders, Some(Finding::GrowsBack))
         }));
     }
-    Unit { key: text(&place), name: name(&place), place: Some(place), parts }
+    Unit { key, name: name(&place), place: Some(place), parts }
 }

@@ -21,6 +21,8 @@ const PATIENCE: Duration = Duration::from_millis(100);
 pub(crate) struct Tree {
     pub(crate) root: PathBuf,
     devices: Vec<u64>,
+    /// A folder that shows other parts of the tree a second time.
+    left_out: Option<&'static Path>,
 }
 
 impl Tree {
@@ -32,10 +34,10 @@ impl Tree {
         if !metadata.is_dir() {
             return Err(Error::NotAFolder(path.to_path_buf()));
         }
-        if fs::read_dir(&root).map_err(unreadable)?.next().is_none() {
+        if is_online_only(&metadata) || fs::read_dir(&root).map_err(unreadable)?.next().is_none() {
             return Err(Error::Empty(path.to_path_buf()));
         }
-        Ok(Self { root, devices: vec![metadata.dev()] })
+        Ok(Self { root, devices: vec![metadata.dev()], left_out: None })
     }
 
     /// The whole disk that holds `folder`.
@@ -44,13 +46,13 @@ impl Tree {
         let device = device_of(folder).map_err(|source| Error::Unreadable { path: folder.to_path_buf(), source })?;
 
         // macOS splits its disk into a system and a data volume, and shows both as one tree from /.
-        if cfg!(target_os = "macos") && device_of(Path::new(DATA_VOLUME)).is_ok_and(|data| data == device) {
+        if cfg!(target_os = "macos") && device_of(Path::new("/System/Volumes/Data")).is_ok_and(|data| data == device) {
             let root = PathBuf::from("/");
             let system = device_of(&root).map_err(|source| Error::Unreadable { path: root.clone(), source })?;
-            return Ok(Self { root, devices: vec![system, device] });
+            return Ok(Self { root, devices: vec![system, device], left_out: Some(Path::new("/System/Volumes")) });
         }
         let root = folder.ancestors().take_while(|path| device_of(path).is_ok_and(|other| other == device)).last();
-        Ok(Self { root: root.unwrap_or(folder).to_path_buf(), devices: vec![device] })
+        Ok(Self { root: root.unwrap_or(folder).to_path_buf(), devices: vec![device], left_out: None })
     }
 
     pub(crate) fn holds(&self, device: u64) -> bool {
@@ -58,17 +60,20 @@ impl Tree {
     }
 
     fn enters(&self, folder: &Path, metadata: &Metadata) -> bool {
-        self.holds(metadata.dev())
-            && !is_online_only(metadata)
-            && !(self.devices.len() > 1 && folder == Path::new(VOLUMES))
+        self.holds(metadata.dev()) && !is_online_only(metadata) && self.left_out != Some(folder)
     }
 }
 
-/// Where macOS shows the volumes of its disk a second time.
-const VOLUMES: &str = "/System/Volumes";
-const DATA_VOLUME: &str = "/System/Volumes/Data";
+/// Reads a small file, such as one that marks a folder. Returns nothing for anything else, because
+/// reading a pipe never ends, and reading a file that is only in iCloud downloads it.
+#[must_use]
+pub fn read_small_file(path: &Path) -> Option<Vec<u8>> {
+    let metadata = fs::metadata(path).ok()?;
+    let is_small_file = metadata.is_file() && metadata.len() <= 64 * 1024 && !is_online_only(&metadata);
+    if is_small_file { fs::read(path).ok() } else { None }
+}
 
-/// Listing an iCloud folder whose contents aren't on this Mac can download them.
+/// Reading something in iCloud that isn't on this Mac can download it.
 #[cfg(target_os = "macos")]
 fn is_online_only(metadata: &Metadata) -> bool {
     const SF_DATALESS: u32 = 0x4000_0000;
@@ -83,22 +88,22 @@ fn is_online_only(_: &Metadata) -> bool {
 type Batch = Vec<Result<Entry, dua_core::Error>>;
 
 /// Walks the tree with several threads. `visit` gets everything in it, and `enter` decides about
-/// each folder that is on the scanned disk.
+/// each folder that is on the scanned disk. A folder is entered before anything in it is visited.
 pub(crate) fn walk(
     tree: &Arc<Tree>,
     options: Options,
     threads: usize,
     progress: &Progress,
     visit: impl Fn(Batch) + Send + Sync + 'static,
-    enter: impl Fn(&Path, io::Result<&Metadata>) -> bool + Send + Sync + 'static,
+    enter: impl Fn(&Entry, &Path, io::Result<&Metadata>) -> bool + Send + Sync + 'static,
 ) -> Result<(), Error> {
     let descend = {
         let tree = Arc::clone(tree);
         move |_: usize, entry: &Entry| {
             let path = entry.path();
             match fs::symlink_metadata(&path) {
-                Ok(metadata) => tree.enters(&path, &metadata) && enter(&path, Ok(&metadata)),
-                Err(error) => enter(&path, Err(error)),
+                Ok(metadata) => tree.enters(&path, &metadata) && enter(entry, &path, Ok(&metadata)),
+                Err(error) => enter(entry, &path, Err(error)),
             }
         }
     };
@@ -124,7 +129,7 @@ pub(crate) fn find_names(
     threads: usize,
     progress: &Arc<Progress>,
 ) -> Result<HashMap<&'static str, Vec<PathBuf>>, Error> {
-    let mut found: HashMap<&'static str, Vec<PathBuf>> = HashMap::new();
+    let mut found: HashMap<_, _> = names.iter().map(|name| (*name, Vec::new())).collect();
     for folder in tree.root.ancestors().skip(1) {
         for name in &names {
             let path = folder.join(name);
@@ -147,9 +152,38 @@ pub(crate) fn find_names(
             }
         }
     };
-    walk(tree, Options::default().skip_metadata(), threads, progress, visit, |_, metadata| metadata.is_ok())?;
+    walk(tree, Options::default().skip_metadata(), threads, progress, visit, |_, _, metadata| metadata.is_ok())?;
 
     let mut found = std::mem::take(&mut *found.lock().unwrap_or_else(PoisonError::into_inner));
     found.values_mut().for_each(|paths| paths.sort_unstable());
     Ok(found)
+}
+
+#[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "a failed step must stop the test")]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_whole_disk_starts_at_the_highest_folder_on_the_same_device() {
+        let folder = tempfile::tempdir().unwrap();
+        let folder = folder.path().canonicalize().unwrap();
+        let tree = Tree::disk_of(&folder).unwrap();
+        let device_of = |path: &Path| fs::metadata(path).unwrap().dev();
+        assert!(folder.starts_with(&tree.root) && tree.holds(device_of(&folder)) && tree.holds(device_of(&tree.root)));
+        assert!(tree.root.parent().is_none_or(|parent| !tree.holds(device_of(parent))));
+    }
+
+    #[test]
+    fn only_small_files_are_read() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = |name: &str| folder.path().join(name);
+        fs::write(path("small"), "text").unwrap();
+        fs::write(path("large"), vec![7; 1 << 20]).unwrap();
+        rustix::fs::mknodat(rustix::fs::CWD, path("pipe"), rustix::fs::FileType::Fifo, 0o600.into(), 0).unwrap();
+        assert_eq!(read_small_file(&path("small")).as_deref(), Some(&b"text"[..]));
+        for name in ["large", "pipe", "missing", "."] {
+            assert_eq!(read_small_file(&path(name)), None, "{name}");
+        }
+    }
 }

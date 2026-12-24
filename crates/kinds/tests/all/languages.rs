@@ -26,7 +26,7 @@ fn the_tools_of_a_language_are_one_unit() {
 }
 
 #[test]
-fn build_output_belongs_to_its_project_and_otherwise_to_its_language() {
+fn build_output_belongs_to_its_project_and_otherwise_to_nobody() {
     let fixture = Fixture::new();
     for folder in ["app", "loose"] {
         fixture.cargo_target(&format!("{folder}/target"), 1);
@@ -44,11 +44,9 @@ fn build_output_belongs_to_its_project_and_otherwise_to_its_language() {
 
     let found = fixture.scan();
     assert_eq!(found.sizes("app"), ["build:Node:app: 22", "build:Python:app: 8", "build:Rust:app: 1"]);
-    assert_eq!(found.sizes("Node"), ["build:loose/node_modules: 6"]);
-    assert_eq!(found.sizes("Python"), ["build:loose/.venv: 8"]);
-    assert_eq!(found.sizes("Rust"), ["build:loose/target: 1"]);
     assert_eq!(found.part("app", "build:Rust:app").finding, Some(Finding::GrowsBack));
-    assert_eq!(found.everything_else(), 0);
+    assert_eq!(found.units("Package caches"), [""; 0]);
+    assert_eq!(found.everything_else(), 6 + 8 + 1);
 }
 
 /// Trap 5.
@@ -70,6 +68,21 @@ fn a_name_alone_does_not_make_build_output() {
     assert_eq!(found.sizes("app"), ["worktree:app: 4"]);
     assert_eq!(found.units("Package caches"), [""; 0]);
     assert_eq!(found.everything_else(), 1);
+}
+
+/// Reading a pipe would wait forever for someone to write to it.
+#[test]
+fn a_sign_that_is_not_a_file_is_ignored() {
+    let fixture = Fixture::new();
+    for (folder, sign) in [("app/target", "CACHEDIR.TAG"), ("app/nested", ".git")] {
+        fixture.fill(&format!("{folder}/file"), 1);
+        let pipe = fixture.path(folder).join(sign);
+        rustix::fs::mknodat(rustix::fs::CWD, pipe, rustix::fs::FileType::Fifo, 0o600.into(), 0).unwrap();
+    }
+    fixture.write("app/requirements.txt", "");
+    fixture.fill("app/.venv/pyvenv.cfg/file", 1);
+    fixture.repository("app", OWNER);
+    assert_eq!(fixture.scan().sizes("app"), ["worktree:app: 3"]);
 }
 
 #[test]

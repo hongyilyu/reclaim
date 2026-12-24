@@ -25,7 +25,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// List projects, package caches and everything else by size. This never changes anything
+    /// List projects, package caches, large folders and everything else by size. This never changes
+    /// anything
     Scan(ScanArguments),
 }
 
@@ -40,7 +41,7 @@ struct ScanArguments {
     #[arg(long)]
     json: bool,
     /// Say what clearing this frees. Repeat it for several, because the answer for all of them
-    /// together isn't the sum. Takes a unit's key, or a part's, as --json prints them
+    /// together isn't the sum. Takes the key of a unit, a part or a large folder, as --json prints it
     #[arg(long, value_name = "KEY")]
     select: Vec<String>,
 }
@@ -55,8 +56,11 @@ fn main() -> Result<()> {
     let scan = scan_with_progress(&options)?;
     eprintln!("Scanned {} in {:.1} s", reclaim_core::text(&scan.root), started.elapsed().as_secs_f64());
 
-    let selection = arguments.select.iter().map(|key| find(&scan, key)).collect::<Result<Vec<_>>>()?.concat();
-    let selection = (!arguments.select.is_empty()).then(|| scan.frees(&selection));
+    let selected: Vec<_> = arguments.select.iter().map(|wanted| (wanted, find(&scan, wanted))).collect();
+    let unknown: Vec<_> =
+        selected.iter().filter(|(_, holders)| holders.is_empty()).map(|(wanted, _)| *wanted).collect();
+    let selection = (!selected.is_empty() && unknown.is_empty())
+        .then(|| scan.frees(&selected.iter().flat_map(|(_, holders)| holders).copied().collect::<Vec<_>>()));
     let mut output = String::new();
     if arguments.json {
         output = serde_json::to_string_pretty(&json::of(&scan, selection))?;
@@ -66,9 +70,14 @@ fn main() -> Result<()> {
     }
     match io::stdout().write_all(output.as_bytes()) {
         // The reader has seen enough, as `head` does.
-        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
-        written => Ok(written?),
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => {}
+        written => written?,
     }
+    // The scan is worth printing all the same, because it took a while and --json lists the keys.
+    if !unknown.is_empty() {
+        bail!("nothing in this scan has the key {unknown:?}. --json lists the keys");
+    }
+    Ok(())
 }
 
 fn scan_with_progress(options: &Options) -> Result<Scan> {
@@ -95,20 +104,28 @@ fn scan_with_progress(options: &Options) -> Result<Scan> {
     })
 }
 
-/// The key of a part, unique in a whole scan.
-fn key(unit: &str, part: &str) -> String {
-    format!("{unit}#{part}")
+/// Stands for a kind in the keys of large folders.
+const LARGE_FOLDERS: &str = "Large folders";
+
+/// A key that is unique in a whole scan. A part's key follows its unit's after a `#`, and so a `#` in
+/// the unit's own key is doubled.
+fn key(kind: &str, unit: &str) -> String {
+    format!("{kind}:{}", unit.replace('#', "##"))
 }
 
-fn find(scan: &Scan, wanted: &str) -> Result<Vec<Holder>> {
-    let mut found = Vec::new();
-    for unit in &scan.units {
-        let parts = unit.holders().zip(&unit.unit.parts);
-        let parts = parts.filter(|(_, part)| unit.unit.key == wanted || key(&unit.unit.key, &part.key) == wanted);
-        found.extend(parts.map(|(holder, _)| holder));
+/// The numbers of everything with this key. Empty if there is nothing.
+fn find(scan: &Scan, wanted: &str) -> Vec<Holder> {
+    for found in &scan.units {
+        let unit = key(&found.kind, &found.unit.key);
+        if unit == wanted {
+            return found.holders().collect();
+        }
+        for (holder, part) in found.holders().zip(&found.unit.parts) {
+            if format!("{unit}#{}", part.key) == wanted {
+                return vec![holder];
+            }
+        }
     }
-    if found.is_empty() {
-        bail!("nothing in this scan has the key {wanted:?}. --json lists the keys");
-    }
-    Ok(found)
+    let folder = scan.large_folders.iter().find(|folder| key(LARGE_FOLDERS, &folder.key) == wanted);
+    folder.map(|folder| folder.holder).into_iter().collect()
 }

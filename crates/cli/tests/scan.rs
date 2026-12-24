@@ -5,7 +5,6 @@ use std::{
     ffi::OsStr,
     fs,
     io::Read,
-    os::unix::{ffi::OsStrExt, fs::PermissionsExt},
     path::Path,
     process::{Command, Output, Stdio},
 };
@@ -13,7 +12,7 @@ use std::{
 use serde_json::Value;
 use tempfile::TempDir;
 
-/// A home folder with 3 MB in the npm cache, 2 MB of them linked into loose build output.
+/// A home folder with 3 MB in the npm cache, 2 MB of them linked into the build output of a project.
 fn home() -> TempDir {
     let home = tempfile::Builder::new().prefix("reclaim-").tempdir().unwrap();
     let write = |path: &str, bytes| {
@@ -26,6 +25,7 @@ fn home() -> TempDir {
     write("app/package.json", 2);
     write("app/node_modules/own", 4_000_000);
     fs::hard_link(home.path().join(".npm/linked"), home.path().join("app/node_modules/linked")).unwrap();
+    make_git_folder(&home.path().join("app/.git"));
     home
 }
 
@@ -62,26 +62,53 @@ fn the_json_has_every_row_and_they_add_up() {
     let rest = number(&scan["everything_else"]) + number(&scan["remainder"]);
     assert_eq!(units + rest + number(&scan["disk"]["free"]), number(&scan["disk"]["size"]));
 
-    let node = &scan["units"][0];
-    assert_eq!((&node["kind"], &node["key"]), (&"Package caches".into(), &"Node".into()));
-    assert_eq!(node["parts"][0]["key"], "Node#cache:npm");
+    let names: Vec<_> = scan["units"].as_array().unwrap().iter().map(|unit| &unit["name"]).collect();
+    assert_eq!(names, ["app", "Node"]);
+    let node = &scan["units"][1];
+    assert_eq!((&node["kind"], &node["key"]), (&"Package caches".into(), &"Package caches:Node".into()));
+    assert_eq!(node["parts"][0]["key"], "Package caches:Node#cache:npm");
     assert_eq!(node["parts"][0]["finding"], "grows_back");
 }
 
 #[test]
 fn a_selection_is_answered_as_a_whole() {
     let home = home();
-    let modules = format!("Node#build:{}", home.path().canonicalize().unwrap().join("app/node_modules").display());
+    let app = home.path().canonicalize().unwrap().join("app").display().to_string();
+    let modules = format!("Git projects:{app}/.git#build:Node:{app}");
     let frees = |keys: &[&str]| {
         let arguments: Vec<_> = keys.iter().flat_map(|key| ["--select", key]).collect();
         json(home.path(), &arguments)["selection"]["at_most"].as_u64().unwrap() / 1_000_000
     };
-    assert_eq!((frees(&["Node#cache:npm"]), frees(&[&modules])), (1, 4));
-    assert_eq!((frees(&["Node#cache:npm", &modules]), frees(&["Node"])), (7, 7));
+    let npm = "Package caches:Node#cache:npm";
+    assert_eq!((frees(&[npm]), frees(&[&modules]), frees(&[npm, &modules])), (1, 4, 7));
+    assert_eq!(frees(&["Package caches:Node"]), 1);
+}
 
-    let unknown = run(home.path(), &["--select", "Nod"]);
-    assert!(!unknown.status.success());
-    assert!(unknown.stdout.is_empty());
+/// A project called `app#history` is not the history of `app`.
+#[test]
+fn a_key_means_one_thing() {
+    let home = home();
+    fs::rename(home.path().join("app/.git"), home.path().join("app/repo")).unwrap();
+    fs::rename(home.path().join("app"), home.path().join("one")).unwrap();
+    make_git_folder(&home.path().join("one/repo#history"));
+    let scan = json(home.path(), &[]);
+    let units = scan["units"].as_array().unwrap();
+    let keys = units.iter().flat_map(|unit| {
+        [&unit["key"]].into_iter().chain(unit["parts"].as_array().unwrap().iter().map(|part| &part["key"]))
+    });
+    let mut keys: Vec<_> = keys.map(Value::to_string).collect();
+    let all = keys.len();
+    keys.sort();
+    keys.dedup();
+    assert_eq!((all, keys.iter().filter(|key| key.contains("repo")).count()), (keys.len(), 4), "{keys:?}");
+}
+
+#[test]
+fn an_unknown_key_is_an_error_after_the_result() {
+    let home = home();
+    let output = run(home.path(), &["--select", "Package caches:Nod"]);
+    assert!(!output.status.success() && String::from_utf8_lossy(&output.stderr).contains("Package caches:Nod"));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("Size of the disk"));
 }
 
 #[test]
@@ -106,14 +133,18 @@ fn without_git_the_scan_works_and_says_so_once() {
     let output = reclaim(home.path(), &path).env("PATH", "").output().unwrap();
     let scan: Value = serde_json::from_slice(&output.stdout).unwrap();
     let names: Vec<_> = scan["units"].as_array().unwrap().iter().map(|unit| unit["name"].as_str().unwrap()).collect();
-    assert!(names.contains(&"visible") && names.len() == 2, "{names:?}");
-    let warnings = scan["warnings"].as_array().unwrap().iter().map(|warning| warning["message"].as_str().unwrap());
-    assert_eq!(warnings.filter(|message| message.contains("Git")).count(), 1);
+    assert!(names.contains(&"visible") && names.len() == 3, "{names:?}");
+    let warnings: Vec<_> = scan["warnings"].as_array().unwrap().iter().map(|warning| &warning["message"]).collect();
+    let about_git = |message: &&&Value| !message.as_str().unwrap().starts_with("Files that couldn't be asked");
+    assert_eq!(warnings.iter().filter(about_git).count(), 1, "{warnings:?}");
 }
 
-/// Trap 19.
+/// Trap 19. macOS doesn't accept such names.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_path_that_is_not_text_reaches_every_output() {
+    use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
+
     let home = home();
     let folder = home.path().join(OsStr::from_bytes(b"closed-\xff"));
     fs::create_dir(&folder).unwrap();
@@ -128,6 +159,18 @@ fn a_path_that_is_not_text_reaches_every_output() {
     let names: Vec<_> = scan["units"].as_array().unwrap().iter().map(|unit| unit["name"].as_str().unwrap()).collect();
     assert!(names.contains(&"project-\\xFE"), "{names:?}");
     assert!(table.contains("closed-\\xFF") && table.contains("project-\\xFE"));
+}
+
+/// A downloaded folder could otherwise forge a row, or hide one.
+#[test]
+fn a_name_can_not_change_what_the_terminal_shows() {
+    let home = home();
+    make_git_folder(&home.path().join("evil\n\x1b[31m  0 B  forged/.git"));
+    for arguments in [&["--parts"][..], &["--json"]] {
+        let output = String::from_utf8(run(home.path(), arguments).stdout).unwrap();
+        assert!(!output.contains('\x1b') && output.contains("[31m  0 B  forged"));
+        assert!(!output.lines().any(|line| line.starts_with("\u{1b}") || line.starts_with("  0 B  forged")));
+    }
 }
 
 /// Trap 18.

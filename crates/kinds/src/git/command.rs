@@ -4,12 +4,24 @@ use std::{
     collections::BTreeSet,
     env,
     ffi::OsStr,
-    fs,
+    fs, io,
     path::{Path, PathBuf},
     process::Command,
 };
 
 use super::repository::Repository;
+
+/// Why Git gave no answer.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum GitError {
+    #[error(transparent)]
+    System(#[from] io::Error),
+    #[error("{0}")]
+    Failed(String),
+    /// Git updates the time of a shared index each time it reads one, and has no setting against it.
+    #[error("its index is split, and Git would change it")]
+    SplitIndex,
+}
 
 /// Runs Git in a folder and returns what it printed. With a `git_folder` it asks that repository, as
 /// if `folder` was its checkout. `settings` override the repository's own.
@@ -18,15 +30,18 @@ fn git<S: AsRef<OsStr>>(
     git_folder: Option<&Path>,
     settings: &[(String, &str)],
     arguments: &[S],
-) -> Result<String, String> {
+) -> Result<String, GitError> {
     let mut command = Command::new("git");
     // Neither the user's settings nor a variable such as GIT_DIR may change the answer.
     for (name, _) in env::vars_os().filter(|(name, _)| name.as_encoded_bytes().starts_with(b"GIT_")) {
         command.env_remove(name);
     }
     command.env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").env("LC_ALL", "C");
-    // Reading must not write the index or download what a partial clone left out.
-    command.env("GIT_OPTIONAL_LOCKS", "0").env("GIT_NO_LAZY_FETCH", "1").env("GIT_TERMINAL_PROMPT", "0");
+    // Reading must not write the index.
+    command.env("GIT_OPTIONAL_LOCKS", "0");
+    // It must not download what a partial clone left out either. Git before 2.45 ignores the first of
+    // these and tries, and then may not use any protocol.
+    command.env("GIT_NO_LAZY_FETCH", "1").env("GIT_ALLOW_PROTOCOL", "none");
     command.env("GIT_CONFIG_COUNT", settings.len().to_string());
     for (at, (key, value)) in settings.iter().enumerate() {
         command.env(format!("GIT_CONFIG_KEY_{at}"), key).env(format!("GIT_CONFIG_VALUE_{at}"), value);
@@ -37,11 +52,11 @@ fn git<S: AsRef<OsStr>>(
         command.env("GIT_DIR", git_folder).env("GIT_WORK_TREE", folder);
     }
 
-    let output = command.args(arguments).current_dir(folder).output().map_err(|error| error.to_string())?;
+    let output = command.args(arguments).current_dir(folder).output()?;
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     } else {
-        Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
+        Err(GitError::Failed(String::from_utf8_lossy(&output.stderr).trim().to_owned()))
     }
 }
 
@@ -53,7 +68,7 @@ fn entries(output: &str) -> impl Iterator<Item = (&str, &str)> {
 /// Every email address the user has set for themselves. A repository can set its own, and a test
 /// repository often does, so only the user's configuration counts. Files it includes under a
 /// condition count whatever the condition is.
-pub(crate) fn identities(home: &Path) -> Result<Vec<String>, String> {
+pub(crate) fn identities(home: &Path) -> Result<Vec<String>, GitError> {
     // Without Git this fails once, and not again for each repository.
     git(home, None, &[], &["version"])?;
     let mut files = vec![home.join(".gitconfig"), home.join(".config/git/config")];
@@ -78,20 +93,23 @@ pub(crate) fn identities(home: &Path) -> Result<Vec<String>, String> {
 }
 
 /// The addresses of a repository's remotes.
-pub(crate) fn remotes(repository: &Repository) -> Result<Vec<String>, String> {
+pub(crate) fn remotes(repository: &Repository) -> Result<Vec<String>, GitError> {
     let output = ask(repository, &["config", "--list", "-z"])?;
     let urls = entries(&output).filter(|(key, _)| key.starts_with("remote.") && key.ends_with(".url"));
     Ok(urls.map(|(_, url)| url.to_owned()).collect())
 }
 
 /// Whether anything in the repository was written or committed by one of these people.
-pub(crate) fn has_commit_by(repository: &Repository, emails: &[String]) -> Result<bool, String> {
+pub(crate) fn has_commit_by(repository: &Repository, emails: &[String]) -> Result<bool, GitError> {
+    if emails.is_empty() {
+        return Ok(false);
+    }
     for role in ["author", "committer"] {
         let mut arguments: Vec<_> = ["rev-list", "--all", "--max-count=1", "--fixed-strings", "--regexp-ignore-case"]
             .map(str::to_owned)
             .to_vec();
         arguments.extend(emails.iter().map(|email| format!("--{role}=<{email}>")));
-        if !emails.is_empty() && !ask(repository, &arguments)?.is_empty() {
+        if !ask(repository, &arguments)?.is_empty() {
             return Ok(true);
         }
     }
@@ -99,12 +117,11 @@ pub(crate) fn has_commit_by(repository: &Repository, emails: &[String]) -> Resul
 }
 
 /// Whether a tracked file differs from the last commit in any checkout.
-pub(crate) fn has_edits(repository: &Repository) -> Result<bool, String> {
+pub(crate) fn has_edits(repository: &Repository) -> Result<bool, GitError> {
     for checkout in &repository.checkouts {
-        // Git updates the time of a shared index each time it reads one, and has no setting against it.
-        let mut files = fs::read_dir(&checkout.git_folder).map_err(|error| error.to_string())?.flatten();
+        let mut files = fs::read_dir(&checkout.git_folder)?.flatten();
         if files.any(|file| file.file_name().as_encoded_bytes().starts_with(b"sharedindex.")) {
-            return Err("its index is split, and Git would change it".to_owned());
+            return Err(GitError::SplitIndex);
         }
         let ask =
             |settings: &[_], arguments: &[_]| git(&checkout.path, Some(&checkout.git_folder), settings, arguments);
@@ -124,6 +141,6 @@ pub(crate) fn has_edits(repository: &Repository) -> Result<bool, String> {
     Ok(false)
 }
 
-fn ask<S: AsRef<OsStr>>(repository: &Repository, arguments: &[S]) -> Result<String, String> {
+fn ask<S: AsRef<OsStr>>(repository: &Repository, arguments: &[S]) -> Result<String, GitError> {
     git(&repository.git_folder, Some(&repository.git_folder), &[], arguments)
 }

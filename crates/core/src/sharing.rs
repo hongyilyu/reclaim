@@ -44,7 +44,7 @@ pub(crate) struct Sharing {
 #[derive(Default)]
 struct Addresses {
     next: u64,
-    of_clones: std::collections::HashMap<(u64, std::num::NonZeroU64), u64>,
+    of_clones: std::collections::HashMap<(u64, std::num::NonZeroU64), Range>,
 }
 
 #[cfg(target_os = "macos")]
@@ -55,11 +55,12 @@ impl Sharing {
 
     pub(crate) fn of(&self, _: &Path, metadata: &Metadata) -> Option<Vec<Range>> {
         let Some(clone) = metadata.clone_id() else { return Some(Vec::new()) };
-        let length = metadata.data_allocated_size();
         let mut addresses = self.addresses.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let next = addresses.next;
-        let start = *addresses.of_clones.entry((metadata.dev(), clone)).or_insert(next);
-        addresses.next = next.max(start + length);
-        Some(vec![(start, length)])
+        let new = (addresses.next, metadata.data_allocated_size());
+        let range = *addresses.of_clones.entry((metadata.dev(), clone)).or_insert(new);
+        if range == new {
+            addresses.next += range.1;
+        }
+        Some(vec![range])
     }
 }

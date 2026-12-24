@@ -3,43 +3,51 @@ use std::{
     fmt::{self, Write},
 };
 
-use reclaim_core::{Freed, Scan, text};
+use reclaim_core::{Finding, Freed, Holder, Part, Scan, text};
 
 pub(crate) fn write(output: &mut String, scan: &Scan, with_parts: bool, selection: Option<Freed>) -> fmt::Result {
     let sizes = scan.sizes();
+    let frees = |holders: &[Holder]| freed(scan.frees(holders));
     let mut rows = Vec::new();
     for found in &scan.units {
-        let size: u64 = sizes[found.holders()].iter().sum();
-        let holders: Vec<_> = found.holders().collect();
+        let size = found.size(&sizes);
         let place = found.unit.place.as_deref().map_or_else(|| found.kind.clone(), text);
-        let mut lines = row(size, &freed(scan.frees(&holders)), &format!("{}  {place}", found.unit.name));
+        let name = format!("{}  {place}", found.unit.name);
+        let mut lines = row(size, &frees(&found.holders().collect::<Vec<_>>()), &name);
         if with_parts {
             for (holder, part) in found.holders().zip(&found.unit.parts) {
-                let paths: Vec<_> = part.paths.iter().map(|path| text(path)).collect();
-                let name = format!("    {}  {}", part.name, paths.join(", "));
-                lines += &row(sizes[holder], &freed(scan.frees(&[holder])), &name);
+                lines += &part_rows(part, sizes[holder], &frees(&[holder]));
             }
         }
         rows.push((size, lines));
     }
-    let parts = sizes.len() - scan.large_files.len();
-    for (path, size) in scan.large_files.iter().zip(&sizes[parts..]) {
-        rows.push((*size, row(*size, "", &format!("Large file  {}", text(path)))));
+    for folder in &scan.large_folders {
+        let names: Vec<_> = folder.units_inside.iter().map(|unit| scan.units[*unit].unit.name.as_str()).collect();
+        let inside = if names.is_empty() { String::new() } else { format!("  (inside: {})", names.join(", ")) };
+        let size = sizes[folder.holder];
+        let name = format!("Large folder  {}{inside}", text(&folder.path));
+        rows.push((size, row(size, &frees(&[folder.holder]), &name)));
+    }
+    // Something else owns all of a large file without a size, such as a cache or the file it is a copy of.
+    for file in scan.large_files.iter().filter(|file| sizes[file.holder] > 0) {
+        let size = sizes[file.holder];
+        rows.push((size, row(size, &frees(&[file.holder]), &format!("Large file  {}", text(&file.path)))));
     }
     rows.sort_by_key(|(size, _)| Reverse(*size));
 
-    writeln!(output, "{:>10}  {:>24}", "Size", "Clearing it frees")?;
+    output.push_str(&format!("{:>10}  {FREES:>24}\n", "Size"));
     output.extend(rows.into_iter().map(|(_, lines)| lines));
-    writeln!(output)?;
+    output.push('\n');
     output.push_str(&row(scan.everything_else(), "", "Everything else"));
     output.push_str(&row(scan.space.free, "", "Free space"));
     let remainder = if scan.is_whole_disk {
-        "Couldn't be read, or used by the file system"
+        "Couldn't be read, on another volume, or used by the file system"
     } else {
         "Outside this folder, couldn't be read, or used by the file system"
     };
     output.push_str(&row(scan.remainder(), "", remainder));
     output.push_str(&row(scan.space.size, "", "Size of the disk"));
+    writeln!(output, "\n\"{FREES}\" is less than the size where something else holds the same files.")?;
 
     if let Some(selection) = selection {
         writeln!(output, "\nClearing the selection frees {}.", freed(selection))?;
@@ -60,8 +68,24 @@ pub(crate) fn write(output: &mut String, scan: &Scan, with_parts: bool, selectio
     Ok(())
 }
 
+const FREES: &str = "Clearing it frees";
+
 fn row(size: u64, frees: &str, name: &str) -> String {
     format!("{:>10}  {frees:>24}  {name}\n", bytes(size))
+}
+
+fn part_rows(part: &Part, size: u64, frees: &str) -> String {
+    let finding = match &part.finding {
+        None => "",
+        Some(Finding::Suggested(_)) => "  (suggested)",
+        Some(Finding::YourCall(_)) => "  (your call)",
+        Some(Finding::GrowsBack) => "  (grows back)",
+    };
+    let mut rows = row(size, frees, &format!("    {}{finding}", part.name));
+    for path in &part.paths {
+        rows += &format!("{:>10}  {:>24}        {}\n", "", "", text(path));
+    }
+    rows
 }
 
 fn freed(freed: Freed) -> String {
@@ -89,4 +113,110 @@ fn bytes(bytes: u64) -> String {
         unit = larger;
     }
     if unit == "B" { format!("{amount} B") } else { format!("{amount:.1} {unit}") }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use reclaim_core::{FoundUnit, Frees, Held, LargeFile, LargeFolder, Rank, Space, Unit, Unreadable, Warning};
+
+    use super::*;
+
+    /// 0 is a project's checkout, 1 its build output, 2 a cache, 3 a large folder and 4 a large file.
+    fn scan() -> Scan {
+        let part = |key: &str, rank, paths: &[&str], finding| Part {
+            key: key.to_owned(),
+            name: key.to_owned(),
+            rank,
+            paths: paths.iter().map(PathBuf::from).collect(),
+            finding,
+        };
+        let unit = |kind: &str, key: &str, place: Option<&str>, first, parts| FoundUnit {
+            kind: kind.to_owned(),
+            unit: Unit { key: key.to_owned(), name: key.to_owned(), place: place.map(PathBuf::from), parts },
+            first,
+        };
+        let held = |holders: &[Holder], frees, megabytes: u64| Held {
+            holders: holders.to_vec(),
+            frees,
+            bytes: megabytes * 1_000_000,
+        };
+        let project = vec![
+            part("checkout", Rank::Project, &["/home/ada/app"], None),
+            part("build", Rank::Project, &["/home/ada/app/a", "/home/ada/app/b"], Some(Finding::GrowsBack)),
+        ];
+        let cache = vec![part("cache", Rank::Cache, &["/home/ada/.npm"], Some(Finding::GrowsBack))];
+        Scan {
+            root: "/".into(),
+            is_whole_disk: true,
+            space: Space { size: 20_000_000_000, free: 5_000_000_000 },
+            units: vec![unit("Git", "app", Some("/home/ada/app"), 0, project), unit("Caches", "Node", None, 2, cache)],
+            large_folders: vec![LargeFolder {
+                key: "/home/ada/scratch".to_owned(),
+                path: "/home/ada/scratch".into(),
+                holder: 3,
+                units_inside: vec![0],
+            }],
+            large_files: vec![LargeFile { path: "/home/ada/video".into(), holder: 4 }],
+            held: vec![
+                held(&[0], Frees::Always, 100),
+                held(&[1], Frees::Always, 200),
+                held(&[1, 2], Frees::Always, 400),
+                held(&[2], Frees::Always, 50),
+                held(&[3], Frees::Always, 2_000),
+                held(&[3], Frees::Maybe, 1_000),
+                held(&[4], Frees::Maybe, 6_000),
+                held(&[], Frees::Never, 700),
+            ],
+            unreadable: vec![Unreadable { path: "/root".into(), reason: "permission denied".to_owned() }],
+            warnings: vec![Warning { path: None, message: "Something to know".to_owned() }],
+        }
+    }
+
+    #[test]
+    fn the_table_is_sorted_and_says_what_is_certain() {
+        let mut table = String::new();
+        let scan = scan();
+        write(&mut table, &scan, true, Some(scan.frees(&[1, 2]))).unwrap_or_default();
+        let expected = "      Size         Clearing it frees
+    6.0 GB              up to 6.0 GB  Large file  /home/ada/video
+    3.0 GB      2.0 GB, up to 3.0 GB  Large folder  /home/ada/scratch  (inside: app)
+  450.0 MB                   50.0 MB  Node  Caches
+  450.0 MB                   50.0 MB      cache  (grows back)
+                                            /home/ada/.npm
+  300.0 MB                  300.0 MB  app  /home/ada/app
+  100.0 MB                  100.0 MB      checkout
+                                            /home/ada/app
+  200.0 MB                  200.0 MB      build  (grows back)
+                                            /home/ada/app/a
+                                            /home/ada/app/b
+
+  700.0 MB                            Everything else
+    5.0 GB                            Free space
+    4.5 GB                            Couldn't be read, on another volume, or used by the file system
+   20.0 GB                            Size of the disk
+
+\"Clearing it frees\" is less than the size where something else holds the same files.
+
+Clearing the selection frees 650.0 MB.
+
+Couldn't be read:
+  /root  (permission denied)
+
+Warnings:
+  Something to know
+";
+        assert_eq!(table, expected, "\n{table}");
+    }
+
+    #[test]
+    fn the_json_is_sorted_and_keeps_both_numbers() {
+        let json = crate::json::of(&scan(), None);
+        let names: Vec<_> = json["units"].as_array().into_iter().flatten().map(|unit| &unit["name"]).collect();
+        assert_eq!(names, ["Node", "app"]);
+        let folder = &json["large_folders"][0];
+        assert_eq!(folder["frees"], serde_json::json!({ "at_least": 2_000_000_000_u64, "at_most": 3_000_000_000_u64 }));
+        assert_eq!(folder["units_inside"][0], json["units"][1]["key"]);
+    }
 }

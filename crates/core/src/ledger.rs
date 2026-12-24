@@ -1,26 +1,44 @@
-//! One table for hard links and clones: bytes by the exact set of parts that hold them.
+//! One table for hard links and clones: bytes by the exact set of holders.
 
 use std::{
     collections::{BTreeMap, HashMap},
     sync::{Mutex, MutexGuard, PoisonError},
 };
 
-/// The number of a part, or of a large single file, within one scan.
+/// The number of a part, a large folder or a large file within one scan.
 pub type Holder = usize;
 
-/// Bytes that the same parts hold together. They are freed when all of the holders are cleared.
+/// Bytes that the same holders hold together.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Held {
-    /// In ascending order. Empty for bytes that no part claims.
+    /// In ascending order. Empty for bytes in everything else.
     pub holders: Vec<Holder>,
-    /// Something that can't be selected holds the bytes too, so they stay whatever is cleared. It
-    /// can be a file no part claims, or one the scan never saw.
-    pub elsewhere: bool,
-    /// Whether these are all the holders. A clone could have another copy in a file the scan
-    /// couldn't check.
-    pub certain: bool,
+    /// What happens to the bytes when all of the holders are cleared.
+    pub frees: Frees,
     /// How many bytes, each counted once.
     pub bytes: u64,
+}
+
+/// Whether clearing everything that is known to hold some bytes frees them.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum Frees {
+    /// Yes. Nothing else holds them.
+    Always,
+    /// Only if a file the scan couldn't check doesn't hold them too. This is so for every clone,
+    /// because the system doesn't say how many copies there are.
+    Maybe,
+    /// No. Something in everything else holds them too, or a file the scan never saw.
+    Never,
+}
+
+/// Who holds a file during the walk, before large folders are known.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) enum Place {
+    Part(Holder),
+    /// The folder it is in, which no part claims, by its number in [`crate::folders::Folders`].
+    Folder(usize),
+    /// Itself, because it is large, numbered as the walk found them.
+    LargeFile(usize),
 }
 
 /// Device and inode number.
@@ -34,8 +52,8 @@ pub(crate) type Range = (u64, u64);
 const ALONE_MEANS_ELSEWHERE: bool = cfg!(target_os = "linux");
 
 struct File {
-    /// Sorted, and `None` stands for a name that no part claims.
-    holders: Vec<Option<Holder>>,
+    /// Sorted.
+    places: Vec<Place>,
     names: u64,
     links: u64,
     allocated: u64,
@@ -59,14 +77,14 @@ impl Ledger {
 
     /// Adds one name of a file. Returns whether it is the first, whose caller then says what the
     /// file shares.
-    pub(crate) fn add_name(&self, id: FileId, holder: Option<Holder>, links: u64, allocated: u64) -> bool {
+    pub(crate) fn add_name(&self, id: FileId, place: Place, links: u64, allocated: u64) -> bool {
         let mut files = self.shard(id);
         let first = !files.contains_key(&id);
         let file =
-            files.entry(id).or_insert(File { holders: Vec::new(), names: 0, links, allocated, shared: Some(vec![]) });
+            files.entry(id).or_insert(File { places: Vec::new(), names: 0, links, allocated, shared: Some(vec![]) });
         file.names += 1;
-        if let Err(at) = file.holders.binary_search(&holder) {
-            file.holders.insert(at, holder);
+        if let Err(at) = file.places.binary_search(&place) {
+            file.places.insert(at, place);
         }
         first
     }
@@ -78,26 +96,23 @@ impl Ledger {
         }
     }
 
-    /// Splits all bytes by who holds them. `unshared` has the bytes of files that share nothing.
-    pub(crate) fn settle(self, unshared: impl IntoIterator<Item = (Option<Holder>, u64)>) -> Vec<Held> {
+    /// Splits the bytes of all its files by who holds them.
+    pub(crate) fn settle(self) -> Table<Place> {
         let mut table = Table::default();
-        for (holder, bytes) in unshared {
-            table.add([holder].iter(), false, true, bytes);
-        }
-
         let mut files = Vec::new();
         let mut edges = Vec::new();
-        for file in self.shards.into_iter().flat_map(|shard| shard.into_inner().unwrap_or_else(PoisonError::into_inner))
-        {
-            let file = file.1;
-            let unseen_name = file.names < file.links;
+        let shards = self.shards.into_iter().map(|shard| shard.into_inner().unwrap_or_else(PoisonError::into_inner));
+        for file in shards.flat_map(HashMap::into_values) {
+            let unless_unseen = |frees| if file.names < file.links { Frees::Never } else { frees };
             match &file.shared {
                 // Its own bytes could be a clone of any other file's.
-                None => table.add(file.holders.iter(), unseen_name, false, file.allocated),
+                None => table.add(file.places.clone(), unless_unseen(Frees::Maybe), file.allocated),
                 Some(ranges) => {
                     let shared = ranges.iter().map(|range| range.1).sum();
-                    table.add(file.holders.iter(), unseen_name, true, file.allocated.saturating_sub(shared));
-                    for &(start, length) in ranges {
+                    let own = file.allocated.saturating_sub(shared);
+                    table.add(file.places.clone(), unless_unseen(Frees::Always), own);
+                    // macOS can report a clone without any data.
+                    for &(start, length) in ranges.iter().filter(|range| range.1 > 0) {
                         edges.push((start, true, files.len()));
                         edges.push((start + length, false, files.len()));
                     }
@@ -107,12 +122,13 @@ impl Ledger {
         }
 
         edges.sort_unstable();
-        let mut active: BTreeMap<Option<Holder>, usize> = BTreeMap::new();
+        let mut active: BTreeMap<Place, usize> = BTreeMap::new();
         let (mut copies, mut unseen_names, mut last) = (0_usize, 0_usize, 0);
         for (at, begins, file) in edges {
             if copies > 0 && at > last {
-                let elsewhere = unseen_names > 0 || (ALONE_MEANS_ELSEWHERE && copies == 1);
-                table.add(active.keys(), elsewhere, false, at - last);
+                let is_elsewhere = unseen_names > 0 || (ALONE_MEANS_ELSEWHERE && copies == 1);
+                let frees = if is_elsewhere { Frees::Never } else { Frees::Maybe };
+                table.add(active.keys().copied().collect(), frees, at - last);
             }
             last = at;
             let file = &files[file];
@@ -120,49 +136,51 @@ impl Ledger {
             if begins {
                 copies += 1;
                 unseen_names += unseen;
-                for holder in &file.holders {
-                    *active.entry(*holder).or_default() += 1;
+                for place in &file.places {
+                    *active.entry(*place).or_default() += 1;
                 }
             } else {
                 copies -= 1;
                 unseen_names -= unseen;
-                for holder in &file.holders {
-                    if let Some(count) = active.get_mut(holder) {
+                for place in &file.places {
+                    if let Some(count) = active.get_mut(place) {
                         *count -= 1;
                         if *count == 0 {
-                            active.remove(holder);
+                            active.remove(place);
                         }
                     }
                 }
             }
         }
-        table.finish()
+        table
     }
 }
 
-#[derive(Default)]
-struct Table(BTreeMap<(Vec<Holder>, bool, bool), u64>);
+/// Bytes by the exact set that holds them, and by whether clearing that set frees them.
+pub(crate) struct Table<T>(BTreeMap<(Vec<T>, Frees), u64>);
 
-impl Table {
-    fn add<'a>(
-        &mut self,
-        holders: impl Iterator<Item = &'a Option<Holder>> + Clone,
-        elsewhere: bool,
-        certain: bool,
-        bytes: u64,
-    ) {
-        if bytes == 0 {
-            return;
+impl<T> Default for Table<T> {
+    fn default() -> Self {
+        Self(BTreeMap::new())
+    }
+}
+
+impl<T: Copy + Ord> Table<T> {
+    /// `holders` is sorted and names each once.
+    pub(crate) fn add(&mut self, holders: Vec<T>, frees: Frees, bytes: u64) {
+        if bytes > 0 {
+            *self.0.entry((holders, frees)).or_default() += bytes;
         }
-        let elsewhere = elsewhere || holders.clone().any(Option::is_none);
-        *self.0.entry((holders.flatten().copied().collect(), elsewhere, certain)).or_default() += bytes;
     }
 
-    fn finish(self) -> Vec<Held> {
-        self.0
-            .into_iter()
-            .map(|((holders, elsewhere, certain), bytes)| Held { holders, elsewhere, certain, bytes })
-            .collect()
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&[T], Frees, u64)> {
+        self.0.iter().map(|((holders, frees), bytes)| (holders.as_slice(), *frees, *bytes))
+    }
+}
+
+impl Table<Holder> {
+    pub(crate) fn into_held(self) -> Vec<Held> {
+        self.0.into_iter().map(|((holders, frees), bytes)| Held { holders, frees, bytes }).collect()
     }
 }
 
@@ -170,21 +188,21 @@ impl Table {
 mod tests {
     use super::*;
 
-    const CACHE: Holder = 0;
-    const PROJECT: Holder = 1;
-    const OTHER: Holder = 2;
+    const CACHE: Place = Place::Part(0);
+    const PROJECT: Place = Place::Part(1);
+    const OTHER: Place = Place::Folder(2);
 
-    fn held(holders: &[Holder], elsewhere: bool, certain: bool, bytes: u64) -> Held {
-        Held { holders: holders.to_vec(), elsewhere, certain, bytes }
-    }
-
-    fn ledger(files: &[(u64, Holder, u64, Option<Vec<Range>>)]) -> Ledger {
+    fn ledger(files: &[(u64, Place, u64, Option<Vec<Range>>)]) -> Ledger {
         let ledger = Ledger::new();
-        for (inode, holder, allocated, shared) in files {
-            assert!(ledger.add_name((1, *inode), Some(*holder), 1, *allocated));
+        for (inode, place, allocated, shared) in files {
+            assert!(ledger.add_name((1, *inode), *place, 1, *allocated));
             ledger.set_shared((1, *inode), shared.clone());
         }
         ledger
+    }
+
+    fn settle(ledger: Ledger) -> Vec<(Vec<Place>, Frees, u64)> {
+        ledger.settle().iter().map(|(places, frees, bytes)| (places.to_vec(), frees, bytes)).collect()
     }
 
     #[test]
@@ -195,11 +213,11 @@ mod tests {
             (3, OTHER, 60, Some(vec![(40, 60)])),
         ]);
         assert_eq!(
-            ledger.settle([]),
+            settle(ledger),
             [
-                held(&[CACHE, PROJECT], false, false, 40),
-                held(&[CACHE, PROJECT, OTHER], false, false, 20),
-                held(&[CACHE, OTHER], false, false, 40),
+                (vec![CACHE, PROJECT], Frees::Maybe, 40),
+                (vec![CACHE, PROJECT, OTHER], Frees::Maybe, 20),
+                (vec![CACHE, OTHER], Frees::Maybe, 40),
             ]
         );
     }
@@ -207,19 +225,26 @@ mod tests {
     #[test]
     fn a_file_that_maps_the_same_range_twice_holds_it_once() {
         let ledger = ledger(&[(1, PROJECT, 200, Some(vec![(0, 100), (0, 100)]))]);
-        assert_eq!(ledger.settle([]), [held(&[PROJECT], false, false, 100)]);
+        assert_eq!(settle(ledger), [(vec![PROJECT], Frees::Maybe, 100)]);
+    }
+
+    #[test]
+    fn a_range_without_bytes_holds_nothing() {
+        let ledger = ledger(&[(1, CACHE, 10, Some(vec![(0, 0)])), (2, PROJECT, 50, Some(vec![(0, 50), (90, 0)]))]);
+        let places: Vec<_> = settle(ledger).into_iter().map(|(places, _, bytes)| (places, bytes)).collect();
+        assert_eq!(places, [(vec![CACHE], 10), (vec![PROJECT], 50)]);
     }
 
     #[test]
     fn a_file_that_could_not_be_asked_is_never_certain() {
-        assert_eq!(ledger(&[(1, PROJECT, 100, None)]).settle([]), [held(&[PROJECT], false, false, 100)]);
+        assert_eq!(settle(ledger(&[(1, PROJECT, 100, None)])), [(vec![PROJECT], Frees::Maybe, 100)]);
     }
 
     #[test]
     fn a_name_the_scan_did_not_see_keeps_the_bytes() {
         let ledger = Ledger::new();
-        assert!(ledger.add_name((1, 1), Some(PROJECT), 3, 100));
-        assert!(!ledger.add_name((1, 1), Some(CACHE), 3, 100));
-        assert_eq!(ledger.settle([]), [held(&[CACHE, PROJECT], true, true, 100)]);
+        assert!(ledger.add_name((1, 1), PROJECT, 3, 100));
+        assert!(!ledger.add_name((1, 1), CACHE, 3, 100));
+        assert_eq!(settle(ledger), [(vec![CACHE, PROJECT], Frees::Never, 100)]);
     }
 }

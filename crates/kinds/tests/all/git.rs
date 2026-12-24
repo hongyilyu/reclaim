@@ -155,6 +155,82 @@ fn a_copied_repository_does_not_take_the_worktrees_of_the_original() {
     assert_eq!(found.sizes("copy"), [""; 0]);
 }
 
+/// Trap 2. Its `.git` file still leads to the project, and Git only knows the original.
+#[test]
+fn a_copied_worktree_is_not_part_of_the_project_and_a_moved_one_is() {
+    let fixture = Fixture::new();
+    fixture.repository("app", OWNER);
+    for name in ["kept", "moved"] {
+        fixture.git("app", &["worktree", "add", "--quiet", "-b", name, &format!("../{name}")]);
+    }
+    fixture.fill("kept/file", 1);
+    fixture.fill("moved/file", 2);
+    fixture.fill("copy/file", 4);
+    fs::copy(fixture.path("kept/.git"), fixture.path("copy/.git")).unwrap();
+    fs::rename(fixture.path("moved"), fixture.path("elsewhere")).unwrap();
+
+    let found = fixture.scan();
+    assert_eq!(found.sizes("app"), ["worktree:elsewhere: 2", "worktree:kept: 1"]);
+    assert_eq!(found.everything_else(), 4);
+}
+
+#[test]
+fn a_worktree_called_like_build_output_is_not_build_output() {
+    let fixture = Fixture::new();
+    fixture.repository("app", OWNER);
+    fixture.write("app/package.json", "{}");
+    fixture.git("app", &["worktree", "add", "--quiet", "-b", "side", "node_modules"]);
+    fixture.fill("app/node_modules/file", 1);
+    let found = fixture.scan();
+    assert_eq!(found.sizes("app"), ["worktree:app/node_modules: 1"]);
+    assert_eq!(found.part("app", "worktree:app/node_modules").finding, None);
+}
+
+#[test]
+fn the_key_of_a_project_does_not_depend_on_what_is_scanned() {
+    let fixture = Fixture::new();
+    fixture.repository("source", OWNER);
+    // Git accepts a name that ends in a space.
+    fixture.git("", &["clone", "--quiet", "--separate-git-dir=history ", "source", "app"]);
+    fixture.git("app", &["worktree", "add", "--quiet", "-b", "side", "../elsewhere/side"]);
+    fixture.fill("elsewhere/side/file", 1);
+    fixture.fill("app/file", 2);
+
+    let keys = |folder| {
+        let found = fixture.scan_folder(folder, reclaim_kinds::ALL);
+        found.scan.units.iter().map(|unit| unit.unit.key.clone()).collect::<Vec<_>>()
+    };
+    let history = fixture.path("history ").display().to_string();
+    assert_eq!(keys("elsewhere"), [history.as_str()]);
+    assert!(keys("").contains(&history));
+    assert_eq!(fixture.scan().sizes("app"), ["worktree:app: 2", "worktree:elsewhere/side: 1"]);
+}
+
+/// Decision 31 leaves the repository out, and it is still worth seeing.
+#[test]
+fn what_a_program_or_a_build_left_is_a_large_folder() {
+    let fixture = Fixture::on_disk();
+    fixture.repository("home/.program/plugins/one", STRANGER);
+    fixture.fill_large("home/.program/plugins/one/assets");
+    // Cargo's output without a cache tag, beside notes in the same folder.
+    fixture.write("home/scratch/2026-01-05-photo-import/notes", "");
+    for profile in ["debug", "release"] {
+        fixture.fill_large(&format!("home/scratch/2026-01-05-photo-import/{profile}/deps"));
+    }
+    fixture.write("home/scratch/2026-01-05-photo-import/.rustc_info.json", "{}");
+    fixture.cargo_target("home/scratch/2026-02-11-parser", 1);
+    for profile in ["debug", "release"] {
+        fixture.fill_large(&format!("home/scratch/2026-02-11-parser/{profile}/deps"));
+    }
+
+    let found = fixture.scan();
+    assert_eq!(found.scan.units, []);
+    assert_eq!(
+        found.large_folders(),
+        ["home/.program", "home/scratch/2026-01-05-photo-import", "home/scratch/2026-02-11-parser"]
+    );
+}
+
 #[test]
 fn a_submodule_is_part_of_the_checkout_around_it() {
     let fixture = Fixture::new();
@@ -230,8 +306,7 @@ fn what_else_lives_inside_build_output_is_not_part_of_it() {
         ["build:Rust:app: 1", "worktree:app/target/side: 2", "build:Rust:app/target/side: 4"]
     );
     assert_eq!(found.sizes("app/target/own"), ["worktree:app/target/own: 8"]);
-    assert_eq!(found.sizes("Rust"), ["build:loose/target: 1"]);
-    assert_eq!(found.everything_else(), 16 + 32 + 64);
+    assert_eq!(found.everything_else(), 16 + 32 + 1 + 64);
 }
 
 /// Git would write the index, run filters and hooks, and download what a partial clone left out.

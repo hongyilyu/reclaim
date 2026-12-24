@@ -8,7 +8,7 @@ use std::{
     sync::Arc,
 };
 
-use reclaim_core::{Kind, Options, Part, Scan, scan};
+use reclaim_core::{Kind, Options, Part, Scan, Unit, scan};
 use tempfile::TempDir;
 
 pub const MIB: u64 = 1 << 20;
@@ -28,8 +28,18 @@ impl Fixture {
     pub fn new() -> Self {
         // The usual names start with a dot, and repositories in hidden folders follow other rules.
         let folder = tempfile::Builder::new().prefix("reclaim-").tempdir().unwrap();
+        assert!(!folder.path().display().to_string().contains("/."), "set TMPDIR to a folder that isn't hidden");
+        Self::in_folder(folder)
+    }
+
+    /// Below the target folder, for what is too large for /tmp. Cargo tags that folder as a cache, so
+    /// a repository here needs the user's own work to be a project.
+    pub fn on_disk() -> Self {
+        Self::in_folder(tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap())
+    }
+
+    fn in_folder(folder: TempDir) -> Self {
         let root = folder.path().canonicalize().unwrap();
-        assert!(!root.display().to_string().contains("/."), "set TMPDIR to a folder that isn't hidden");
         let fixture = Self { home: root.join("home"), root, _folder: folder };
         fixture.write("home/.gitconfig", &format!("[user]\n\temail = {OWNER}\n"));
         fixture
@@ -48,6 +58,15 @@ impl Fixture {
     /// Writes a file of so many MiB, to recognize it by its size.
     pub fn fill(&self, path: &str, mib: u64) {
         self.write(path, &"x".repeat(usize::try_from(mib * MIB).unwrap()));
+    }
+
+    /// Makes files that take 1.2 GB together without being written.
+    pub fn fill_large(&self, folder: &str) {
+        for number in 0..2 {
+            self.write(&format!("{folder}/file-{number}"), "");
+            let file = fs::File::create(self.path(&format!("{folder}/file-{number}"))).unwrap();
+            rustix::fs::fallocate(&file, rustix::fs::FallocateFlags::empty(), 0, 600_000_000).unwrap();
+        }
     }
 
     /// Runs Git in a folder of the fixture, and stops the test if it fails.
@@ -117,10 +136,16 @@ pub struct Found {
 }
 
 impl Found {
-    /// Keys of the units of one kind, relative to the fixture.
+    /// The units of one kind by where they are, relative to the fixture, or by key if they are spread.
     pub fn units(&self, kind: &str) -> Vec<String> {
-        let units = self.scan.units.iter().filter(|unit| unit.kind == kind);
-        units.map(|unit| self.relative(&unit.unit.key)).collect()
+        let mut units: Vec<_> =
+            self.scan.units.iter().filter(|unit| unit.kind == kind).map(|unit| self.place(&unit.unit)).collect();
+        units.sort();
+        units
+    }
+
+    pub fn large_folders(&self) -> Vec<String> {
+        self.scan.large_folders.iter().map(|folder| self.relative(&folder.key)).collect()
     }
 
     pub fn projects(&self) -> Vec<String> {
@@ -130,18 +155,22 @@ impl Found {
     /// The parts of a unit that own at least one MiB, as `key: MiB`, relative to the fixture.
     pub fn sizes(&self, unit: &str) -> Vec<String> {
         let sizes = self.scan.sizes();
-        let unit = self.scan.units.iter().find(|found| self.relative(&found.unit.key) == unit).unwrap();
+        let unit = self.scan.units.iter().find(|found| self.place(&found.unit) == unit).unwrap();
         let parts = unit.holders().zip(&unit.unit.parts).filter(|(holder, _)| sizes[*holder] >= MIB);
         parts.map(|(holder, part)| format!("{}: {}", self.relative(&part.key), sizes[holder] / MIB)).collect()
     }
 
     pub fn part(&self, unit: &str, key: &str) -> &Part {
-        let unit = self.scan.units.iter().find(|found| self.relative(&found.unit.key) == unit).unwrap();
+        let unit = self.scan.units.iter().find(|found| self.place(&found.unit) == unit).unwrap();
         unit.unit.parts.iter().find(|part| self.relative(&part.key) == key).unwrap()
     }
 
     pub fn everything_else(&self) -> u64 {
         self.scan.everything_else() / MIB
+    }
+
+    fn place(&self, unit: &Unit) -> String {
+        unit.place.as_ref().map_or_else(|| unit.key.clone(), |place| self.relative(&place.display().to_string()))
     }
 
     fn relative(&self, key: &str) -> String {

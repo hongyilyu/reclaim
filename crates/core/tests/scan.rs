@@ -10,7 +10,7 @@ use std::{
     sync::Arc,
 };
 
-use reclaim_core::{Disk, Error, Freed, Kind, Options, Part, Progress, Rank, Scan, Unit, scan};
+use reclaim_core::{Disk, Error, Freed, Kind, LargeFolder, Options, Part, Progress, Rank, Scan, Unit, scan};
 use tempfile::TempDir;
 
 const MIB: u64 = 1 << 20;
@@ -25,6 +25,7 @@ fn folder() -> TempDir {
 struct Claims {
     parts: Vec<(&'static str, Rank, Vec<PathBuf>)>,
     set_apart: Vec<PathBuf>,
+    kept_whole: Vec<PathBuf>,
 }
 
 impl Kind for Claims {
@@ -38,6 +39,7 @@ impl Kind for Claims {
 
     fn find(&self, disk: &Disk) -> Vec<Unit> {
         self.set_apart.iter().for_each(|folder| disk.set_apart(folder.clone()));
+        self.kept_whole.iter().for_each(|folder| disk.keep_whole(folder.clone()));
         let part = |(key, rank, paths): &(&str, Rank, Vec<PathBuf>)| Part {
             key: (*key).to_owned(),
             name: (*key).to_owned(),
@@ -56,7 +58,7 @@ fn try_scan(folder: &Path, kind: &Claims) -> Result<Scan, Error> {
 }
 
 fn scan_with(folder: &Path, parts: Vec<(&'static str, Rank, Vec<PathBuf>)>) -> Scan {
-    try_scan(folder, &Claims { parts, set_apart: Vec::new() }).unwrap()
+    try_scan(folder, &Claims { parts, ..Claims::default() }).unwrap()
 }
 
 fn size(scan: &Scan, key: &str) -> u64 {
@@ -155,7 +157,9 @@ fn a_clone_counts_once_and_what_it_frees_is_at_most() {
     assert_eq!((both.at_least / MIB, both.at_most / MIB), (0, 4));
 }
 
-/// The kernel says that a range is shared, but not by how many files.
+/// The kernel says that a range is shared, but not by how many files. macOS says what is a clone
+/// without opening the file.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_third_copy_that_can_not_be_opened_is_never_ignored() {
     let root = folder();
@@ -171,9 +175,10 @@ fn a_third_copy_that_can_not_be_opened_is_never_ignored() {
     let without_the_third = frees(&scan, &["a", "b"]);
     assert_eq!((without_the_third.at_least / MIB, without_the_third.at_most / MIB), (0, 4));
     assert_eq!(frees(&scan, &["c"]).at_least / MIB, 0);
-    assert!(scan.warnings.iter().any(|warning| warning.message.starts_with("1 files couldn't be asked")));
+    assert!(scan.warnings.iter().any(|warning| warning.message.contains("share: 1.")));
 }
 
+/// macOS doesn't say whether a clone still has a partner, so there the first answer is "up to".
 #[test]
 fn copies_outside_the_scanned_folder_are_never_ignored() {
     let root = folder();
@@ -187,7 +192,9 @@ fn copies_outside_the_scanned_folder_are_never_ignored() {
 
     // The kernel says the one copy in the folder is shared, so another holder must exist.
     let one = scan_with(&scanned, parts(&["a"]));
-    assert_eq!((size(&one, "a") / MIB, frees(&one, &["a"]).at_most / MIB), (4, 0));
+    let possible = if cfg!(target_os = "linux") { 0 } else { 4 };
+    let freed = frees(&one, &["a"]);
+    assert_eq!((size(&one, "a") / MIB, freed.at_least / MIB, freed.at_most / MIB), (4, 0, possible));
 
     // With two copies in the folder, nothing says there is a third.
     clone(&root.join("outside/file"), &root.join("scanned/b/file"));
@@ -196,6 +203,8 @@ fn copies_outside_the_scanned_folder_are_never_ignored() {
     assert_eq!((both.at_least / MIB, both.at_most / MIB), (0, 4));
 }
 
+/// macOS only says which files are full clones.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_clone_that_was_partly_rewritten_shares_the_rest() {
     let root = folder();
@@ -229,6 +238,7 @@ fn the_deepest_claim_wins_and_a_claim_can_be_a_single_file() {
             ("project", Rank::Project, vec![root.join("app/projects/one")]),
         ],
         set_apart: vec![root.join("app/projects/one/plugin")],
+        kept_whole: Vec::new(),
     };
     let scan = try_scan(root, &kind).unwrap();
     assert_eq!((size(&scan, "app") / MIB, size(&scan, "project") / MIB), (9, 2));
@@ -243,7 +253,7 @@ fn parts_that_claim_nothing_here_are_left_out_and_a_branch_stays() {
     write(&root.join("outside/file"), MIB);
     let project = root.join("scanned/project");
     let parts = vec![
-        ("loser", Rank::LooseBuildOutput, vec![project.clone()]),
+        ("loser", Rank::Application, vec![project.clone()]),
         ("winner", Rank::Project, vec![project]),
         ("missing", Rank::Project, vec![root.join("scanned/missing")]),
         ("outside", Rank::Project, vec![root.join("outside")]),
@@ -306,6 +316,7 @@ fn folders_that_can_not_be_read_are_named() {
     assert_eq!(scan.everything_else() / MIB, 1);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_path_that_is_too_long_is_named_and_does_not_stop_the_scan() {
     use rustix::fs::{CWD, Mode, OFlags, mkdirat, openat};
@@ -326,22 +337,173 @@ fn a_path_that_is_too_long_is_named_and_does_not_stop_the_scan() {
     assert_eq!(scan.everything_else() / MIB, 1);
 }
 
+/// Makes files that take space without being written. Each is too small to be a row of its own.
+fn fill(folder: &Path, megabytes: u64) {
+    fs::create_dir_all(folder).unwrap();
+    for number in 0..megabytes.div_ceil(600) {
+        allocate(&folder.join(format!("file-{number}")), megabytes.min(600));
+    }
+}
+
+fn allocate(path: &Path, megabytes: u64) {
+    let file = File::create(path).unwrap();
+    rustix::fs::fallocate(&file, rustix::fs::FallocateFlags::empty(), 0, megabytes * 1_000_000).unwrap();
+}
+
+/// Scans `root` with the home folder inside it, and returns the paths of its large folders.
+fn large_folders(root: &Path, kind: &Claims) -> (Scan, Vec<PathBuf>) {
+    fs::create_dir_all(root.join("home")).unwrap();
+    let options = Options { folder: Some(root.to_path_buf()), home: root.join("home"), threads: 4 };
+    let scan = scan(&[kind], &options, &Arc::default()).unwrap();
+    let counted = scan.sizes().iter().sum::<u64>() + scan.everything_else();
+    assert_eq!(counted, disk_usage(root), "every byte has one owner");
+    let root = root.canonicalize().unwrap();
+    let paths = scan.large_folders.iter().map(|folder| folder.path.strip_prefix(&root).unwrap().to_path_buf());
+    let paths = paths.collect();
+    (scan, paths)
+}
+
 #[test]
-fn a_large_file_that_no_part_claims_is_shown_on_its_own() {
+fn a_folder_is_opened_when_it_has_two_large_ones_inside() {
+    let root = folder();
+    let root = root.path();
+    fill(&root.join("home/trips/2026-01-05-photo-import/raw/one"), 1200);
+    let (_, paths) = large_folders(root, &Claims::default());
+    assert_eq!(paths, [Path::new("home/trips")]);
+
+    fill(&root.join("home/trips/2026-02-11-video"), 1200);
+    let (scan, paths) = large_folders(root, &Claims::default());
+    assert_eq!(paths, [Path::new("home/trips/2026-01-05-photo-import"), Path::new("home/trips/2026-02-11-video")]);
+    let LargeFolder { key, path, holder, units_inside } = &scan.large_folders[0];
+    assert_eq!((key.as_str(), units_inside.len()), (path.to_str().unwrap(), 0));
+    assert_eq!(scan.frees(&[*holder]), exactly(scan.sizes()[*holder]));
+}
+
+#[test]
+fn the_home_folder_and_those_around_it_are_never_a_row() {
+    let root = folder();
+    let root = root.path();
+    fill(&root.join("home"), 1200);
+    let (scan, paths) = large_folders(root, &Claims::default());
+    assert_eq!(paths, [""; 0].map(PathBuf::from));
+    assert!(scan.everything_else() >= 1_200_000_000);
+}
+
+#[test]
+fn a_folder_that_a_tool_made_is_one_row() {
+    let root = folder();
+    let root = root.path();
+    let output = root.join("home/output");
+    fill(&output.join("debug/deps"), 1200);
+    fill(&output.join("release/deps"), 1200);
+    allocate(&output.join("release/library"), 1000);
+    let (scan, paths) = large_folders(root, &Claims { kept_whole: vec![output.clone()], ..Claims::default() });
+    assert_eq!(paths, [Path::new("home/output")]);
+    assert_eq!(scan.large_files, []);
+
+    let (scan, paths) = large_folders(root, &Claims::default());
+    assert_eq!(paths, [Path::new("home/output/debug"), Path::new("home/output/release")]);
+    assert_eq!(scan.large_files.len(), 1);
+}
+
+#[test]
+fn a_part_inside_a_large_folder_is_not_part_of_it() {
+    let root = folder();
+    let root = root.path();
+    // One holds a project beside a large folder, and the other beside large files.
+    for scratch in ["home/one", "home/two"] {
+        fill(&root.join(scratch).join("worktree"), 600);
+    }
+    fill(&root.join("home/one/output/deps"), 1200);
+    fill(&root.join("home/two"), 1200);
+
+    let project = ["one", "two"].map(|scratch| root.join("home").join(scratch).join("worktree")).to_vec();
+    let kind = Claims { parts: vec![("project", Rank::Project, project)], ..Claims::default() };
+    let (scan, paths) = large_folders(root, &kind);
+    assert_eq!(paths, [Path::new("home/one/output"), Path::new("home/two")]);
+    assert_eq!(
+        scan.large_folders.iter().map(|folder| folder.units_inside.clone()).collect::<Vec<_>>(),
+        [vec![], vec![0]]
+    );
+    let sizes = scan.sizes();
+    assert!((1_200_000_000..1_201_000_000).contains(&sizes[scan.large_folders[1].holder]));
+    assert!((1_200_000_000..1_201_000_000).contains(&size(&scan, "project")));
+}
+
+#[test]
+fn a_repository_set_apart_from_a_project_can_be_a_large_folder() {
+    let root = folder();
+    let root = root.path();
+    let project = root.join("home/project");
+    fill(&project.join("output"), 600);
+    fill(&project.join("output/other"), 1200);
+    let kind = Claims {
+        parts: vec![("project", Rank::Project, vec![project.clone()])],
+        set_apart: vec![project.join("output/other")],
+        kept_whole: vec![project.join("output")],
+    };
+    let (scan, paths) = large_folders(root, &kind);
+    assert_eq!(paths, [Path::new("home/project/output/other")]);
+    assert!((600_000_000..601_000_000).contains(&size(&scan, "project")));
+}
+
+#[test]
+fn bytes_shared_with_a_project_do_not_count_for_a_large_folder() {
+    let root = folder();
+    let root = root.path();
+    let (project, scratch) = (root.join("home/project"), root.join("home/scratch"));
+    fill(&project, 600);
+    fill(&scratch, 600);
+    fs::hard_link(project.join("file-0"), scratch.join("shared")).unwrap();
+    let kind = Claims { parts: vec![("project", Rank::Project, vec![project])], ..Claims::default() };
+    assert_eq!(large_folders(root, &kind).1, [""; 0].map(PathBuf::from));
+
+    allocate(&scratch.join("more"), 600);
+    let (scan, paths) = large_folders(root, &kind);
+    assert_eq!(paths, [Path::new("home/scratch")]);
+    let folder = scan.large_folders[0].holder;
+    let project = holder(&scan, "project");
+    let in_units_of_600 = |freed: Freed| freed.at_least / 600_000_000;
+    assert_eq!(scan.sizes()[folder] / 600_000_000, 2);
+    assert_eq!((in_units_of_600(scan.frees(&[folder])), in_units_of_600(scan.frees(&[project]))), (2, 0));
+    assert_eq!(in_units_of_600(scan.frees(&[folder, project])), 3);
+}
+
+#[test]
+fn a_large_file_is_one_row_whatever_it_is_called() {
     let root = folder();
     let root = root.path();
     write(&root.join("small"), MIB);
-    let video = File::create(root.join("video")).unwrap();
-    rustix::fs::fallocate(&video, rustix::fs::FallocateFlags::empty(), 0, 1_000_000_000).unwrap();
+    allocate(&root.join("video"), 1000);
+    fs::hard_link(root.join("video"), root.join("another-name")).unwrap();
 
     let scan = scan_with(root, vec![]);
-    assert_eq!(scan.large_files, [root.join("video").canonicalize().unwrap()]);
-    assert!(scan.sizes()[0] >= 1_000_000_000);
+    let [file] = scan.large_files.as_slice() else { panic!("{:?}", scan.large_files) };
+    assert_eq!(file.path, root.join("another-name").canonicalize().unwrap());
+    assert!(scan.sizes()[file.holder] >= 1_000_000_000);
     assert_eq!(scan.everything_else() / MIB, 1);
-    assert_eq!(scan.frees(&[0]), exactly(scan.sizes()[0]));
+    assert_eq!(scan.frees(&[file.holder]), exactly(scan.sizes()[file.holder]));
 }
 
-/// Cancels the scan before the first walk, and must not be asked for units after that.
+#[test]
+fn clones_of_a_large_file_have_the_same_owner_in_every_scan() {
+    let root = folder();
+    let root = root.path();
+    // Clones share nothing unless something was written.
+    write(&root.join("e"), 1_000_000_000);
+    for name in ["d", "c", "b", "a"] {
+        clone(&root.join("e"), &root.join(name));
+    }
+    for _ in 0..5 {
+        let scan = scan_with(root, vec![]);
+        let names: Vec<_> = scan.large_files.iter().filter_map(|file| file.path.file_name()?.to_str()).collect();
+        assert_eq!(names, ["a", "b", "c", "d", "e"]);
+        let sizes: Vec<_> = scan.sizes().iter().map(|size| size / 1_000_000_000).collect();
+        assert_eq!(sizes, [1, 0, 0, 0, 0]);
+    }
+}
+
+/// Cancels the scan before the first walk.
 struct Canceller(Arc<Progress>);
 
 impl Kind for Canceller {
@@ -355,17 +517,22 @@ impl Kind for Canceller {
     }
 
     fn find(&self, _: &Disk) -> Vec<Unit> {
-        panic!("the walk went on after the scan was cancelled")
+        Vec::new()
     }
 }
 
 #[test]
 fn a_cancelled_scan_stops_and_has_no_result() {
     let root = folder();
-    write(&root.path().join("file"), 1);
-    let progress = Arc::new(Progress::default());
+    let folders = 1000;
+    (0..folders).for_each(|number| fs::create_dir(root.path().join(number.to_string())).unwrap());
     let options = Options { folder: Some(root.path().to_path_buf()), home: root.path().to_path_buf(), threads: 1 };
+    let progress = Arc::new(Progress::default());
     assert!(scan(&[], &options, &progress).is_ok());
-    assert!(progress.found() > 0 && progress.measured() > 0);
-    assert!(matches!(scan(&[&Canceller(Arc::clone(&progress))], &options, &progress), Err(Error::Cancelled)));
+    assert!(progress.found() > folders && progress.measured() > folders);
+
+    let progress = Arc::new(Progress::default());
+    let canceller = Canceller(Arc::clone(&progress));
+    assert!(matches!(scan(&[&canceller], &options, &progress), Err(Error::Cancelled)));
+    assert!(progress.found() < folders, "the walk went on");
 }
