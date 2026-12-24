@@ -1,6 +1,7 @@
 //! Applications, and why each folder belongs to one. Both systems are tested on both, and the fixture is
 //! their root, so nothing installed on this machine counts.
 
+mod launchers;
 mod linux;
 mod macos;
 mod names;

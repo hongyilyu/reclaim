@@ -353,6 +353,8 @@ fn a_folder_that_many_programs_write_to_is_nobodys() {
         // Applications have their data here because of what they are made with.
         "Electron",
         "electron",
+        "android",
+        "containers",
         "unity3d",
         "java",
         "love",

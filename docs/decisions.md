@@ -58,7 +58,7 @@ What an application is on Linux is decided in 44. On macOS it is a bundle in one
 |---|---|---|
 | 70 | A folder belongs to an application only by the evidence in this section. A wrong match is worse than a missing one, because the user decides from it. So a name has to be exactly the same, also in upper and lower case, and each part says which evidence it has. Everything else stays where it was. | Default |
 | 71 | On Linux, the evidence is a name. A folder with the name of the program, or one of the names in its desktop entry, belongs to it in the XDG data, config, state and cache folders. So does a hidden folder with that name directly in the home folder. Everything in there counts for it, also what it installed or runs there itself, as Steam does with games, Wine with programs and a version manager with tools. The cost is that such a game isn't a large folder, so the app can't remove it as long as applications have no actions (46). A folder that several programs write to themselves belongs to none, as the ones for fonts, services and settings that every desktop has. The code lists their names by source, and one that is missing there can still go to a program with its name. | Default |
-| 72 | A desktop entry or a user service counts only if it is about the program it starts. Then it is called like the program, or like the file that its command links to. The last part of its name is enough, as in `org.example.Editor.desktop` for `editor`, but only if the command has nothing else than what the user opens and options without a value. Anything more could be a script, as in `backup.bash.desktop`, so some real applications are missed. T3 Code's and Steam's count too (78). Any other says nothing about either, because it can start a web app through a browser, a game through a launcher, or a script through `env` or Python. The names in an entry are that of its file and its `StartupWMClass`. Its `Name` is only what the user sees, and many applications can have the same one, such as "Code". Of several entries with one id, the user's counts. An entry that starts its program by the name alone says nothing if there are several with it, and neither does a service that starts several programs. | Default |
+| 72 | A desktop entry or a user service counts only if it is about the program it starts. Then it is called like the program, or like the file that its command links to. The last part of its name is enough, as in `org.example.Editor.desktop` for `editor`, but only if the command has nothing else than what the user opens and options without a value, and sets nothing before it. Anything more could be a script, as in `backup.bash.desktop`, so some real applications are missed. T3 Code's and Steam's count too (78). Any other says nothing about either, because it can start a web app through a browser, a game through a launcher, or a script through Python. Only `env` is looked through, because it starts the program as without it. The names in an entry are that of its file and its `StartupWMClass`. Its `Name` is only what the user sees, and many applications can have the same one, such as "Code". Of several entries with one id, the user's counts. An entry that starts its program by the name alone says nothing if there are several with it, and neither does a service that starts several programs. | Default |
 | 73 | Only services in the user's own folders count (44). Those of the system are parts of it. | Default |
 | 74 | On macOS, the evidence is the bundle identifier, in `Application Support`, `Containers`, `Preferences` and `Caches` of the user's library. Folders with only the application's name aren't matched, and an identifier without a dot is only a name. | Default |
 | 75 | A program owns the folder it is installed in if that has the program's name, or one from its desktop entry, and is directly in `/opt`, `/usr/lib`, `/usr/lib64`, `/usr/share`, `/usr/local/lib` or `/usr/local/share`, or where npm has its global packages. Here the entry's `Name` counts too, because the program has to be in the folder. Anywhere else someone can have made such a folder, and keep anything in it. | Default |
@@ -69,23 +69,32 @@ What an application is on Linux is decided in 44. On macOS it is a bundle in one
 
 **A name is evidence and no proof (77).** It counts for a program only if both of these are true:
 
-- **No other program that the scan knows has it.** The scan knows what is in the `bin` folders of the user, the system and other package managers, and each program that a command leads to. A program has the name of its file, and of a link to it in one of these places. Two files with one name are one program only if they are in one installed folder that has the name too.
-- **Whatever starts programs and has the name in it means this one.** That is each desktop entry, service, drop-in and D-Bus service, and what starts with the desktop. The scan reads all commands in there as text, also those of a menu and those that run before or after, and the name of the file and of the window.
+- **No other program in a `bin` folder has it.** These are the `bin` folders of the user, the system and other package managers. A program there has the name of its file, and of a link to it. Two files with one name are one program only if they are in one installed folder that has the name too.
+- **Each launcher that has the name in it means this program.** A launcher is what starts programs: a desktop entry, a service, a drop-in or a D-Bus service. The scan reads all of its commands as text, also those of a menu and those that run before or after. It also reads its title or description, the names of its file and of its window, and the folders and settings that it gives the program.
 
-A command means this program if it starts it, or if it only has the name in an absolute path to it. Anything else makes the name doubtful: the name alone, a path that starts in a folder only the command knows, or one that leads to nothing. The scan doesn't try to follow such a command. There are more ways to write one than it could ever know, and what it can't follow is no sign that there is no other program.
+In a launcher, a part of a name is enough for this doubt, in upper or lower case. `notes.AppImage`, `transmission-gtk` and `org.example.Notes` have `notes` and `transmission` in them, and nothing shows which name a program uses for its folders. `notes2` is another name.
+
+Each command is judged for itself, because one launcher can start several programs. A command means this program if it starts it, or if it has the name only in an absolute path to it. In a launcher that starts this program, a path in one of the folders in question is fine too, as in what a service does before and after. Anything else makes the name doubtful: the name alone, a path that starts in a folder only the command knows, or one that leads to nothing. If a path can't be read for sure, as with a quote in the middle of it, its launcher makes every name doubtful.
+
+The scan doesn't try to follow such a command. There are more ways to write one than it could ever know, and what it can't follow is no sign that there is no other program.
 
 This costs matches. An application is left without the folders of a name if
 
 - there is a second program with it. Often that is only a newer version, and nothing shows the difference.
-- something else has the name in a command, as `terminal -e monitor` does, or as a backup of its folder does.
-- it starts through a path that isn't absolute, or its entry has its name and starts something else.
+- another launcher has the name in it, as `terminal -e monitor` has `monitor`. A beta version is one too, or a second program of the same application that is titled "Editor (Client)", or a backup of its folder.
+- its own launcher has the name in a command that starts something else, as in `pkill editor` or `editor-ctl stop`. A drop-in, or a D-Bus service that only names another service, doesn't count as its own unless it starts the program.
+- it starts through a path that isn't absolute.
+- the name has a letter outside of ASCII, because upper and lower case aren't compared there.
+- any launcher has a path that can't be read for sure. Then no name counts, and the scan warns about it with the launcher's place.
 
-A wrong match stays possible for a second program that nothing in these places leads to:
+A wrong match stays possible for a second program that no launcher names:
 
-- one that is started by hand, by an alias or by the settings of a window manager.
-- one that only a script starts, also if an entry or a service starts that script.
-- one whose name a command puts together from variables.
-- one in a `bin` folder, or started from a folder, that isn't in the lists in the code. An own `PATH` of the user can have such a folder.
+- one that is started by hand, by `cron`, by an alias or by the settings of a window manager.
+- one that only a script starts, also if a launcher starts that script.
+- one whose folder has a name that its launcher doesn't, as `~/.vscode` of Visual Studio Code.
+- one whose name a command puts together from variables, or gets from another file.
+- one whose launcher can't be read, or is in a folder that isn't in the lists in the code or is behind a link in one of them. The same goes for a `bin` folder, such as one in the user's own `PATH`.
+- one behind a link with another name, if a command doesn't have the whole path of the link.
 - one whose name is only in the middle of a chain of links.
 
 ## Extending it

@@ -151,248 +151,6 @@ fn a_program_that_something_else_starts_makes_a_name_doubtful() {
     assert_eq!(fixture.on_linux().applications(), [""; 0]);
 }
 
-/// The first word of a command isn't always the program that it is about.
-#[test]
-fn a_program_that_starts_through_another_one_makes_a_name_doubtful() {
-    for command in [
-        "env LANGUAGE=en HOME/apps/notes-1.4/notes %U",
-        "terminal -e HOME/apps/notes-1.4/notes",
-        "terminal --command=HOME/apps/notes-1.4/notes",
-        "'HOME/apps/notes-1.4/notes' %U",
-        "env \"HOME/my apps/notes\"",
-        "bash -c \"cd HOME/apps/notes-1.4 && ./notes\"",
-        "bash -c 'HOME/apps/notes-1.4/notes; date'",
-        "bash -c 'exec ~/apps/notes-1.4/notes'",
-        "bash -c 'exec $HOME/apps/notes-1.4/notes'",
-        "env %h/apps/notes-1.4/notes",
-        "not-installed HOME/apps/notes-1.4/notes",
-    ] {
-        for is_entry in [true, false] {
-            let fixture = Fixture::new();
-            for program in ["usr/bin/env", "usr/bin/bash", "usr/bin/terminal", "home/bin/notes"] {
-                fixture.program(program, 0);
-            }
-            fixture.program("home/apps/notes-1.4/notes", 0);
-            fixture.program("home/my apps/notes", 0);
-            fixture.fill("home/.local/share/notes/file", 1);
-            let command = command.replace("$HOME/", "$H/").replace("HOME/", &format!("{}/", fixture.home.display()));
-            let command = command.replace("$H/", "$HOME/");
-            match is_entry {
-                true => fixture.entry("notes", &format!("Name=Notes\nExec={command}")),
-                false => fixture.service("notes", &command),
-            }
-            assert_eq!(fixture.on_linux().applications(), [""; 0], "{command}");
-        }
-    }
-}
-
-/// A made-up home folder with a program of the user, `notes`, and a folder with its name. Another `notes` is
-/// in `apps`, and the test says what a file has in it that can start one of them.
-fn is_evidence_with(file: &str, text: &str) -> bool {
-    let fixture = Fixture::new();
-    for program in ["env", "sh", "terminal", "opener", "python3", "true"] {
-        fixture.program(&format!("usr/bin/{program}"), 0);
-    }
-    fixture.program("home/bin/notes", 1);
-    fixture.program("home/apps/notes-1.4/notes", 0);
-    fixture.fill("home/.config/notes/file", 2);
-    let file = match file.rsplit_once('.') {
-        _ if file.contains('/') => file.to_owned(),
-        Some((_, "service")) => format!("home/.config/systemd/user/{file}"),
-        _ => format!("home/.local/share/applications/{file}"),
-    };
-    let text =
-        text.replace("$HOME", "$H").replace("{HOME}", "{H}").replace("HOME", &fixture.home.display().to_string());
-    let text = text.replace("$H", "$HOME").replace("{H}", "{HOME}");
-    fixture.write(&file, &text.replace("ROOT", &fixture.root.display().to_string()));
-    let found = fixture.on_linux();
-    match found.applications()[..] {
-        [] => false,
-        _ => {
-            assert_eq!(found.applications(), ["notes"], "{text}");
-            assert_eq!(found.sizes("notes"), ["program:itself: 1", "data:program-name: 2"], "{text}");
-            true
-        }
-    }
-}
-
-/// None of these can be another program with the name.
-#[test]
-fn a_command_that_can_only_mean_this_program_leaves_a_name_as_it_is() {
-    for command in [
-        "opener HOME/bin/notes",
-        "opener ~/bin/notes",
-        "opener $HOME/bin/notes",
-        "opener ${HOME}/bin/notes",
-        "opener %h/bin/notes",
-        "env LANGUAGE=en \"HOME/bin/notes\"",
-        "env 'HOME/bin/notes'",
-        "sh -c \"HOME/bin/notes>/dev/null\"",
-        "sh -c 'echo `HOME/bin/notes`,HOME/bin/notes'",
-        // Other names, and addresses.
-        "opener https://example.com/notes",
-        "opener notes-app my-notes notes2 notes_old notes.txt .notes --notes notes++",
-        "opener\tHOME/bin/notes",
-        // It starts this program, and what it gets is its own.
-        "HOME/bin/notes --file=data/notes HOME/.config/notes notes",
-    ] {
-        assert!(is_evidence_with("something.desktop", &format!("[Desktop Entry]\nExec={command}")), "{command}");
-    }
-    // An entry can have the name and start it through something else.
-    assert!(is_evidence_with(
-        "notes.desktop",
-        "[Desktop Entry]\nExec=env LANGUAGE=en HOME/bin/notes %U\nStartupWMClass=notes"
-    ));
-    // What an own service does before and after with the names and folders of the program.
-    let service = "[Service]\nExecStartPre=mkdir -p HOME/.config/notes\nExecStart=%h/bin/notes\nExecStop=pkill notes";
-    assert!(is_evidence_with("notes.service", service));
-    // Without a command there is no program.
-    assert!(is_evidence_with("notes.desktop", "[Desktop Entry]\nStartupWMClass=notes"));
-}
-
-/// The scan can't follow any of these, or it leads to the other one.
-#[test]
-fn a_command_that_could_mean_another_program_makes_a_name_doubtful() {
-    for command in [
-        // A path that starts in a folder that only the command knows.
-        "./notes",
-        "env -C HOME/apps/notes-1.4 ./notes",
-        "sh -c \"cd HOME/apps && notes-1.4/notes\"",
-        // A name that is looked up somewhere else.
-        "env PATH=HOME/apps/notes-1.4:/usr/bin notes",
-        "sh -c 'PATH=HOME/apps/notes-1.4; exec notes'",
-        // More ways to write it.
-        "sh -c \"HOME/apps/notes-1.4/notes>/dev/null\"",
-        "sh -c '\"$HOME\"/apps/notes-1.4/notes'",
-        "sh -c 'echo `HOME/apps/notes-1.4/notes`'",
-        "sh -c 'HOME/apps/notes-1.4/notes,x'",
-        "env HOME/apps\\snotes-1.4/notes",
-        "HOME/apps/notes-1.4/no\"\"tes",
-        "sh -c 'cd HOME/apps; ./n\\otes'",
-        "opener\\snotes",
-        // An address ends before the next command.
-        "sh -c 'opener https://example.com/a notes'",
-        "sh -c 'opener \"https://example.com/a\"notes'",
-        "sh -c \"opener 'https://example.com/a'notes\"",
-        "sh -c 'opener https://example.com/a;notes'",
-        "sh -c 'opener https://example.com/a&notes'",
-        "sh -c 'opener https://example.com/a|notes'",
-        "sh -c 'opener https://example.com/a>notes'",
-        "sh -c 'opener https://example.com/a<notes'",
-        "sh -c '(opener https://example.com/a)notes'",
-        "sh -c '`opener https://example.com/a`notes'",
-        "opener\\x20notes",
-        "opener\tnotes",
-        // Nothing is there, as on a drive that isn't mounted, or it can't be executed.
-        "HOME/mnt/notes",
-        "/home/$USER/apps/notes-1.4/notes",
-        "sh HOME/.config/notes/file/notes",
-        "python3 HOME/apps/notes/notes",
-        // The data of this program could be what the other one is about.
-        "opener HOME/.config/notes",
-    ] {
-        let entry = format!("[Desktop Entry]\nExec={command}");
-        assert!(!is_evidence_with("something.desktop", &entry), "{command}");
-        assert!(!is_evidence_with("something.service", &format!("[Service]\nExecStart={command}")), "{command}");
-        // It doesn't matter what else is in the file, or where the command is.
-        assert!(!is_evidence_with(
-            "something.desktop",
-            &format!("[Desktop Entry]\nExec=true\n[Desktop Action a]\nExec={command}")
-        ));
-        assert!(!is_evidence_with("something.service", &format!("[Service]\nExecStart=true\nExecStartPre={command}")));
-    }
-    for (file, text) in [
-        ("something.desktop", "[Desktop Entry]\nPath=HOME/apps/notes-1.4\nExec=./notes %U\nStartupWMClass=NotesWindow"),
-        ("notes.desktop", "[Desktop Entry]\nPath=HOME/apps/notes-1.4\nExec=./notes %U\nStartupWMClass=NotesWindow"),
-        ("something.desktop", "[Desktop Entry]\nTryExec=HOME/apps/notes-1.4/notes\nExec=opener"),
-        ("something.service", "[Service]\nExecStart=/usr/bin/env \\\n  PORT=80 \\\n  HOME/apps/notes-1.4/notes"),
-        ("something.service", "[Service]\nExecStart=\\\n# why\n  HOME/apps/notes-1.4/notes"),
-        ("something.service", "[Service]\nExecStart=HOME/apps/notes-1.4/notes\nExecStart=ROOT/usr/bin/true"),
-        ("something.service", "[Service]\nExecStart=ROOT/usr/bin/true\n[Service]\nExecStop=HOME/apps/notes-1.4/notes"),
-        ("something.service", "[Service]\nEnvironment=PATH=%h/apps/notes-1.4\nExecStart=ROOT/usr/bin/env notes"),
-        // This program starts, and before it something that isn't followed.
-        ("notes.service", "[Service]\nExecStart=%h/bin/notes\nExecStartPre=python3 HOME/mnt/notes"),
-        ("notes.service", "[Service]\nExecStart=%h/bin/notes\nExecStartPre=sh -c \"cd HOME/apps && ./notes\""),
-        ("notes.service", "[Service]\nExecStart=%h/bin/notes\nExecStartPre=%h/apps/notes-1.4/notes"),
-        // The name is only in that of the file or the window.
-        ("notes.service", "[Service]\nExecStart=%h/apps/%p-1.4/%p"),
-        ("notes@.service", "[Service]\nExecStart=%h/apps/%p-1.4/%p"),
-        ("notes.desktop", "[Desktop Entry]\nExec=python3 HOME/apps/start.py"),
-        ("something.desktop", "[Desktop Entry]\nExec=./start\nStartupWMClass=notes"),
-    ] {
-        assert!(!is_evidence_with(file, text), "{file} {text}");
-    }
-}
-
-/// None of these makes an application, and each shows that there is another program.
-#[test]
-fn every_place_that_starts_programs_makes_a_name_doubtful() {
-    for file in [
-        "home/.config/autostart/something.desktop",
-        "home/.config/systemd/user/something.service.d/override.conf",
-        "home/.config/systemd/user/something.socket",
-        "home/.local/share/applications/work/something.desktop",
-        "home/.local/share/dbus-1/services/something.service",
-        "home/Desktop/something.desktop",
-        "etc/xdg/autostart/something.desktop",
-        "etc/systemd/system/something.service",
-        "etc/systemd/user/something.service",
-        "lib/systemd/system/something.service",
-        "usr/lib/systemd/user/something.service",
-        "usr/local/lib/systemd/system/something.service",
-        "usr/local/share/dbus-1/services/something.service",
-        "usr/share/dbus-1/system-services/something.service",
-        "var/lib/snapd/desktop/applications/something.desktop",
-    ] {
-        for key in ["Exec", "ExecStart", "ExecStartPre", "ExecReload", "TryExec"] {
-            let text = |program: &str| format!("[Something]\n{key} = {program}\n");
-            assert!(!is_evidence_with(file, &text("HOME/apps/notes-1.4/notes")), "{file} {key}");
-            assert!(is_evidence_with(file, &text("HOME/bin/notes")), "{file} {key}");
-        }
-    }
-    // A drop-in is about the service that its folder names.
-    assert!(!is_evidence_with(
-        "home/.config/systemd/user/notes.service.d/a.conf",
-        "[Service]\nExecStart=%h/apps/%p-1.4/%p"
-    ));
-}
-
-/// Only entries, and services of the user, say what an application is (44).
-#[test]
-fn a_program_that_only_starts_with_the_desktop_or_the_system_is_no_application() {
-    for place in [
-        "home/.config/autostart",
-        "home/.local/share/applications/work",
-        "home/.local/share/dbus-1/services",
-        "home/Desktop",
-        "etc/xdg/autostart",
-        "etc/systemd/system",
-        "usr/lib/systemd/user",
-    ] {
-        let fixture = Fixture::new();
-        fixture.program("usr/bin/notes", 1);
-        fixture.fill("home/.config/notes/file", 2);
-        let program = fixture.path("usr/bin/notes").display().to_string();
-        fixture.write(&format!("{place}/notes.desktop"), &format!("[Desktop Entry]\nExec={program}\n"));
-        fixture.write(&format!("{place}/notes.service"), &format!("[Service]\nExecStart={program}\n"));
-        assert_eq!(fixture.on_linux().applications(), [""; 0], "{place}");
-    }
-}
-
-/// Then nothing says which one it is there for.
-#[test]
-fn a_service_that_starts_several_programs_makes_no_application() {
-    let fixture = Fixture::new();
-    fixture.program("usr/bin/true", 1);
-    fixture.program("usr/bin/notes", 1);
-    fixture.fill("home/.config/notes/file", 2);
-    let [other, program] = ["true", "notes"].map(|name| fixture.path(&format!("usr/bin/{name}")).display().to_string());
-    fixture.service("notes", &format!("{other}\nExecStart={program}"));
-    assert_eq!(fixture.on_linux().applications(), [""; 0]);
-    fixture.service("notes", &program);
-    assert_eq!(fixture.on_linux().applications(), ["notes"]);
-}
-
 /// The menu of an entry can name something else.
 #[test]
 fn only_the_entry_itself_names_the_application() {
@@ -406,79 +164,6 @@ fn only_the_entry_itself_names_the_application() {
     assert_eq!(found.sizes("notes.desktop"), ["program:itself: 1", "data:program-name: 2"]);
 }
 
-/// The command has the name of the link, and the program has another.
-#[test]
-fn a_link_in_a_command_makes_the_name_of_its_program_doubtful() {
-    let mut commands = vec!["HOME/apps/painter".to_owned(), "\"HOME/my apps/painter\"".to_owned()];
-    for separator in " ;&|<>()`,=:".chars() {
-        commands.push(format!("sh -c 'x{separator}HOME/apps/painter{separator}x'"));
-    }
-    for command in commands {
-        let fixture = Fixture::new();
-        for program in ["usr/bin/env", "usr/bin/sh", "home/bin/notes", "home/apps/notes-1.4/notes"] {
-            fixture.program(program, 0);
-        }
-        fixture.link("home/apps/painter", "home/apps/notes-1.4/notes");
-        fixture.link("home/my apps/painter", "home/apps/notes-1.4/notes");
-        fixture.fill("home/.config/notes/file", 1);
-        fixture.entry("something", &format!("Exec={}", command.replace("HOME", &fixture.home.display().to_string())));
-        assert_eq!(fixture.on_linux().applications(), [""; 0], "{command}");
-    }
-
-    // A link in a `bin` folder can have the name too, and its program another.
-    let fixture = Fixture::new();
-    fixture.program("home/bin/notes", 0);
-    fixture.program("opt/maker/start", 0);
-    fixture.link("usr/bin/notes", "opt/maker/start");
-    fixture.fill("home/.config/notes/file", 1);
-    assert_eq!(fixture.on_linux().applications(), [""; 0]);
-}
-
-/// A folder with entries can lead back to one around it, and the desktop of the user can have anything in it.
-#[test]
-fn folders_with_launchers_are_read_once_and_the_desktop_not_deeply() {
-    let fixture = Fixture::new();
-    fixture.program("home/bin/notes", 1);
-    fixture.fill("home/.config/notes/file", 2);
-    fixture.write("home/Desktop/project/something.desktop", "[Desktop Entry]\nExec=./notes\n");
-    fixture.write("home/.local/share/applications/work/other.desktop", "[Desktop Entry]\nExec=true\n");
-    // With two of them, a walk that doesn't remember where it was never ends.
-    for link in ["back", "again"] {
-        fixture.link(&format!("home/.local/share/applications/work/{link}"), "home/.local/share/applications");
-    }
-    assert_eq!(fixture.on_linux().sizes("notes"), ["program:itself: 1", "data:program-name: 2"]);
-}
-
-/// One disk has one result, wherever the scan is started.
-#[test]
-fn a_path_in_a_command_never_starts_where_the_scan_does() {
-    let fixture = Fixture::new();
-    fixture.program("home/bin/notes", 1);
-    fixture.fill("home/.config/notes/file", 2);
-    // From here, this leads to the user's own program.
-    let here = std::env::current_dir().unwrap();
-    let up = "../".repeat(here.components().count() - 1);
-    let path = fixture.path("home/bin/notes").display().to_string();
-    let relative = format!("{up}{}", path.trim_start_matches('/'));
-    assert!(fs::canonicalize(&relative).unwrap() == fs::canonicalize(&path).unwrap());
-    fixture.entry("something", &format!("Exec=env {relative}"));
-    assert_eq!(fixture.on_linux().applications(), [""; 0]);
-}
-
-/// In a service, these say how to run it.
-#[test]
-fn a_service_with_a_prefix_is_about_its_program() {
-    for prefix in ["", "-", "@", ":", "+", "!", "!!", "|", "-@"] {
-        let fixture = Fixture::new();
-        fixture.program("usr/bin/notes", 1);
-        fixture.fill("home/.config/notes/file", 2);
-        fixture.service("notes", &format!("{prefix}{} --serve", fixture.path("usr/bin/notes").display()));
-        assert_eq!(fixture.on_linux().sizes("notes"), ["program:itself: 1", "data:program-name: 2"], "{prefix}");
-        fixture.service("other", &format!("{prefix}notes"));
-        assert_eq!(fixture.on_linux().applications(), [""; 0], "{prefix}");
-    }
-}
-
 /// Then its command could start either.
 #[test]
 fn an_entry_whose_program_has_a_namesake_says_nothing() {
@@ -488,20 +173,6 @@ fn an_entry_whose_program_has_a_namesake_says_nothing() {
     fixture.fill("home/.config/Window/file", 2);
     assert_eq!(fixture.on_linux().sizes("terminal.desktop"), ["program:itself: 1", "data:entry-name: 2"]);
     fixture.program("home/bin/terminal", 1);
-    assert_eq!(fixture.on_linux().applications(), [""; 0]);
-}
-
-/// The user's entry is the only one that shows, but both programs are there.
-#[test]
-fn a_program_of_an_entry_that_was_replaced_makes_a_name_doubtful() {
-    let fixture = Fixture::new();
-    for program in ["opt/maker/viewer", "home/apps/viewer"] {
-        fixture.program(program, 0);
-    }
-    let of_system = format!("[Desktop Entry]\nExec={}\n", fixture.path("opt/maker/viewer").display());
-    fixture.write("usr/share/applications/viewer.desktop", &of_system);
-    fixture.entry("viewer", &format!("Exec={}", fixture.path("home/apps/viewer").display()));
-    fixture.fill("home/.viewer/file", 1);
     assert_eq!(fixture.on_linux().applications(), [""; 0]);
 }
 
@@ -527,16 +198,6 @@ fn a_program_behind_a_link_makes_its_own_name_doubtful() {
             assert_eq!(fixture.on_linux().applications(), [""; 0], "{link} {starts}");
         }
     }
-}
-
-/// The entry can mean a program that only it knows, as in a container. Nothing shows that it doesn't.
-#[test]
-fn a_name_alone_in_the_command_of_another_program_makes_it_doubtful() {
-    for command in ["terminal -e notes", "sh -c \"cd /apps/notes-1.4 && sh notes\"", "box enter one -- notes"] {
-        assert!(!is_evidence_with("something.desktop", &format!("[Desktop Entry]\nExec={command}")), "{command}");
-    }
-    let folder = "[Desktop Entry]\nPath=/apps/notes-1.4\nExec=sh notes";
-    assert!(!is_evidence_with("something.desktop", folder));
 }
 
 /// A name in an entry can belong to a program that only another entry starts.
@@ -656,6 +317,7 @@ fn an_entry_or_service_for_a_script_is_not_about_what_runs_it() {
         ("backup.bash", "bash -cbackup"),
         ("backup.bash", "bash --init-file=backup"),
         ("backup.bash", "bash %k"),
+        ("backup.bash", "env BASH_ENV=/scripts/backup.sh bash"),
     ];
     for (id, command) in commands {
         for is_entry in [true, false] {
@@ -815,4 +477,14 @@ fn two_applications_with_one_program_leave_a_folder_to_neither() {
     let found = fixture.on_linux();
     assert_eq!(found.sizes("writer.desktop"), ["program:installed: 1", "data:program-name: 4"]);
     assert_eq!(found.everything_else(), 2);
+}
+
+/// What is after the `@` says which one of several it is.
+#[test]
+fn a_service_for_several_is_about_its_program() {
+    let fixture = Fixture::new();
+    fixture.program("usr/bin/notes", 1);
+    fixture.fill("home/.config/notes/file", 2);
+    fixture.service("notes@", &format!("{} --open %i", fixture.path("usr/bin/notes").display()));
+    assert_eq!(fixture.on_linux().sizes("notes"), ["program:itself: 1", "data:program-name: 2"]);
 }

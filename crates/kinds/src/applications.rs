@@ -203,7 +203,7 @@ const SHARED: &[&str] = &[
     "Trash", "applications", "autostart", "backgrounds", "dbus-1", "dconf", "desktop-directories", "evolution", "fonts", "icons",
     "keyrings", "mail", "menus", "mime", "pulse", "nv", "session", "sounds", "systemd", "themes", "thumbnails", "wallpapers",
     // What applications are made with, when they have no folder of their own. `var` is Flatpak's.
-    "Electron", "electron", "com.github.Electron", "java", "love", "renpy", "unity3d", "var",
+    "Electron", "electron", "com.github.Electron", "android", "containers", "java", "love", "renpy", "unity3d", "var",
 ];
 
 /// Whether this can be the name of an application's own folder. Names come from files that anyone can
