@@ -26,7 +26,7 @@ pub(crate) const HERE: &dyn Kind =
 
 const NAME: &str = "Applications";
 
-#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum Role {
     Program,
     Data,
@@ -47,7 +47,8 @@ enum Evidence {
     Known,
 }
 
-/// An application whose folder also holds the user's work, so that only some of it is its own.
+/// An application that its names don't describe well enough.
+#[derive(Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct Known {
     /// What its programs are called on Linux, and its bundle identifier on macOS.
     names: &'static [&'static str],
@@ -56,21 +57,29 @@ struct Known {
     own: &'static [(Role, &'static str)],
 }
 
-const KNOWN: &[Known] = &[Known {
-    names: &["t3", "t3code", "com.t3tools.t3code"],
-    title: "T3 Code",
-    // Next to those in `.t3` are the worktrees of projects, and a scratch folder for each conversation.
-    own: &[
-        (Role::Program, ".t3/runtime"),
-        (Role::Program, ".t3/tools"),
-        (Role::Data, ".t3/userdata"),
-        (Role::Data, ".t3/ssh-launch"),
-        (Role::Data, ".config/t3code-v2"),
-        (Role::Data, "Library/Application Support/t3code-v2"),
-        (Role::Cache, ".t3/caches"),
-        (Role::Cache, ".cache/t3code"),
-    ],
-}];
+const KNOWN: &[Known] = &[
+    Known {
+        names: &["t3", "t3code", "com.t3tools.t3code"],
+        title: "T3 Code",
+        // Next to those in `.t3` are the worktrees of projects, and a scratch folder for each conversation.
+        own: &[
+            (Role::Program, ".t3/runtime"),
+            (Role::Program, ".t3/tools"),
+            (Role::Data, ".t3/userdata"),
+            (Role::Data, ".t3/ssh-launch"),
+            (Role::Data, ".config/t3code-v2"),
+            (Role::Data, "Library/Application Support/t3code-v2"),
+            (Role::Cache, ".t3/caches"),
+            (Role::Cache, ".cache/t3code"),
+        ],
+    },
+    Known {
+        names: &["steam"],
+        title: "Steam",
+        // The first has the games, and isn't written like the program.
+        own: &[(Role::Data, ".local/share/Steam"), (Role::Data, ".steam")],
+    },
+];
 
 fn known(name: &str) -> Option<&'static Known> {
     KNOWN.iter().find(|known| known.names.contains(&name))
@@ -99,7 +108,6 @@ impl Application {
     }
 
     fn add_known(&mut self, known: &Known, places: &Places) {
-        known.title.clone_into(&mut self.title);
         for (role, folder) in known.own {
             self.add(*role, Evidence::Known, places.find(folder, Metadata::is_dir));
         }
@@ -191,7 +199,7 @@ const SHARED: &[&str] = &[
     "Trash", "applications", "autostart", "backgrounds", "dbus-1", "dconf", "desktop-directories", "fonts", "icons",
     "keyrings", "menus", "mime", "sounds", "systemd", "themes", "thumbnails", "wallpapers",
     // What applications are made with, when they have no folder of their own. `var` is Flatpak's.
-    "Electron", "com.github.Electron", "java", "love", "renpy", "var",
+    "Electron", "electron", "com.github.Electron", "java", "love", "renpy", "var",
 ];
 
 /// Whether this can be the name of an application's own folder. Names come from files that anyone can

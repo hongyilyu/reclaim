@@ -67,6 +67,7 @@ Unchecked, because it needs a Mac or programs this machine doesn't have:
 - iPad applications on a Mac. Their bundles have no `Contents/Info.plist`, so they show only the program.
 - Whether macOS asks the user before the app may look into the containers of other applications.
 - T3 Code's desktop application. Its names and folders are from its source code, and only its command runs here.
+- Steam. Its folders are from memory, because it isn't installed here.
 - Applications on Linux whose folders have the name of the desktop entry and not of the program (72). None is installed here, so only made-up ones are tested.
 
 ## 5. Cleaning up

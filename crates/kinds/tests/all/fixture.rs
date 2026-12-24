@@ -1,6 +1,7 @@
 //! A home folder of its own for each test, and Git commands that can't leave it.
 
 use std::{
+    collections::HashSet,
     env, fs,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
@@ -140,7 +141,10 @@ impl Fixture {
 
     pub fn scan_folder(&self, folder: &str, kinds: &[&dyn Kind]) -> Found {
         let options = Options { folder: Some(self.path(folder)), home: self.home.clone(), threads: 4 };
-        Found { root: self.root.clone(), scan: scan(kinds, &options, &Arc::default()).unwrap() }
+        let scan = scan(kinds, &options, &Arc::default()).unwrap();
+        let mut keys = HashSet::new();
+        assert!(scan.units.iter().all(|unit| keys.insert((&unit.kind, &unit.unit.key))), "a key is there twice");
+        Found { root: self.root.clone(), scan }
     }
 
     /// Everything about each file and folder that a scan could change. Reading may change when a
