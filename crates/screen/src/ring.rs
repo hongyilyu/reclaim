@@ -6,7 +6,6 @@
 use std::{
     collections::HashMap,
     f32::consts::TAU,
-    rc::{Rc, Weak},
     time::{Duration, Instant},
 };
 
@@ -15,7 +14,7 @@ use gpui_kit::SharedString;
 use crate::{
     data::UnitId,
     pack::{Circle, Wish, pack},
-    shown::{Group, Shown, group_of},
+    shown::{Group, Item, Shown, group_of},
 };
 
 /// The outer edge of the ring. Its inner edge is at 1.
@@ -137,17 +136,11 @@ pub(crate) struct PartSlice {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum Hit {
     Bubble(UnitId),
+    /// The one bubble of the opened unit.
+    Opened,
     Slice(UnitId),
+    /// A part of the opened unit.
     Part(SharedString),
-}
-
-/// What the ring stands for, in the same words as before and after newer data.
-#[derive(Clone, Debug, Eq, PartialEq)]
-enum Stands {
-    Nothing,
-    Disk,
-    Section(SharedString),
-    Item(UnitId),
 }
 
 pub(crate) struct Ring {
@@ -160,10 +153,8 @@ pub(crate) struct Ring {
     camera_from: Option<Camera>,
     /// The units that the numbers stand for.
     ids: Vec<UnitId>,
-    stands_for: Stands,
-    /// Whether the last movement leads to something else, and not only to newer data.
-    pub leads_elsewhere: bool,
-    shown: Weak<Shown>,
+    /// [`Shown::version`] of the data it shows. `None` as long as it hasn't appeared.
+    version: Option<u64>,
 }
 
 impl Ring {
@@ -177,24 +168,22 @@ impl Ring {
             divided: Vec::new(),
             camera_from: None,
             ids: Vec::new(),
-            stands_for: Stands::Nothing,
-            leads_elsewhere: false,
-            shown: Weak::new(),
+            version: None,
         }
     }
 
     /// Whether it hasn't appeared yet.
     pub(crate) fn is_new(&self) -> bool {
-        self.stands_for == Stands::Nothing
+        self.version.is_none()
     }
 
     /// Whether this is what the ring shows, or what it is on its way to.
-    pub(crate) fn shows(&self, shown: &Rc<Shown>, level: Level) -> bool {
-        self.level == level && std::ptr::eq(self.shown.as_ptr(), Rc::as_ptr(shown))
+    pub(crate) fn shows(&self, shown: &Shown, level: Level) -> bool {
+        self.level == level && self.version == Some(shown.version)
     }
 
     /// Starts moving to another level or to new data, from whatever the ring looks like now.
-    pub(crate) fn aim(&mut self, shown: &Rc<Shown>, level: Level, camera: Option<Camera>, still: bool, now: Instant) {
+    pub(crate) fn aim(&mut self, shown: &Shown, level: Level, camera: Option<Camera>, still: bool, now: Instant) {
         let first = self.is_new();
         if !self.travels(now) {
             let level = self.level;
@@ -228,22 +217,16 @@ impl Ring {
         let mut divided = Vec::new();
         for item in 0..shown.items.len() {
             let before = old(item).and_then(|old| self.divided.iter().find(|divided| divided.item == old));
-            let opened = level == Level::Item(item) && !shown.items[item].parts().is_empty();
+            let unit = &shown.items[item];
+            let opened = level == Level::Item(item) && unit.size > 0 && !unit.parts().is_empty();
             if opened || before.is_some() {
                 divided.push(divide(shown, item, before, self.progress(now), opened, now));
             }
         }
 
         self.camera_from = if first { None } else { camera };
-        let stands_for = match level {
-            Level::Disk => Stands::Disk,
-            Level::Section(section) => Stands::Section(shown.sections[section].key.clone()),
-            Level::Item(item) => Stands::Item(shown.items[item].id.clone()),
-        };
-        self.leads_elsewhere = stands_for != self.stands_for || (self.leads_elsewhere && self.travels(now));
-        self.stands_for = stands_for;
         self.level = level;
-        self.shown = Rc::downgrade(shown);
+        self.version = Some(shown.version);
         self.ids = shown.items.iter().map(|item| item.id.clone()).collect();
         (self.spans, self.bubbles, self.divided) = (spans, bubbles, divided);
         let lasts = match (still, first) {
@@ -262,6 +245,11 @@ impl Ring {
     /// Whether the ring is on its way to another level or to new data.
     pub(crate) fn travels(&self, now: Instant) -> bool {
         self.clock.moves(now)
+    }
+
+    /// The clock of the movement to another level or to new data.
+    pub(crate) fn clock(&self) -> Glide {
+        self.clock
     }
 
     /// How far the movement is, from 0 to 1.
@@ -326,9 +314,13 @@ impl Ring {
 
     /// Makes parts stand out, such as the selected ones.
     pub(crate) fn pop(&mut self, stands_out: impl Fn(&SharedString) -> bool, still: bool, now: Instant) {
-        for piece in self.divided.iter_mut().flat_map(|divided| &mut divided.parts) {
-            let to = if stands_out(&piece.key) { 1. } else { 0. };
-            piece.pop.turn(to, now, if still { Duration::ZERO } else { POP });
+        for divided in &mut self.divided {
+            // The parts of a unit that is closing can have the same keys.
+            let is_open = self.level == Level::Item(divided.item);
+            for piece in &mut divided.parts {
+                let to = if is_open && stands_out(&piece.key) { 1. } else { 0. };
+                piece.pop.turn(to, now, if still { Duration::ZERO } else { POP });
+            }
         }
     }
 
@@ -342,12 +334,13 @@ impl Ring {
             let mut slices = self.slices(now).into_iter();
             let slice = slices.find(|slice| (slice.span.start..slice.span.end).contains(&angle));
             return slice.filter(|_| from_center < OUTER + 0.05).map(|slice| match slice.part {
-                Some(part) => Hit::Part(part.key),
-                None => Hit::Slice(self.ids[slice.item].clone()),
+                Some(part) if self.level == Level::Item(slice.item) => Hit::Part(part.key),
+                _ => Hit::Slice(self.ids[slice.item].clone()),
             });
         }
-        if matches!(self.level, Level::Item(_)) {
-            return None;
+        if let Level::Item(item) = self.level {
+            let circle = self.circle(item, now);
+            return ((circle.x - x).hypot(circle.y - y) < circle.r).then_some(Hit::Opened);
         }
         // A bubble of a pixel couldn't be hit. Around it, the nearest one counts.
         let reach = 5. / camera.r;
@@ -388,19 +381,28 @@ fn spans(shown: &Shown, level: Level) -> Vec<Span> {
         Level::Section(section) => shown.sections[section].size,
         Level::Item(item) => shown.items[item].size,
     };
-    let mut before = 0;
-    let span = |(at, item): (usize, &crate::shown::Item)| {
+    let mut before = 0_u64;
+    let span = |(at, item): (usize, &Item)| {
         let there = match level {
             Level::Disk => true,
             Level::Section(section) => item.section == section,
             Level::Item(item) => item == at,
         };
+        if whole == 0 && level == Level::Item(at) {
+            // Something of 0 bytes is all there is to see too.
+            return Span { start: 0., end: TAU };
+        }
         let start = before;
-        before += if there { item.size } else { 0 };
+        before = before.saturating_add(if there { item.size } else { 0 });
         let angle = |bytes: u64| (bytes as f64 / whole.max(1) as f64) as f32 * TAU;
         Span { start: angle(start), end: angle(before) }
     };
-    shown.items.iter().enumerate().map(span).collect()
+    let mut spans: Vec<_> = shown.items.iter().enumerate().map(span).collect();
+    if let (0, Level::Item(item)) = (whole, level) {
+        // Those after it wait at the end.
+        spans[item + 1..].fill(Span { start: TAU, end: TAU });
+    }
+    spans
 }
 
 /// The bubble of each item once the ring has arrived at a level.
@@ -429,10 +431,10 @@ fn divide(shown: &Shown, item: usize, before: Option<&Divided>, progress: f32, o
     let old = |key: &SharedString| before.and_then(|before| before.parts.iter().find(|piece| piece.key == *key));
     let parts = shown.items[item].parts();
     let share = |bytes: u64| (bytes as f64 / shown.items[item].size.max(1) as f64) as f32;
-    let mut sum = 0;
+    let mut sum = 0_u64;
     let to = parts.iter().map(|part| {
         let start = share(sum);
-        sum += part.size.unwrap_or(0);
+        sum = sum.saturating_add(part.size.unwrap_or(0));
         Span { start, end: share(sum) }
     });
     let to: Vec<_> = to.collect();
@@ -472,7 +474,7 @@ mod tests {
     const CAMERA: Camera = Camera { x: 450., y: 320., r: 250. };
 
     /// A disk of 1,000 with 400 free. Its first unit has two parts.
-    fn shown() -> Rc<Shown> {
+    fn shown() -> Shown {
         let mut disk = disk(1_000, 400, &[&[200, 100, 50], &[150, 60], &[40]]);
         let part = |key: &'static str, size, finding| Part {
             key: key.into(),
@@ -486,14 +488,82 @@ mod tests {
         };
         let parts = vec![part("tree", 150, Some(Finding::GrowsBack)), part("history", 50, None)];
         disk.sections[0].units[0].contents = Contents::Parts(parts);
-        Rc::new(Shown::new(disk))
+        Shown::new(disk)
+    }
+
+    #[test]
+    fn numbers_that_make_no_sense_still_make_a_ring() {
+        let start = Instant::now();
+        let mut disk = disk(1_000, u64::MAX, &[&[u64::MAX, 1]]);
+        let part = |key: &'static str| Part {
+            key: key.into(),
+            name: key.into(),
+            what: Noun::default(),
+            heading: SharedString::default(),
+            size: Some(u64::MAX),
+            finding: None,
+            note: None,
+            paths: Vec::new(),
+        };
+        disk.sections[0].units[0].contents = Contents::Parts(vec![part("a"), part("b")]);
+        let shown = Shown::new(disk);
+        for level in [Level::Disk, Level::Section(0), Level::Item(0)] {
+            let mut ring = Ring::new(start);
+            ring.aim(&shown, level, None, true, start);
+            assert!(ring.slices(start).iter().all(|slice| slice.span.end <= TAU + 1e-3), "{level:?}");
+        }
+    }
+
+    #[test]
+    fn a_slice_of_a_unit_that_is_closing_is_not_a_part_of_the_opened_one() {
+        let start = Instant::now();
+        let mut disk = disk(100, 0, &[&[50, 50]]);
+        for (unit, key) in disk.sections[0].units.iter_mut().zip(["a", "b"]) {
+            unit.key = key.into();
+            let output = Part {
+                key: "output".into(),
+                name: "output".into(),
+                what: Noun::default(),
+                heading: SharedString::default(),
+                size: Some(50),
+                finding: Some(Finding::GrowsBack),
+                note: None,
+                paths: Vec::new(),
+            };
+            unit.contents = Contents::Parts(vec![output]);
+        }
+        let shown = Shown::new(disk);
+        let mut ring = Ring::new(start);
+        ring.aim(&shown, Level::Item(0), None, true, start);
+        ring.aim(&shown, Level::Item(1), Some(CAMERA), false, start);
+        // Both can be seen halfway, with the one that leaves on the right.
+        let now = after(start, 310);
+        let at = |x: f32| ring.hit(CAMERA.x + x * CAMERA.r, CAMERA.y, CAMERA, now);
+        assert_eq!(at(1.05), Some(Hit::Slice(shown.items[0].id.clone())));
+        assert_eq!(at(-1.05), Some(Hit::Part("output".into())));
+
+        ring.pop(|key| key == "output", true, now);
+        let pops: Vec<f32> =
+            ring.slices(now).iter().filter_map(|slice| slice.part.as_ref()).map(|part| part.pop).collect();
+        assert_eq!(pops, [0., 1.]);
+    }
+
+    #[test]
+    fn a_unit_of_0_bytes_fills_the_ring_once_it_is_open() {
+        let start = Instant::now();
+        let shown = Shown::new(disk(100, 50, &[&[50, 0]]));
+        let mut ring = Ring::new(start);
+        ring.aim(&shown, Level::Disk, None, true, start);
+        ring.aim(&shown, Level::Item(1), None, true, start);
+        let slices = ring.slices(start);
+        assert_eq!((slices.len(), slices[0].item, slices[0].span), (1, 1, Span { start: 0., end: TAU }));
     }
 
     fn after(start: Instant, ms: u64) -> Instant {
         start + Duration::from_millis(ms)
     }
 
-    fn ring(shown: &Rc<Shown>, now: Instant) -> Ring {
+    fn ring(shown: &Shown, now: Instant) -> Ring {
         let mut ring = Ring::new(now);
         ring.aim(shown, Level::Disk, None, true, now);
         ring
@@ -569,14 +639,13 @@ mod tests {
         let data = |a, b| {
             let mut disk = disk(100, 0, &[&[a, b]]);
             disk.sections[0].units.iter_mut().zip(["a", "b"]).for_each(|(unit, key)| unit.key = key.into());
-            Rc::new(Shown::new(disk))
+            Shown::new(disk)
         };
         ring.aim(&data(60, 40), Level::Disk, None, true, start);
         ring.aim(&data(40, 60), Level::Disk, Some(CAMERA), false, start);
         for ms in (0..700).step_by(50) {
             assert_eq!(bytes(&ring, 100., after(start, ms)), [60., 40.]);
         }
-        assert!(!ring.leads_elsewhere);
     }
 
     #[test]
@@ -586,7 +655,7 @@ mod tests {
         let data = |sizes: &[u64], keys: &[&'static str]| {
             let mut disk = disk(100, 0, &[sizes]);
             disk.sections[0].units.iter_mut().zip(keys).for_each(|(unit, &key)| unit.key = key.into());
-            Rc::new(Shown::new(disk))
+            Shown::new(disk)
         };
         ring.aim(&data(&[60, 40], &["a", "b"]), Level::Disk, None, true, start);
         ring.aim(&data(&[50, 30, 20], &["a", "new", "b"]), Level::Disk, Some(CAMERA), false, start);

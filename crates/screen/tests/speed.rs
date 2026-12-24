@@ -12,7 +12,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gpui_kit::{AnyWindowHandle, AppContext as _, HeadlessAppContext, base::Root, px, size, test::TestWindowExt as _};
+use gpui_kit::{
+    AnyWindowHandle, AppContext as _, HeadlessAppContext,
+    base::Root,
+    px, size,
+    test::{TestQueryExt as _, TestWindowExt as _},
+};
 use reclaim_screen::{
     Screen,
     data::{Action, Answers, Freed, Selection, View},
@@ -62,6 +67,9 @@ fn speed() {
     for (name, view) in bubbles.into_iter().chain([("crowd", View::List)]) {
         let (_, sample) = disks::DISKS.into_iter().find(|(disk, _)| *disk == name).unwrap();
         let sample = sample();
+        // The first bubble, which is the one that opens below.
+        let first = sample.disk.sections[0].units.iter().max_by_key(|unit| unit.size()).unwrap();
+        let first = format!("{}, ", first.name);
         let screen = std::cell::RefCell::new(None);
         let start = Instant::now();
         let window: AnyWindowHandle = cx
@@ -74,18 +82,28 @@ fn speed() {
             .into();
         println!("\n{name} as {view:?}\nopen: {:.1?}", start.elapsed());
         let screen = screen.into_inner().unwrap();
-        // Draws frames for this long, with a pause between them that isn't measured.
+        // Draws frames for this long. The clock is simulated, so between two frames it has to be moved on by hand.
         let frames = |what: &str, ms, cx: &mut HeadlessAppContext| {
-            let (start, mut times) = (Instant::now(), Times::default());
-            while times.0.is_empty() || start.elapsed() < Duration::from_millis(ms) {
-                times.add(|| cx.update_window(window, |_, window, cx| window.render_frame(cx)).unwrap());
-                std::thread::sleep(Duration::from_millis(2));
+            let mut times = Times::default();
+            let mut places = Vec::new();
+            for _ in 0..=ms / 8 {
+                cx.update_window(window, |_, window, cx| {
+                    times.add(|| window.render_frame(cx));
+                    let is_it = |label: Option<&str>| label.is_some_and(|label| label.starts_with(&first));
+                    places.extend(window.elements().iter().find(|it| is_it(it.label())).map(|it| it.bounds()));
+                })
+                .unwrap();
+                cx.advance_clock(Duration::from_millis(8));
             }
+            places.dedup();
             times.say(what);
+            places.len()
         };
+        // The places of that bubble tell if the frames are really about a movement.
+        let has_ring = view == View::Bubbles;
         frames("the first frame", 0, &mut cx);
-        frames("a frame while it appears", 1_200, &mut cx);
-        frames("a frame at rest", 300, &mut cx);
+        assert!(frames("a frame while it appears", 1_200, &mut cx) > 20 || !has_ring);
+        assert_eq!(frames("a frame at rest", 300, &mut cx), 1);
         let press = |key: &str, cx: &mut HeadlessAppContext| {
             let start = Instant::now();
             cx.update_window(window, |_, window, cx| window.press(key, cx)).unwrap();
@@ -93,9 +111,9 @@ fn speed() {
         };
         press("home", &mut cx);
         press("enter", &mut cx);
-        frames("a frame while it opens", 700, &mut cx);
+        assert!(frames("a frame while it opens", 700, &mut cx) > 20 || !has_ring);
         press("escape", &mut cx);
-        frames("a frame while it closes", 700, &mut cx);
+        assert!(frames("a frame while it closes", 700, &mut cx) > 20 || !has_ring);
         let (mut newer, mut after) = (Times::default(), Times::default());
         for _ in 0..10 {
             let disk = sample.disk.clone();

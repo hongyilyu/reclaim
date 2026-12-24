@@ -11,7 +11,7 @@ use crate::{
     ring::Hit,
     screen::Screen,
     shown::{Group, Item},
-    state::{Open, Stage},
+    state::Open,
     text,
     theme::Theme,
     widgets::{self, Control, ControlExt as _},
@@ -46,7 +46,7 @@ impl Screen {
             }
             Row::Part(key, can_select) => use_with(self.part_row(key, *can_select, theme, cx)?).into_any_element(),
             Row::Reveal => div().flex().child(use_with(self.reveal_button(theme, cx))).into_any_element(),
-            Row::Recovery => use_with(self.recovery_row(theme, cx)).into_any_element(),
+            Row::Recovery(is_on, about) => use_with(recovery_row(*is_on, about, theme, cx)).into_any_element(),
             Row::Step(at, step, progress) => self.step_row(*at, step, progress, theme),
             Row::Heading(name) => line(Role::Heading, name.to_string(), heading(name.clone(), which)),
             Row::Note(note) => {
@@ -143,13 +143,12 @@ impl Screen {
             Group::YourCall => "Your call".into(),
             Group::GrowsBack => section.words.grows_back.clone(),
         };
-        let size = size.map(|size| match self.is_wide() {
+        let size = size.map(|size| match !self.has_stage() {
             true => format!("{}, {}", text::size(size), text::share(size, item.size)),
             false => text::size(size),
         });
         // Next to the ring, it shows which slices these are.
-        let swatch =
-            (!self.is_wide()).then(|| widgets::swatch(group, theme.shades(section.hue), window.scale_factor()));
+        let swatch = self.has_stage().then(|| widgets::swatch(group, theme.shades(section.hue), window.scale_factor()));
         let says = size.as_ref().map_or_else(|| name.to_string(), |size| format!("{name}, {size}"));
         let title = widgets::told(("group", group as usize), self.role(Which::Page, Role::Heading), says)
             .font_weight(FontWeight::BOLD)
@@ -173,7 +172,7 @@ impl Screen {
             .state
             .open()
             .is_some_and(|open| open.group(&self.shown, group).iter().all(|part| open.selected.contains(part)));
-        let name = if all_selected { "Clear selection" } else { "Select all" };
+        let name = if all_selected { "Select none" } else { "Select all" };
         widgets::control(("all", group as usize), self.role(Which::Page, Role::Button), name, theme)
             .flex_none()
             .rounded(px(4.))
@@ -189,7 +188,7 @@ impl Screen {
         let is_hot = matches!(&self.hot, Some(Hit::Part(hot)) if hot == key);
         let name = text::name(&part.name);
         let size = part.size.map(text::size);
-        let share = part.size.filter(|_| self.is_wide()).map(|size| text::share(size, item.size));
+        let share = part.size.filter(|_| !self.has_stage()).map(|size| text::share(size, item.size));
         let known = pages::what_is_known(&self.shown, part);
         let says = [Some(name.to_string()), size.clone(), share.clone(), known.as_ref().map(ToString::to_string)];
         let says = says.into_iter().flatten().collect::<Vec<_>>().join(", ");
@@ -230,7 +229,7 @@ impl Screen {
         Some(if can_select {
             let key = key.clone();
             row.aria_toggled(widgets::toggled(is_checked))
-                .on_press(cx, move |screen, window, cx| screen.toggle_part(&key, window, cx))
+                .on_press(cx, move |screen, _, cx| screen.toggle_part(&key, cx))
         } else {
             row.cursor_default()
         })
@@ -253,37 +252,8 @@ impl Screen {
             })
     }
 
-    fn recovery_row(&self, theme: &Theme, cx: &mut Context<Self>) -> Control {
-        let confirmed = self.state.open().and_then(|open| match &open.stage {
-            Stage::Confirming(confirmed) => Some(confirmed),
-            _ => None,
-        });
-        let is_on = confirmed.is_some_and(|confirmed| confirmed.write_recovery);
-        let about = confirmed
-            .and_then(|confirmed| confirmed.plan.recovery.as_ref())
-            .map_or_else(String::new, |file| format!("About {}. {}", text::size(file.size), file.holds));
-        widgets::control("recovery", Role::Switch, "Save a recovery file first", theme)
-            .aria_description(about.clone())
-            .aria_toggled(widgets::toggled(is_on))
-            .flex()
-            .gap(px(12.))
-            .mx(px(8.))
-            .mt(px(14.))
-            .p(px(10.))
-            .rounded(px(10.))
-            .bg(theme.hover)
-            .child(widgets::switch(is_on, theme))
-            .child(
-                div()
-                    .min_w_0()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Save a recovery file first"))
-                    .child(div().text_size(px(14.)).text_color(theme.ink2).child(about)),
-            )
-            .on_press(cx, |screen, _, cx| screen.toggle_recovery(cx))
-    }
-
     fn step_row(&self, number: usize, step: &Step, progress: &Progress, theme: &Theme) -> AnyElement {
-        let target = self.shown.target(&step.target);
+        let (what, target) = (text::name(&step.what), self.shown.target(&step.target));
         let mark = div().w(px(22.)).flex_none().text_color(theme.ink2);
         let mark = match progress {
             Progress::Done => mark.pt(px(2.)).child(widgets::check_mark(theme.ink)),
@@ -299,7 +269,7 @@ impl Screen {
         };
         let is_now = *progress == Progress::Now;
         let frees = step.frees.filter(|freed| freed.at_most > 0).map(text::freed);
-        let mut says = vec![format!("Step {number}"), step.what.to_string(), target.to_string()];
+        let mut says = vec![format!("Step {number}"), what.to_string(), target.to_string()];
         says.extend(frees.clone());
         // What a step looks like says this to everybody else.
         says.extend(match progress {
@@ -320,7 +290,7 @@ impl Screen {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(step.what.clone())
+                    .child(what)
                     .child(div().text_size(px(14.)).text_color(theme.ink2).child(target))
                     .children(
                         became.map(|became| div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(became)),
@@ -329,6 +299,28 @@ impl Screen {
             .children(frees.map(|frees| div().flex_none().child(frees)))
             .into_any_element()
     }
+}
+
+fn recovery_row(is_on: bool, about: &SharedString, theme: &Theme, cx: &mut Context<Screen>) -> Control {
+    const NAME: &str = "Save a recovery file first";
+    widgets::control("recovery", Role::Switch, NAME, theme)
+        .aria_description(about.clone())
+        .aria_toggled(widgets::toggled(is_on))
+        .flex()
+        .gap(px(12.))
+        .mx(px(8.))
+        .mt(px(14.))
+        .p(px(10.))
+        .rounded(px(10.))
+        .bg(theme.hover)
+        .child(widgets::switch(is_on, theme))
+        .child(
+            div()
+                .min_w_0()
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(NAME))
+                .child(div().text_size(px(14.)).text_color(theme.ink2).child(about.clone())),
+        )
+        .on_press(cx, |screen, _, cx| screen.toggle_recovery(cx))
 }
 
 fn heading(name: SharedString, which: Which) -> Div {

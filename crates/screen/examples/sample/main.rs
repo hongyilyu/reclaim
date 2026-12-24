@@ -9,7 +9,7 @@ use std::{error::Error, rc::Rc, time::Duration};
 
 use gpui_kit::{
     AppContext as _, Bounds, Context, Entity, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _,
-    Render, Styled as _, Subscription, Window, WindowBounds, WindowOptions, div, px, size,
+    Render, Styled as _, Subscription, Window, WindowAppearance, WindowBounds, WindowOptions, div, px, size,
 };
 use reclaim_screen::{
     Appearance, SMALLEST, Screen,
@@ -61,6 +61,10 @@ impl Options {
                     let size = args.next().unwrap_or_default();
                     let size = size.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)));
                     options.size = size.ok_or("--size needs a value such as 900x680")?;
+                    let (width, height) = (f32::from(SMALLEST.width), f32::from(SMALLEST.height));
+                    if options.size.0 < width || options.size.1 < height {
+                        return Err(format!("the smallest size is {width}x{height}"));
+                    }
                 }
                 name => {
                     let disk = DISKS.iter().position(|(disk, _)| *disk == name);
@@ -82,6 +86,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         println!("{HELP}\nThe disks are {}.", disk_names());
         return Ok(());
     };
+    // Told to use a socket, the driver of gpui-kit removes the file that was there. Nothing here may remove a file.
+    #[cfg(feature = "walk")]
+    if std::env::var_os("GPUI_KIT_DRIVER").is_some_and(|driver| driver != "stdin") {
+        return Err("GPUI_KIT_DRIVER can only be stdin here".into());
+    }
     // Without a display GPUI reports success and shows nothing.
     if cfg!(target_os = "linux") && ["DISPLAY", "WAYLAND_DISPLAY"].iter().all(|name| std::env::var_os(name).is_none()) {
         return Err("there is no display to open a window on".into());
@@ -126,7 +135,8 @@ struct Around {
     sample: Rc<Sample>,
     disk: usize,
     screen: Entity<Screen>,
-    is_dark: bool,
+    view: View,
+    appearance: Appearance,
     is_running: bool,
     frames: usize,
     _events: Subscription,
@@ -136,14 +146,26 @@ impl Around {
     fn new(options: &Options, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let disk = options.disk;
         let sample = Rc::new(DISKS[disk].1());
+        let (screen, events) = Self::open(&sample, options.view, options.appearance, window, cx);
+        let (view, appearance) = (options.view, options.appearance);
+        Self { sample, disk, screen, view, appearance, is_running: false, frames: 0, _events: events }
+    }
+
+    /// Every disk has a screen of its own, so nothing that was open or picked on one can count for another.
+    fn open(
+        sample: &Rc<Sample>,
+        view: View,
+        appearance: Appearance,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<Screen>, Subscription) {
         let screen = cx.new(|cx| {
-            let mut screen = Screen::new(sample.disk.clone(), sample.clone(), options.view, window, cx);
-            screen.set_appearance(options.appearance, cx);
+            let mut screen = Screen::new(sample.disk.clone(), sample.clone(), view, window, cx);
+            screen.set_appearance(appearance, cx);
             screen
         });
         let events = cx.subscribe_in(&screen, window, |app, _, event, window, cx| app.on_event(event, window, cx));
-        let is_dark = options.appearance == Appearance::Dark;
-        Self { sample, disk, screen, is_dark, is_running: false, frames: 0, _events: events }
+        (screen, events)
     }
 
     fn show(&mut self, sample: Sample, window: &mut Window, cx: &mut Context<Self>) {
@@ -154,16 +176,19 @@ impl Around {
 
     fn on_event(&mut self, event: &Event, window: &mut Window, cx: &mut Context<Self>) {
         match event {
-            Event::ViewChanged(view) => println!("view: {view:?}"),
+            Event::ViewChanged(view) => {
+                println!("view: {view:?}");
+                self.view = *view;
+            }
             Event::Reveal(path) => println!("reveal: {}", path.display()),
             Event::Prepare(request) => {
                 println!("prepare: {} ({} parts)", request.action.name, request.selection.parts.len());
-                let request = request.clone();
+                let (request, screen) = (request.clone(), self.screen.downgrade());
                 cx.spawn_in(window, async move |app, cx| {
                     cx.background_executor().timer(Duration::from_millis(150)).await;
                     app.update_in(cx, |app, window, cx| {
                         let plan = app.sample.plan(&request);
-                        app.screen.update(cx, |screen, cx| screen.show_plan(request.id, plan, window, cx));
+                        let _ = screen.update(cx, |screen, cx| screen.show_plan(request.id, plan, window, cx));
                     })
                 })
                 .detach();
@@ -175,10 +200,10 @@ impl Around {
         }
     }
 
-    /// Goes through the steps one after the other, and changes nothing but the made-up disk.
+    /// Goes through the steps one after the other. Each changes the made-up disk, and nothing else.
     fn run(&mut self, confirmed: Confirmed, window: &mut Window, cx: &mut Context<Self>) {
         self.is_running = true;
-        let job = Job::new(&self.sample, &confirmed);
+        let mut job = Job::new(&self.sample, &confirmed);
         cx.spawn_in(window, async move |app, cx| {
             let mut run = confirmed.start();
             let count = run.steps.len() + usize::from(run.recovery.is_some());
@@ -193,15 +218,15 @@ impl Around {
                 run.steps[step].1 = Progress::Now;
                 app.update_in(cx, |app, window, cx| app.show_run(&run, window, cx))?;
                 cx.background_executor().timer(pause).await;
-                run.steps[step].1 = job.carry_out(step);
+                run.steps[step].1 = app.update(cx, |app, _| job.carry_out(Rc::make_mut(&mut app.sample), step))?;
                 if matches!(run.steps[step].1, Progress::Failed(_)) {
                     run.steps[step + 1..].iter_mut().for_each(|(_, progress)| *progress = Progress::NotReached);
                     break;
                 }
             }
             app.update_in(cx, |app, window, cx| {
-                let after = job.finish(&app.sample, &mut run);
-                app.show(after, window, cx);
+                run.result = Some(job.result(&app.sample, &run));
+                app.show((*app.sample).clone(), window, cx);
                 app.show_run(&run, window, cx);
                 app.is_running = false;
                 println!("done");
@@ -225,11 +250,19 @@ impl Around {
                 self.disk = (self.disk + 1) % DISKS.len();
                 let (name, sample) = DISKS[self.disk];
                 println!("disk: {name}");
-                self.show(sample(), window, cx);
+                self.sample = Rc::new(sample());
+                (self.screen, self._events) = Self::open(&self.sample, self.view, self.appearance, window, cx);
+                cx.notify();
             }
             "f7" => {
-                self.is_dark = !self.is_dark;
-                let appearance = if self.is_dark { Appearance::Dark } else { Appearance::Light };
+                let is_dark = match self.appearance {
+                    Appearance::System => {
+                        matches!(window.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark)
+                    }
+                    appearance => appearance == Appearance::Dark,
+                };
+                self.appearance = if is_dark { Appearance::Light } else { Appearance::Dark };
+                let appearance = self.appearance;
                 self.screen.update(cx, |screen, cx| screen.set_appearance(appearance, cx));
             }
             "f8" => println!("frames: {}", self.frames),

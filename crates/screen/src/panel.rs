@@ -2,16 +2,17 @@
 
 use gpui_kit::{
     AnyElement, Context, FontWeight, IntoElement, Role, SharedString, Window,
-    base::{Scrollbar, ScrollbarMode},
-    div, list,
+    base::{Scrollbar, ScrollbarHandle, ScrollbarMode},
+    canvas, div, list,
     prelude::*,
     px, relative,
 };
 
 use crate::{
-    data::{Freed, Noun, Offer, View},
-    pages::Row,
+    data::{Freed, Noun, Offer},
+    pages,
     ring::{Level, ease},
+    rows::Place,
     screen::{Screen, TITLE},
     shown::Item,
     stage::{NOTHING, Panel},
@@ -38,21 +39,22 @@ pub(crate) const SHARES: f32 = 62.;
 impl Screen {
     pub(crate) fn panel(&mut self, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.reveal_action(window);
+        // What is in it is only the same as long as the same unit is open. A press that began in another one is over.
+        let page = match self.state.open() {
+            Some(open) => format!("unit {} {}", open.id.section, open.id.unit),
+            None => "units".to_owned(),
+        };
         let appears = ease(self.appears.at(cx.background_executor().now()));
         let has_dialog = self.has_dialog();
-        let place = self.room(window).panel;
-        if self.view == View::Bubbles {
-            if place == Panel::Closed {
-                return None;
-            }
+        if self.has_stage() {
             // The ring goes on behind it, so it takes the clicks. It comes in from the edge.
-            let panel = div().absolute().right_0().bottom_0().occlude().bg(theme.panel).flex().flex_col();
-            let panel = match place {
+            let panel = div().id(page).absolute().right_0().bottom_0().occlude().bg(theme.panel).flex().flex_col();
+            let panel = match self.room(window).panel {
+                Panel::Closed => return None,
                 Panel::Below(height) => {
                     panel.left_0().h(px(height)).bottom(px(-height * (1. - appears))).rounded_t(px(14.))
                 }
                 Panel::Side(width) => panel.w(px(width)).top(px(TITLE)).right(px(-width * (1. - appears))),
-                Panel::Closed => panel,
             };
             let content =
                 if has_dialog { Vec::from_iter(self.dialog(theme, cx)) } else { self.unit(theme, window, cx) };
@@ -62,7 +64,7 @@ impl Screen {
         let full = || div().absolute().top(px(TITLE)).left_0().right_0().bottom_0().flex().flex_col();
         let is_open = self.state.open().is_some();
         let content = if is_open { self.unit(theme, window, cx) } else { self.units(theme, window, cx) };
-        let page = div().flex_1().min_h_0().flex().flex_col().opacity(appears);
+        let page = div().id(page).flex_1().min_h_0().flex().flex_col().opacity(appears);
         let page = page.ml(px(self.appears_from * (1. - appears))).children(content);
         let dialog = has_dialog.then(|| {
             let dialog = div().w_full().max_w(px(520.)).h_full().max_h(px(620.)).rounded(px(14.)).overflow_hidden();
@@ -75,13 +77,9 @@ impl Screen {
         Some(div().absolute().inset_0().child(page).children(dialog).into_any_element())
     }
 
-    pub(crate) fn is_wide(&self) -> bool {
-        self.view == View::List
-    }
-
     /// Keeps the content of a wide list in the middle of the window.
     fn inset(&self, window: &Window) -> f32 {
-        if self.is_wide() { ((f32::from(window.viewport_size().width) - WIDEST) / 2.).max(0.) } else { 0. }
+        if !self.has_stage() { ((f32::from(window.viewport_size().width) - WIDEST) / 2.).max(0.) } else { 0. }
     }
 
     // All units, or those of one section
@@ -109,7 +107,7 @@ impl Screen {
             let is_picked = section == Some(at);
             let share = shown.share(kind.size);
             let key = kind.key.clone();
-            widgets::button(("kind", at), format!("{}, {share}", kind.name), theme)
+            widgets::button(format!("kind {key}"), format!("{}, {share}", kind.name), theme)
                 .aria_toggled(widgets::toggled(is_picked))
                 .flex()
                 .items_center()
@@ -210,9 +208,11 @@ impl Screen {
             let theme = screen.theme(window);
             div().px(px(LINE_INSET + inset)).children(screen.row(which, at, &theme, window, cx)).into_any_element()
         });
-        let (line, ink, ink2) = (theme.line, theme.ink, theme.ink2);
+        let ink = theme.ink;
+        let (state, known) = (rows.list.clone(), rows.known_place());
+        let screen = cx.weak_entity();
         widgets::told(id, self.role(which, Role::List), name)
-            .track_focus(&rows.focus.clone().tab_stop(which == Which::Dialog || !rows.has_stops()))
+            .track_focus(&rows.focus.clone().tab_stop(!rows.has_stops()))
             .on_key_down(cx.listener(Self::on_page_key))
             .border_2()
             .border_color(fade(ink, 0.))
@@ -221,15 +221,18 @@ impl Screen {
             .flex_1()
             .min_h_0()
             .child(list(rows.list.clone(), draw).size_full())
-            .child(div().absolute().inset_0().child(
-                Scrollbar::vertical(&rows.list).id(format!("{id} scrollbar")).mode(ScrollbarMode::Always).styles(
-                    |styles| {
-                        styles
-                            .thumb(|thumb| thumb.bg(line).radius(px(4.)))
-                            .thumb_hover(|thumb| thumb.bg(ink2).radius(px(4.)))
-                            .thumb_active(|thumb| thumb.bg(ink2).radius(px(4.)))
-                    },
-                ),
+            .child(scrollbar(format!("{id} scrollbar"), &rows.list, theme))
+            // By now the list is laid out, so it is known where each row is.
+            .child(canvas(
+                move |_, window, cx| {
+                    let place = Place::of(&state);
+                    if known != Some(place) {
+                        window.defer(cx, move |window, cx| {
+                            let _ = screen.update(cx, |screen, cx| screen.laid_out(which, place, window, cx));
+                        });
+                    }
+                },
+                |_, (), _, _| (),
             ))
             .into_any_element()
     }
@@ -241,7 +244,7 @@ impl Screen {
         let shown = &self.shown;
         let Some(item) = shown.item(&open.id) else { return Vec::new() };
         let inset = self.inset(window);
-        let is_wide = self.is_wide();
+        let is_wide = !self.has_stage();
         let mut about = vec![text::size(item.size)];
         about.extend(is_wide.then(|| format!("{} of the disk", shown.share(item.size))));
         about.extend(item.place().map(|place| shown.path(place).to_string()));
@@ -282,13 +285,14 @@ impl Screen {
             tally.pb(px(4.)).child(selected).child(clear)
         });
         let actions = offered.actions.iter().enumerate().map(|(at, (action, focus))| {
-            let name = action.name.clone();
+            let name = text::name(&action.name);
             match &action.offer {
                 Offer::Frees(freed) => {
                     let frees = frees(*freed);
                     let action = action.clone();
                     let hover = mix(theme.hover, theme.ink, 0.08);
-                    widgets::control(("action", at), Role::Button, format!("{name}, {frees}"), theme)
+                    let id = format!("action {} {name}", action.key);
+                    widgets::control(id, Role::Button, format!("{name}, {frees}"), theme)
                         .track_focus(focus)
                         .flex()
                         .justify_between()
@@ -301,7 +305,7 @@ impl Screen {
                         .hover(move |style| style.bg(hover))
                         .child(div().min_w_0().font_weight(FontWeight::SEMIBOLD).child(name))
                         .child(div().flex_none().text_size(px(14.)).text_color(theme.ink2).child(frees))
-                        .on_press(cx, move |screen, window, cx| screen.pick(action.clone(), window, cx))
+                        .on_press(cx, move |screen, window, cx| screen.pick(&action, window, cx))
                         .into_any_element()
                 }
                 Offer::Blocked(reason) => {
@@ -318,20 +322,24 @@ impl Screen {
                 }
             }
         });
-        let has_columns = self.is_wide() && f32::from(window.viewport_size().width) > 660. && offered.actions.len() > 1;
+        let has_columns =
+            !self.has_stage() && f32::from(window.viewport_size().width) > 660. && offered.actions.len() > 1;
         // They scroll by themselves, so the keyboard can bring each one into view.
         let actions = div()
             .id("actions")
-            .min_h_0()
+            .size_full()
             .overflow_y_scroll()
             .track_scroll(&offered.scroll)
+            .px(px(12. + inset))
             .grid()
             .grid_cols(if has_columns { 2 } else { 1 })
             .gap(px(4.))
             .children(actions);
+        let actions = div().relative().flex().flex_col().min_h_0().child(actions);
+        let actions = actions.child(scrollbar("actions scrollbar".to_owned(), &offered.scroll, theme));
         let offers = div().flex().flex_col().flex_none().max_h(relative(0.5)).border_t_1().border_color(theme.line);
-        let offers = offers.px(px(12. + inset)).pt(px(10.)).pb(px(12.)).children(tally).child(actions);
-        Some(offers.into_any_element())
+        let tally = tally.map(|tally| div().flex_none().px(px(12. + inset)).child(tally));
+        Some(offers.pt(px(10.)).pb(px(12.)).children(tally).child(actions).into_any_element())
     }
 
     // The plan and what became of it
@@ -362,10 +370,11 @@ impl Screen {
         let foot = match &open.stage {
             Stage::Choosing => return None,
             Stage::Preparing(_) => foot.child(go_back()).child(waiting("One moment")),
+            Stage::Checking(..) => foot.child(go_back()).child(waiting("Checking again")),
             Stage::Confirming(confirmed) => {
-                let name = &confirmed.request.action.name;
+                let name = text::name(&confirmed.request.action.name);
                 let confirm = widgets::button("confirm", name.clone(), theme).on_press(cx, Self::confirm);
-                foot.child(go_back()).child(main(confirm, name.clone()))
+                foot.child(go_back()).child(main(confirm, name))
             }
             Stage::Running(..) => foot.child(waiting("Working")),
             Stage::Finished(..) => {
@@ -373,12 +382,15 @@ impl Screen {
                 foot.child(main(back(name.clone()), name))
             }
         };
-        let title = match self.dialog.row(0) {
-            Some(Row::Title(title)) => title.clone(),
-            _ => SharedString::default(),
+        // A press that began on another plan is over.
+        let id = match &open.stage {
+            Stage::Confirming(confirmed) => format!("plan {}", confirmed.request.id.0),
+            _ => "plan".to_owned(),
         };
+        let title = pages::dialog_title(&open.stage)?;
         let dialog = widgets::told("dialog", Role::AlertDialog, title).size_full().flex().flex_col();
-        Some(dialog.child(self.rows(Which::Dialog, theme, 0., cx)).child(foot).into_any_element())
+        let content = div().id(id).size_full().flex().flex_col().child(self.rows(Which::Dialog, theme, 0., cx));
+        Some(dialog.child(content.child(foot)).into_any_element())
     }
 
     /// What the list of a plan is called.
@@ -412,6 +424,18 @@ impl Screen {
         let link = widgets::link("scan note", name, theme).text_color(theme.ink2);
         Some(link.on_press(cx, move |screen, window, cx| screen.go_to_item(&unread, window, cx)))
     }
+}
+
+/// A scrollbar on the right side of what it is for. It is only there if there is more than can be seen.
+fn scrollbar<H: ScrollbarHandle + Clone>(id: String, of: &H, theme: &Theme) -> impl IntoElement + use<H> {
+    let (line, ink2) = (theme.line, theme.ink2);
+    let bar = Scrollbar::vertical(of).id(id).mode(ScrollbarMode::Always).styles(|styles| {
+        styles
+            .thumb(|thumb| thumb.bg(line).radius(px(4.)))
+            .thumb_hover(|thumb| thumb.bg(ink2).radius(px(4.)))
+            .thumb_active(|thumb| thumb.bg(ink2).radius(px(4.)))
+    });
+    div().absolute().inset_0().child(bar)
 }
 
 fn frees(freed: Freed) -> String {

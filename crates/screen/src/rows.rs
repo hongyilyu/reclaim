@@ -1,10 +1,13 @@
 //! A long list where only visible rows exist, and which is a single stop for the Tab key.
 //!
 //! Arrow keys move through what can be used in it. The row they are on has the focus, so screen readers read it.
+//!
+//! What has the keyboard can always be seen. That needs the place of each row, so [`Rows::laid_out`] takes care of it
+//! after every layout that moved something, whatever moved it.
 
-use std::{collections::HashMap, ops::Range};
+use std::collections::HashMap;
 
-use gpui_kit::{App, FocusHandle, ListAlignment, ListOffset, ListState, Window, px};
+use gpui_kit::{App, FocusHandle, ListAlignment, ListOffset, ListState, Pixels, Size, Window, px};
 
 use crate::pages::{Row, Stop};
 
@@ -16,8 +19,27 @@ pub(crate) struct Rows {
     /// The row the Tab key leads to.
     current: Option<Stop>,
     pub list: ListState,
-    /// The list as a whole. It has the focus when nothing in it can be used, so that keys still scroll it.
+    /// The list as a whole. It has the focus when no row in view can be used, so that keys still scroll it.
     pub focus: FocusHandle,
+    /// Where the list was when it was laid out last.
+    place: Option<Place>,
+    /// A row to scroll to once the list is laid out.
+    wanted: Option<usize>,
+}
+
+/// Where a list is in its rows, and its size.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct Place {
+    row: usize,
+    offset: Pixels,
+    size: Size<Pixels>,
+}
+
+impl Place {
+    pub(crate) fn of(list: &ListState) -> Self {
+        let top = list.logical_scroll_top();
+        Self { row: top.item_ix, offset: top.offset_in_item, size: list.viewport_bounds().size }
+    }
 }
 
 /// What a list looked like when it was left.
@@ -81,11 +103,25 @@ impl Rows {
             current: None,
             list: ListState::new(0, ListAlignment::Top, px(200.)),
             focus: cx.focus_handle(),
+            place: None,
+            wanted: None,
+        }
+    }
+
+    /// Shows the same list with rows that changed, such as a step that is done. It doesn't move.
+    pub(crate) fn update(&mut self, rows: Vec<Row>, cx: &App) {
+        let stops = self.stops.iter().map(|stop| stop.as_ref().map(|(stop, _)| stop.clone()));
+        if rows.iter().map(Row::stop).eq(stops) {
+            let changed = (0..rows.len()).filter(|&at| rows[at] != self.rows[at]);
+            changed.for_each(|at| self.list.remeasure_items(at..at + 1));
+            self.rows = rows;
+        } else {
+            self.fill(rows, Some(self.kept()), cx);
         }
     }
 
     /// Replaces all rows. Rows that are still there keep the focus.
-    pub(crate) fn set(&mut self, rows: Vec<Row>, kept: Option<Kept>, cx: &App) {
+    pub(crate) fn fill(&mut self, rows: Vec<Row>, kept: Option<Kept>, cx: &App) {
         let mut old: HashMap<Stop, FocusHandle> = std::mem::take(&mut self.stops).into_iter().flatten().collect();
         let stops = rows.iter().map(|row| {
             let stop = row.stop()?;
@@ -113,6 +149,7 @@ impl Rows {
             });
         }
         self.current = current.or_else(|| self.stops.iter().flatten().next().map(|(stop, _)| stop.clone()));
+        (self.place, self.wanted) = (None, None);
     }
 
     pub(crate) fn kept(&self) -> Kept {
@@ -152,25 +189,87 @@ impl Rows {
         }
     }
 
+    fn current_at(&self) -> Option<usize> {
+        self.current.as_ref().and_then(|stop| self.find(stop))
+    }
+
+    fn focused_at(&self, window: &Window) -> Option<usize> {
+        self.stops.iter().position(|stop| stop.as_ref().is_some_and(|(_, focus)| focus.is_focused(window)))
+    }
+
+    /// Whether the user can see a row, or most of it. It is only known for rows that were laid out.
+    fn shows(&self, at: usize) -> bool {
+        let (view, edge) = (self.list.viewport_bounds(), px(8.));
+        let row = self.list.bounds_for_item(at);
+        row.is_some_and(|row| row.bottom() > view.top() + edge && row.top() < view.bottom() - edge)
+    }
+
     /// Focuses the row the Tab key leads to, or the whole list if nothing in it can be used.
-    pub(crate) fn enter(&self, window: &mut Window, cx: &mut App) {
-        let current = self.current.as_ref().and_then(|stop| self.find(stop)).and_then(|at| self.stops[at].as_ref());
-        current.map_or(&self.focus, |(_, focus)| focus).focus(window, cx);
+    pub(crate) fn enter(&mut self, window: &mut Window, cx: &mut App) {
+        self.wanted = self.current_at();
+        let row = self.wanted.and_then(|at| self.stops[at].as_ref());
+        row.map_or(&self.focus, |(_, focus)| focus).focus(window, cx);
+    }
+
+    /// Scrolls to the row with the keyboard, if one has it.
+    pub(crate) fn want_focused(&mut self, window: &Window) {
+        self.wanted = self.focused_at(window);
+    }
+
+    /// Scrolls to the first row like this.
+    pub(crate) fn want(&mut self, is_it: impl Fn(&Row) -> bool) {
+        self.wanted = self.rows.iter().position(is_it);
+    }
+
+    /// Whether the first row like this is in view.
+    pub(crate) fn shows_row(&self, is_it: impl Fn(&Row) -> bool) -> bool {
+        self.rows.iter().position(is_it).is_none_or(|at| self.shows(at))
+    }
+
+    /// The place that [`Rows::laid_out`] knows about. `None` if it has something to do in any case.
+    pub(crate) fn known_place(&self) -> Option<Place> {
+        self.place.filter(|_| self.wanted.is_none())
+    }
+
+    /// Follows a layout that moved something to this place. Returns whether anything changed.
+    pub(crate) fn laid_out(&mut self, place: Place, window: &mut Window, cx: &mut App) -> bool {
+        if place != Place::of(&self.list) {
+            // It has moved on since. The next layout will tell where to.
+            return false;
+        }
+        let is_resized = self.place.replace(place).is_some_and(|before| before.size != place.size);
+        let focused = self.focused_at(window);
+        if let Some(wanted) = self.wanted.take().or(focused.filter(|_| is_resized)) {
+            self.reveal(wanted);
+            return true;
+        }
+        let Some(at) = focused.or_else(|| self.current_at()).filter(|&at| !self.shows(at)) else { return false };
+        // The user scrolled away from it. A key would now do something that can't be seen, and the Tab key leads
+        // nowhere, because rows out of view aren't drawn.
+        if focused == Some(at) {
+            self.focus.focus(window, cx);
+        }
+        let below = place.row..self.stops.len();
+        let mut drawn = below.take_while(|&at| self.list.bounds_for_item(at).is_some());
+        if let Some(next) = drawn.find(|&at| self.stops[at].is_some() && self.shows(at)) {
+            self.current = self.stops[next].as_ref().map(|(stop, _)| stop.clone());
+        }
+        true
     }
 
     /// Follows a key to another row. Without one it scrolls.
     pub(crate) fn go(&mut self, go: Go, window: &mut Window, cx: &mut App) {
         let stops: Vec<usize> = (0..self.stops.len()).filter(|&at| self.stops[at].is_some()).collect();
-        let focused =
-            stops.iter().position(|&at| self.stops[at].as_ref().is_some_and(|(_, focus)| focus.is_focused(window)));
+        let focused = self.focused_at(window).and_then(|at| stops.iter().position(|&stop| stop == at));
         let next = match focused {
-            Some(from) => Some(go.from(from, stops.len(), PAGE)).filter(|&to| to != from),
-            None => (go == Go::Down || go == Go::First).then_some(0).filter(|_| !stops.is_empty()),
+            Some(from) => Some(stops[go.from(from, stops.len(), PAGE)]).filter(|&to| to != stops[from]),
+            // The list itself has the keyboard. From there it goes to a row in view.
+            None if matches!(go, Go::Up | Go::Down) => self.current_at().filter(|&at| self.shows(at)),
+            None => None,
         };
         if let Some(next) = next {
-            self.current = self.stops[stops[next]].as_ref().map(|(stop, _)| stop.clone());
+            self.current = self.stops[next].as_ref().map(|(stop, _)| stop.clone());
             self.enter(window, cx);
-            self.reveal(stops[next]);
             return;
         }
         let page = self.list.viewport_bounds().size.height * 0.9;
@@ -184,39 +283,14 @@ impl Rows {
         }
     }
 
-    /// Scrolls to the row the Tab key leads to, if it can't be seen. What was just filled has to be laid out first.
-    pub(crate) fn reveal_current(&self) {
-        if let Some(at) = self.current.as_ref().and_then(|stop| self.find(stop)) {
-            self.reveal(at);
-        }
-    }
-
-    /// Scrolls to the first row like this.
-    pub(crate) fn reveal_row(&self, is_it: impl Fn(&Row) -> bool) {
-        if let Some(at) = self.rows.iter().position(is_it) {
-            self.reveal(at);
-        }
-    }
-
     fn reveal(&self, at: usize) {
-        let viewport = self.list.viewport_bounds();
+        let view = self.list.viewport_bounds();
         match self.list.bounds_for_item(at) {
-            Some(row) if row.top() >= viewport.top() && row.bottom() <= viewport.bottom() => {}
+            Some(row) if row.top() >= view.top() && row.bottom() <= view.bottom() => {}
             Some(_) => self.list.scroll_to_reveal_item(at),
-            // It wasn't drawn yet, so its place is only a guess.
+            // It is above the view, or it wasn't drawn yet and its place is only a guess.
             None => self.list.scroll_to(ListOffset { item_ix: at, offset_in_item: px(0.) }),
         }
-    }
-
-    /// After scrolling with the pointer, the Tab key leads to a row that can be seen.
-    pub(crate) fn scrolled(&mut self, visible: Range<usize>, window: &Window) {
-        let Some(at) = self.current.as_ref().and_then(|stop| self.find(stop)) else { return };
-        let focused = self.stops[at].as_ref().is_some_and(|(_, focus)| focus.is_focused(window));
-        if focused || visible.contains(&at) {
-            return;
-        }
-        let first = visible.into_iter().filter_map(|at| self.stops.get(at)?.as_ref()).next();
-        self.current = first.map(|(stop, _)| stop.clone()).or(self.current.take());
     }
 }
 

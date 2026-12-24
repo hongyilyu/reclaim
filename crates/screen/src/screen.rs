@@ -8,11 +8,11 @@ use gpui_kit::{
 };
 
 use crate::{
-    data::{Action, Answers, Disk, Event, Freed, Plan, Progress, RequestId, Run, UnitId, View},
-    pages::{Page, Row, Stop},
+    data::{Action, Answers, Disk, Event, Freed, Plan, Progress, RequestId, Run, Selection, UnitId, View},
+    pages::{self, Page, Row, Stop},
     panel::Which,
     ring::{Camera, Glide, Hit, Level, MOVE, Ring},
-    rows::{Go, Kept, Rows},
+    rows::{self, Go, Kept, Rows},
     shown::{Group, Shown},
     stage::{Labels, NOTE, NOTICE, Room},
     state::{Back, Place, Stage, State},
@@ -58,6 +58,8 @@ pub struct Screen {
     /// The rows of the plan or the result, when there is one.
     pub(crate) dialog: Rows,
     on_page: Page,
+    /// [`Shown::version`] of the data in the lists.
+    filled: u64,
     kept: HashMap<Page, Kept>,
     /// How far the page has appeared, and from how far on the right it comes.
     pub(crate) appears: Glide,
@@ -71,6 +73,8 @@ pub struct Screen {
 
 /// What the app says about the selection.
 pub(crate) struct Offered {
+    /// What it was asked about, and with which data.
+    asked: (u64, Selection),
     pub frees: Freed,
     pub actions: Vec<(Action, FocusHandle)>,
     pub scroll: ScrollHandle,
@@ -90,8 +94,10 @@ impl Screen {
             // What had it is gone, such as a link that did its work.
             cx.on_focus_lost(window, Self::enter),
         ];
+        let shown = Rc::new(Shown::new(disk));
         let mut screen = Self {
-            shown: Rc::new(Shown::new(disk)),
+            filled: shown.version,
+            shown,
             answers,
             state: State::new(),
             view,
@@ -115,31 +121,37 @@ impl Screen {
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         };
-        screen.aim(cx);
-        screen.fill_page(cx);
+        screen.page.fill(pages::rows(&screen.shown, &screen.state), None, cx);
+        screen.refresh(cx);
         screen.appear(0., cx);
         screen.enter(window, cx);
         screen
     }
 
     /// Shows newer data. What is open, selected and focused stays, as far as it still exists.
+    ///
+    /// If a plan is on the screen, this asks for it again with [`Event::Prepare`], and nothing can be confirmed until
+    /// that is answered.
     pub fn show(&mut self, disk: Disk, answers: Rc<dyn Answers>, window: &mut Window, cx: &mut Context<Self>) {
         let before = (self.has_dialog(), Page::of(&self.state));
         let old = std::mem::replace(&mut self.shown, Rc::new(Shown::new(disk)));
         self.answers = answers;
-        self.state.follow(&old, &self.shown, &*self.answers);
-        self.ask(cx);
+        let request = self.state.follow(&old, &self.shown, &*self.answers);
         self.hot = None;
         self.labels.forget_widths();
-        self.aim(cx);
-        self.fill_page(cx);
-        self.fill_dialog(cx);
+        self.refresh(cx);
         if before != (self.has_dialog(), Page::of(&self.state)) {
             self.enter(window, cx);
-        } else if self.ring_focus.is_focused(window) {
+        } else if window.last_input_was_keyboard() {
+            // The row with the keyboard can be somewhere else now.
+            self.page.want_focused(window);
+        }
+        if self.ring_focus.is_focused(window) {
             self.put_cursor(window);
         }
-        cx.notify();
+        if let Some(request) = request {
+            cx.emit(Event::Prepare(request));
+        }
     }
 
     /// Shows the exact steps of what the user asked for, or why they couldn't be worked out. An answer the user no
@@ -151,25 +163,31 @@ impl Screen {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let was_checking = self.is_checking();
         if self.state.planned(request, plan) {
-            self.stage_changed(window, cx);
+            self.refresh(cx);
+            // A plan that is still the same has kept the keyboard.
+            if !was_checking || !self.has_dialog() {
+                self.enter(window, cx);
+            }
         }
     }
 
     /// Shows how far a confirmed plan is. Once it has a result, the user can go back to the unit.
     pub fn show_run(&mut self, run: Run, window: &mut Window, cx: &mut Context<Self>) {
         let finished = run.result.is_some();
+        // The list follows the steps, unless the user looks at something else in it.
+        let is_now = |row: &Row| matches!(row, Row::Step(_, _, Progress::Now));
+        let follows = self.dialog.shows_row(is_now);
         if !self.state.ran(run) {
             return;
         }
-        self.fill_dialog(cx);
+        self.refresh(cx);
         if finished {
-            self.selection_changed(cx);
             self.enter(window, cx);
-        } else {
-            self.dialog.reveal_row(|row| matches!(row, Row::Step(_, _, Progress::Now)));
+        } else if follows {
+            self.dialog.want(is_now);
         }
-        cx.notify();
     }
 
     /// Uses light or dark colors, or follows the system.
@@ -187,6 +205,10 @@ impl Screen {
         self.view == View::Bubbles
     }
 
+    fn is_checking(&self) -> bool {
+        self.state.open().is_some_and(|open| matches!(open.stage, Stage::Checking(..)))
+    }
+
     pub(crate) fn has_dialog(&self) -> bool {
         self.state.open().is_some_and(|open| !matches!(open.stage, Stage::Choosing))
     }
@@ -201,10 +223,9 @@ impl Screen {
         self.hot = None;
         self.pointer = None;
         self.drawn = None;
-        self.aim(cx);
+        self.refresh(cx);
         self.appear(0., cx);
         cx.emit(Event::ViewChanged(view));
-        cx.notify();
     }
 
     pub(crate) fn go_to_disk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -233,47 +254,59 @@ impl Screen {
     pub(crate) fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.state.back(&self.shown) {
             Back::Stayed => {}
-            Back::ToTheParts => self.stage_changed(window, cx),
+            Back::ToTheParts => {
+                self.refresh(cx);
+                self.enter(window, cx);
+            }
             Back::Closed(unit) => self.moved(unit, window, cx),
         }
     }
 
-    pub(crate) fn toggle_part(&mut self, part: &SharedString, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_part(&mut self, part: &SharedString, cx: &mut Context<Self>) {
         self.state.toggle(part);
         self.page.choose(&Stop::Part(part.clone()));
-        self.selection_changed(cx);
-        // What can be done with the selection takes space from the list, and could cover this part.
-        self.reveal_current(window, cx);
+        self.refresh(cx);
+        // It can be out of view after a click on the ring, or because what can be done with it takes space from the list.
+        self.page.want(|row| matches!(row, Row::Part(key, _) if key == part));
     }
 
     pub(crate) fn toggle_group(&mut self, group: Group, cx: &mut Context<Self>) {
         self.state.toggle_group(&self.shown, group);
-        self.selection_changed(cx);
+        self.refresh(cx);
     }
 
     pub(crate) fn clear_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.state.clear_selection();
-        self.selection_changed(cx);
+        self.refresh(cx);
         self.enter(window, cx);
     }
 
-    pub(crate) fn pick(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn pick(&mut self, action: &Action, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(request) = self.state.pick(&self.shown, action, &*self.answers) {
             cx.emit(Event::Prepare(request));
-            self.stage_changed(window, cx);
+            self.refresh(cx);
+            self.enter(window, cx);
         }
     }
 
     pub(crate) fn toggle_recovery(&mut self, cx: &mut Context<Self>) {
         self.state.toggle_recovery();
-        self.fill_dialog(cx);
-        cx.notify();
+        self.refresh(cx);
     }
 
     pub(crate) fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(confirmed) = self.state.confirm() {
             cx.emit(Event::Run(confirmed));
-            self.stage_changed(window, cx);
+            self.refresh(cx);
+            self.enter(window, cx);
+        }
+    }
+
+    /// Follows a layout that moved something in a list.
+    pub(crate) fn laid_out(&mut self, which: Which, place: rows::Place, window: &mut Window, cx: &mut Context<Self>) {
+        let rows = if which == Which::Page { &mut self.page } else { &mut self.dialog };
+        if rows.laid_out(place, window, cx) {
+            cx.notify();
         }
     }
 
@@ -281,6 +314,7 @@ impl Screen {
         if self.hot != hot {
             self.hot = hot;
             self.stand_out(cx);
+            cx.notify();
         }
     }
 
@@ -290,25 +324,21 @@ impl Screen {
     fn moved(&mut self, closed: Option<UnitId>, window: &mut Window, cx: &mut Context<Self>) {
         self.hot = None;
         self.pointer = None;
-        self.ask(cx);
-        self.aim(cx);
-        self.fill_page(cx);
-        self.fill_dialog(cx);
+        self.refresh(cx);
         if let Some(closed) = closed {
             self.page.choose(&Stop::Item(closed.clone()));
             self.cursor = Some(closed);
         }
         self.enter(window, cx);
-        cx.notify();
     }
 
-    /// After a plan appeared, changed or went away.
-    fn stage_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.hot = None;
+    /// Brings everything on the screen in line with the data, with what is open and with the view.
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.ask(cx);
         self.aim(cx);
+        self.fill_page(cx);
         self.fill_dialog(cx);
         self.stand_out(cx);
-        self.enter(window, cx);
         cx.notify();
     }
 
@@ -317,12 +347,14 @@ impl Screen {
         if self.has_dialog() {
             // Not on a button, so that a key held a moment too long confirms nothing.
             self.dialog.focus.focus(window, cx);
-        } else if self.has_stage() && self.state.open().is_none() {
+        } else if self.ring_has_keys() {
             self.ring_focus.focus(window, cx);
             self.put_cursor(window);
+        } else if self.has_stage() && self.state.open().is_none() {
+            // An empty kind has nothing to move to, but the Escape key still has to get here.
+            self.focus.focus(window, cx);
         } else {
             self.page.enter(window, cx);
-            self.reveal_current(window, cx);
         }
     }
 
@@ -332,17 +364,6 @@ impl Screen {
             let first = self.bubbles().next();
             self.cursor = first.map(|item| self.shown.items[item].id.clone());
         }
-    }
-
-    /// Scrolls to the row that the keyboard is on. Where that is, is known once the next frame is laid out.
-    fn reveal_current(&self, window: &mut Window, cx: &mut Context<Self>) {
-        cx.on_next_frame(window, |_, window, cx| {
-            cx.on_next_frame(window, |screen, _, cx| {
-                screen.page.reveal_current();
-                cx.notify();
-            });
-            cx.notify();
-        });
     }
 
     /// Scrolls to an action when the keyboard comes to it.
@@ -366,40 +387,34 @@ impl Screen {
         // It moves from where it was drawn last. If it wasn't, there is nothing to move from.
         let is_still = cx.reduce_motion() || (self.drawn.is_none() && !self.ring.is_new());
         self.ring.aim(&self.shown, level, self.drawn, is_still, now);
-        self.stand_out_quietly(cx);
     }
 
     /// Asks what can be done with the selection. The answer stays until the selection or the data changes.
     fn ask(&mut self, cx: &App) {
-        let old = self.offered.take().map_or_else(Vec::new, |offered| offered.actions);
         let selection = self.state.open().and_then(|open| open.selection(&self.shown));
-        self.offered = selection.map(|selection| {
-            let actions = self.answers.actions(&selection).into_iter().map(|action| {
+        let asked = selection.map(|selection| (self.shown.version, selection));
+        if self.offered.as_ref().map(|offered| &offered.asked) == asked.as_ref() {
+            return;
+        }
+        let old = self.offered.take().map_or_else(Vec::new, |offered| offered.actions);
+        self.offered = asked.map(|asked| {
+            let actions = self.answers.actions(&asked.1).into_iter().map(|action| {
                 // The keyboard stays on an action that is still there.
                 let focus = old.iter().find(|(old, _)| old.key == action.key).map(|(_, focus)| focus.clone());
                 (action, focus.unwrap_or_else(|| cx.focus_handle().tab_stop(true)))
             });
             Offered {
-                frees: self.answers.frees(&selection),
+                frees: self.answers.frees(&asked.1),
                 actions: actions.collect(),
                 scroll: ScrollHandle::new(),
                 focused: None,
+                asked,
             }
         });
     }
 
-    fn selection_changed(&mut self, cx: &mut Context<Self>) {
-        self.ask(cx);
-        self.stand_out(cx);
-    }
-
-    fn stand_out(&mut self, cx: &mut Context<Self>) {
-        self.stand_out_quietly(cx);
-        cx.notify();
-    }
-
     /// Lifts the slices of the selected parts, and of the one the pointer is on.
-    fn stand_out_quietly(&mut self, cx: &App) {
+    fn stand_out(&mut self, cx: &App) {
         let open = self.state.open();
         let hot = &self.hot;
         let selected = |key: &SharedString| open.is_some_and(|open| open.selected.contains(key));
@@ -421,37 +436,33 @@ impl Screen {
     /// Fills the list with what is open. It comes back as it was left.
     fn fill_page(&mut self, cx: &mut Context<Self>) {
         let page = Page::of(&self.state);
+        let rows = pages::rows(&self.shown, &self.state);
+        let has_newer_data = std::mem::replace(&mut self.filled, self.shown.version) != self.shown.version;
         let left = std::mem::replace(&mut self.on_page, page.clone());
-        let same = left == page;
-        // An opened unit starts at its top, unless this only brings newer data.
-        let kept = match &left {
-            _ if same => Some(self.page.kept()),
-            Page::Unit(_) => self.kept.get(&page).cloned(),
-            Page::Items(_) => {
-                self.kept.insert(left, self.page.kept());
-                self.kept.get(&page).cloned()
+        if left == page {
+            if has_newer_data {
+                self.page.fill(rows, Some(self.page.kept()), cx);
+            } else {
+                self.page.update(rows, cx);
             }
-        };
-        self.page.set(crate::pages::rows(&self.shown, &self.state), kept, cx);
-        self.follow_scrolling(cx);
-        if !same {
-            // Going in comes from the right, and going back from the left.
-            self.appear(if matches!(self.on_page, Page::Unit(_)) { 28. } else { -28. }, cx);
+            return;
         }
-    }
-
-    fn follow_scrolling(&self, cx: &Context<Self>) {
-        let screen = cx.weak_entity();
-        self.page.list.set_scroll_handler(move |event, window, cx| {
-            let visible = event.visible_range.clone();
-            let _ = screen.update(cx, |screen, _| screen.page.scrolled(visible, window));
-        });
+        // An opened unit starts at its top.
+        if matches!(left, Page::Items(_)) {
+            self.kept.insert(left, self.page.kept());
+        }
+        self.page.fill(rows, self.kept.get(&page).cloned(), cx);
+        // Going in comes from the right, and going back from the left.
+        self.appear(if matches!(page, Page::Unit(_)) { 28. } else { -28. }, cx);
     }
 
     fn fill_dialog(&mut self, cx: &mut Context<Self>) {
-        let rows = crate::pages::dialog_rows(&self.shown, &self.state);
-        let kept = (self.dialog.row(0) == rows.first()).then(|| self.dialog.kept());
-        self.dialog.set(rows, kept, cx);
+        let rows = pages::dialog_rows(&self.shown, &self.state);
+        if self.dialog.row(0) == rows.first() {
+            self.dialog.update(rows, cx);
+        } else {
+            self.dialog.fill(rows, None, cx);
+        }
     }
 
     pub(crate) fn room(&self, window: &Window) -> Room {
@@ -507,12 +518,13 @@ impl Screen {
         let crumbs = crumbs.into_iter().enumerate().map(|(at, (name, leads_to))| {
             let is_last = at + 1 == count;
             let crumb = if is_last || locked {
-                widgets::told(("crumb", at), Role::Label, name.clone())
+                widgets::told(("here", at), Role::Label, name.clone())
                     .px(px(7.))
                     .when(is_last, |crumb| crumb.font_weight(FontWeight::BOLD))
             } else {
                 let ink = theme.ink;
-                widgets::button(("crumb", at), name.clone(), theme)
+                let id = format!("crumb {}", leads_to.as_deref().unwrap_or_default());
+                widgets::button(id, name.clone(), theme)
                     .px(px(5.))
                     .rounded(px(6.))
                     .text_color(theme.ink2)
@@ -599,7 +611,7 @@ impl Screen {
     pub(crate) fn would_free(&self) -> Option<Freed> {
         let open = self.state.open()?;
         match &open.stage {
-            Stage::Confirming(confirmed) => Some(confirmed.plan.frees),
+            Stage::Confirming(confirmed) | Stage::Checking(confirmed, _) => Some(confirmed.plan.frees),
             Stage::Choosing | Stage::Preparing(_) if !open.selected.is_empty() => {
                 self.offered.as_ref().map(|offered| offered.frees)
             }
@@ -629,6 +641,8 @@ impl Render for Screen {
             .id("screen")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
+            // A click on something that can't use the keyboard leaves it where it is.
+            .on_any_mouse_down(|_, window, _| window.prevent_default())
             .relative()
             .size_full()
             .overflow_hidden()

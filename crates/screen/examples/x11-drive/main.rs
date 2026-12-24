@@ -4,8 +4,11 @@
 //! first one that fails. It only works on the private display of `walk/display.sh`.
 //!
 //! ```text
-//! move X Y | click X Y [TIMES] | press X Y | release X Y | wheel X Y NOTCHES | key NAME [TIMES] | resize W H | shot FILE
+//! move X Y | click X Y [TIMES] | press X Y | release X Y | wheel X Y NOTCHES | key NAME [TIMES] | resize W H
+//! shot FILE | still FILE
 //! ```
+//!
+//! `still` waits until two pictures in a row are the same. Both only write new files.
 //!
 //! Positions are pixels inside the window. Positive notches scroll down. `shift-tab` holds Shift.
 
@@ -64,6 +67,12 @@ mod linux {
 
     impl Driver {
         fn run(&self, line: &str) -> Result<()> {
+            if let Some(file) = line.strip_prefix("shot ") {
+                return save(&self.picture()?, file);
+            }
+            if let Some(file) = line.strip_prefix("still ") {
+                return self.still(file);
+            }
             let words: Vec<&str> = line.split_whitespace().collect();
             match *words.as_slice() {
                 ["move", x, y] => self.move_to(x.parse()?, y.parse()?),
@@ -88,7 +97,6 @@ mod linux {
                     let size = ConfigureWindowAux::new().width(width.parse::<u32>()?).height(height.parse::<u32>()?);
                     Ok(self.connection.configure_window(self.window, &size)?.check()?)
                 }
-                ["shot", path] => self.shot(path),
                 _ => Err(format!("unknown command {line:?}").into()),
             }
         }
@@ -158,19 +166,45 @@ mod linux {
             Ok(())
         }
 
-        fn shot(&self, path: &str) -> Result<()> {
+        /// Saves what the window shows once it doesn't change anymore.
+        fn still(&self, file: &str) -> Result<()> {
+            let mut before = self.picture()?;
+            for _ in 0..80 {
+                sleep(Duration::from_millis(120));
+                let picture = self.picture()?;
+                if picture == before {
+                    return save(&picture, file);
+                }
+                before = picture;
+            }
+            Err("the window never looks the same".into())
+        }
+
+        fn picture(&self) -> Result<Picture> {
             let area = self.connection.get_geometry(self.window)?.reply()?;
             let (width, height) = (area.width, area.height);
             let image =
                 self.connection.get_image(ImageFormat::Z_PIXMAP, self.window, 0, 0, width, height, !0)?.reply()?;
-            let rgb: Vec<u8> = image.data.as_chunks::<4>().0.iter().flat_map(|p| [p[2], p[1], p[0]]).collect();
-            let file = std::io::BufWriter::new(std::fs::File::create(path)?);
-            let mut encoder = png::Encoder::new(file, width.into(), height.into());
-            encoder.set_color(png::ColorType::Rgb);
-            encoder.set_depth(png::BitDepth::Eight);
-            encoder.write_header()?.write_image_data(&rgb)?;
-            Ok(())
+            let rgb = image.data.as_chunks::<4>().0.iter().flat_map(|p| [p[2], p[1], p[0]]).collect();
+            Ok(Picture { width, height, rgb })
         }
+    }
+
+    #[derive(PartialEq)]
+    struct Picture {
+        width: u16,
+        height: u16,
+        rgb: Vec<u8>,
+    }
+
+    /// Writes a picture into a file that doesn't exist yet.
+    fn save(picture: &Picture, file: &str) -> Result<()> {
+        let file = std::io::BufWriter::new(std::fs::File::create_new(file)?);
+        let mut encoder = png::Encoder::new(file, picture.width.into(), picture.height.into());
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.write_header()?.write_image_data(&picture.rgb)?;
+        Ok(())
     }
 
     fn wait_for_window(connection: &RustConnection, root: Window, title: &str) -> Result<Window> {

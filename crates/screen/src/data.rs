@@ -11,7 +11,8 @@ use gpui_kit::SharedString;
 /// What takes the space on a disk.
 ///
 /// Space that no unit accounts for isn't part of this. The screen works it out, so what it shows always adds up to
-/// the size of the disk.
+/// the size of the disk. For a scan of one folder, `size` is what the folder has and `free` is 0. Otherwise the screen
+/// says that everything outside of it couldn't be read.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Disk {
     /// What the user calls this computer, such as "This laptop".
@@ -24,7 +25,8 @@ pub struct Disk {
     pub sections: Vec<Section>,
     /// Folders the scan couldn't read.
     pub unreadable: Vec<Unreadable>,
-    /// What else the user should know about the scan.
+    /// What else the user should know about the scan. The screen adds one itself if the files and the free space add up
+    /// to more than the disk.
     pub warnings: Vec<Warning>,
     /// The user's home folder, which paths show as `~`.
     pub home: PathBuf,
@@ -33,7 +35,7 @@ pub struct Disk {
 /// A stretch of the ring with its own name and color. It is a kind of unit, or everything else.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Section {
-    /// Identifies the section, and stays the same between scans.
+    /// Identifies the section, and stays the same between scans. Keys don't contain the character with the number 0.
     pub key: SharedString,
     /// The name to show, such as "Projects".
     pub name: SharedString,
@@ -85,7 +87,8 @@ pub struct Noun {
 pub struct Unit {
     /// Identifies the unit within its section, and stays the same between scans.
     pub key: SharedString,
-    /// The name to show. It can hold anything a file name can.
+    /// The name to show. It can hold any character. The screen writes those that would hide or reorder text as their
+    /// number. A name that isn't text has to be turned into text so that no other name looks the same.
     pub name: SharedString,
     /// Where the user would go to look at it, if that is a single place.
     pub place: Option<PathBuf>,
@@ -204,9 +207,6 @@ pub trait Answers {
     fn frees(&self, selection: &Selection) -> Freed;
 
     /// What the user can do with all of these parts together. A part with no actions of its own can't be selected.
-    ///
-    /// When newer data arrives while a plan is on the screen, this is asked again. The plan stays only if its action
-    /// is still offered with the same answer.
     fn actions(&self, selection: &Selection) -> Vec<Action>;
 }
 
@@ -236,6 +236,10 @@ pub enum Event {
     /// The user picked another view. Start with it the next time the app opens.
     ViewChanged(View),
     /// The user picked an action. Work out its exact steps and pass them to `Screen::show_plan`.
+    ///
+    /// The same can come again with another id, because newer data makes the screen ask again about the plan that the
+    /// user looks at. Nothing can be confirmed until that is answered. The plan stays if the answer is the same in
+    /// everything, so work it out from what is on the disk now, and give the recovery file the same path again.
     Prepare(Request),
     /// The user confirmed. Carry the plan out and pass each change to `Screen::show_run`. This is sent once for
     /// each confirmation. Show newer data once the disk has changed.

@@ -3,7 +3,9 @@
 use gpui_kit::SharedString;
 
 use crate::{
-    data::{Confirmed, Contents, Finding, Freed, Part, Progress, Run, RunResult, Step, Target, UnitId, Words, sum},
+    data::{
+        Action, Confirmed, Contents, Finding, Freed, Part, Progress, Run, RunResult, Step, Target, UnitId, Words, sum,
+    },
     shown::{Group, Shown, group_of},
     state::{Open, Place, Stage, State},
     text,
@@ -46,8 +48,8 @@ pub(crate) enum Row {
     Title(SharedString),
     /// A size in large letters and what it means.
     Frees(Freed, SharedString),
-    /// The switch for the recovery file.
-    Recovery,
+    /// The switch for the recovery file: whether it is on, and what the file is.
+    Recovery(bool, SharedString),
     Bullet(SharedString),
     /// Something named below a bullet.
     Named(SharedString),
@@ -75,7 +77,7 @@ impl Row {
             Self::Group(group, _, true) => Some(Stop::Group(*group)),
             Self::Part(key, true) => Some(Stop::Part(key.clone())),
             Self::Reveal => Some(Stop::Reveal),
-            Self::Recovery => Some(Stop::Recovery),
+            Self::Recovery(..) => Some(Stop::Recovery),
             _ => None,
         }
     }
@@ -188,40 +190,56 @@ fn unread_rows(shown: &Shown) -> Vec<Row> {
     rows
 }
 
+/// What a plan is called, or what became of it. `None` while there is none.
+pub(crate) fn dialog_title(stage: &Stage) -> Option<SharedString> {
+    let question = |action: &Action| format!("{}?", text::name(&action.name)).into();
+    Some(match stage {
+        Stage::Choosing => return None,
+        Stage::Preparing(request) => question(&request.action),
+        Stage::Confirming(confirmed) | Stage::Checking(confirmed, _) => question(&confirmed.request.action),
+        Stage::Running(confirmed, _) => text::name(&confirmed.request.action.name),
+        // A recovery file alone removes nothing, so only the steps of the plan count.
+        Stage::Finished(_, run, _) => match undone(run) {
+            0 => "Done".into(),
+            undone if undone == run.steps.len() => "Nothing was removed".into(),
+            1 => "Done, except for 1 step".into(),
+            undone => format!("Done, except for {} steps", text::grouped(undone)).into(),
+        },
+    })
+}
+
+fn undone(run: &Run) -> usize {
+    run.steps.iter().filter(|(_, progress)| *progress != Progress::Done).count()
+}
+
 /// The rows of a plan, or of what became of it.
 pub(crate) fn dialog_rows(shown: &Shown, state: &State) -> Vec<Row> {
-    let Some(open) = state.open() else { return Vec::new() };
-    match &open.stage {
+    let Some(stage) = state.open().map(|open| &open.stage) else { return Vec::new() };
+    let mut rows: Vec<_> = dialog_title(stage).map(Row::Title).into_iter().collect();
+    rows.extend(match stage {
         Stage::Choosing => Vec::new(),
-        Stage::Preparing(request) => {
-            vec![
-                Row::Title(format!("{}?", request.action.name).into()),
-                Row::Note("Working out the exact steps.".into()),
-            ]
-        }
-        Stage::Confirming(confirmed) => plan_rows(shown, confirmed),
-        Stage::Running(confirmed, run) => {
-            let mut rows = vec![Row::Title(confirmed.request.action.name.clone())];
-            rows.extend(step_rows(confirmed, run));
-            rows
-        }
+        Stage::Preparing(_) => vec![Row::Note("Working out the exact steps.".into())],
+        Stage::Confirming(confirmed) | Stage::Checking(confirmed, _) => plan_rows(shown, confirmed),
+        Stage::Running(confirmed, run) => step_rows(confirmed, run),
         Stage::Finished(confirmed, run, result) => result_rows(shown, confirmed, run, result),
-    }
+    });
+    rows
 }
 
 fn plan_rows(shown: &Shown, confirmed: &Confirmed) -> Vec<Row> {
-    let Confirmed { request, plan, write_recovery } = confirmed;
+    let Confirmed { plan, write_recovery, .. } = confirmed;
     let free = shown.disk.free;
     let after = text::free_after(free, plan.frees);
-    let mut rows = vec![
-        Row::Title(format!("{}?", request.action.name).into()),
-        Row::Frees(plan.frees, format!("freed. Free space goes from {} to {after}.", text::size(free)).into()),
-    ];
+    let about = format!("freed. Free space goes from {} to {after}.", text::size(free));
+    let mut rows = vec![Row::Frees(plan.frees, about.into())];
     if plan.frees.at_least < plan.frees.at_most {
         let least = text::size(plan.frees.at_least);
         rows.push(Row::Note(format!("At least {least}. Something else may use the rest too.").into()));
     }
-    rows.extend(plan.recovery.iter().map(|_| Row::Recovery));
+    rows.extend(plan.recovery.as_ref().map(|file| {
+        let about = format!("About {}. {}", text::size(file.size), text::name(&file.holds));
+        Row::Recovery(*write_recovery, about.into())
+    }));
 
     rows.push(Row::Heading("What can't be undone".into()));
     let losses: Vec<_> = plan.losses.iter().filter(|loss| !(loss.recoverable && *write_recovery)).collect();
@@ -262,18 +280,9 @@ fn steps(confirmed: &Confirmed, run: &Run) -> Vec<Row> {
 }
 
 fn result_rows(shown: &Shown, confirmed: &Confirmed, run: &Run, result: &RunResult) -> Vec<Row> {
-    // A recovery file alone removes nothing.
-    let undone = run.steps.iter().filter(|(_, progress)| *progress != Progress::Done).count();
-    let title = match undone {
-        0 => "Done".to_owned(),
-        _ if undone == run.steps.len() => "Nothing was removed".to_owned(),
-        1 => "Done, except for 1 step".to_owned(),
-        _ => format!("Done, except for {} steps", text::grouped(undone)),
-    };
     let free = text::size(result.free);
-    let mut rows =
-        vec![Row::Title(title.into()), Row::Frees(result.freed, format!("freed. You now have {free} free.").into())];
-    if undone > 0 {
+    let mut rows = vec![Row::Frees(result.freed, format!("freed. You now have {free} free.").into())];
+    if undone(run) > 0 {
         rows.push(Row::Note("What was left out is still there. You can try it again.".into()));
     }
     if let Some(recovery) = &result.recovery {

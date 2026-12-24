@@ -76,18 +76,19 @@ pub(crate) fn free_after(free: u64, freed: Freed) -> String {
 /// A name or a message on one line, with nothing in it that hides or reorders what it says.
 ///
 /// A file name can hold line breaks, and characters that make `gnp.exe` read as `exe.png`. Someone who is about to
-/// remove a file has to see its real name.
+/// remove a file has to see its real name. Backslashes stay, because the app has already used them for bytes that
+/// aren't text.
 pub(crate) fn name(name: &str) -> SharedString {
-    if name.trim().is_empty() {
-        return if name.is_empty() { "(no name)".into() } else { format!("\"{name}\"").into() };
+    if name.is_empty() {
+        return "(no name)".into();
     }
     let mut shown = String::new();
     name.chars().for_each(|c| push(&mut shown, c));
-    shown.into()
+    if shown.trim().is_empty() { format!("\"{shown}\"").into() } else { shown.into() }
 }
 
-/// A path as people write it, with `~` for the home folder. It is different for every path: bytes that aren't text are
-/// written as `\xFF`, and a backslash as `\u{5c}`.
+/// A path as people write it, with `~` for the home folder. Two paths look the same only if they differ in what emoji
+/// and some scripts need. Bytes that aren't text are written as `\xFF`, and a backslash as `\u{5c}`.
 pub(crate) fn path(path: &Path, home: &Path) -> SharedString {
     let (start, inside) = match path.strip_prefix(home) {
         Ok(inside) if inside.as_os_str().is_empty() => return "~".into(),
@@ -107,7 +108,18 @@ pub(crate) fn path(path: &Path, home: &Path) -> SharedString {
 /// Adds a character, or its number if it would do something else than show itself.
 fn push(shown: &mut String, c: char) {
     let turns = matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
-    if c.is_control() || turns { shown.extend(c.escape_unicode()) } else { shown.push(c) }
+    if c.is_control() || turns || is_invisible(c) { shown.extend(c.escape_unicode()) } else { shown.push(c) }
+}
+
+/// Whether a character takes no space and can't be seen. Joiners and variation selectors don't count, because emoji and
+/// some scripts look wrong without them.
+fn is_invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{ad}' | '\u{34f}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}' | '\u{180e}' | '\u{200b}'
+            | '\u{2028}' | '\u{2029}' | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{feff}' | '\u{ffa0}'
+            | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}'
+    )
 }
 
 #[cfg(test)]
@@ -156,6 +168,10 @@ mod tests {
         assert_eq!(name("photo\u{202e}gnp.exe"), r"photo\u{202e}gnp.exe");
         assert_eq!(name("👩‍💻 مشروع 项目"), "👩‍💻 مشروع 项目");
         assert_eq!(name(""), "(no name)");
+        assert_eq!(name(" "), "\" \"");
+        assert_eq!(name("\t\n"), r"\u{9}\u{a}");
+        assert_eq!(name("app\u{200b}"), r"app\u{200b}");
+        assert_eq!(name("👩‍👧 می‌خواهم ❤️"), "👩‍👧 می‌خواهم ❤️", "joiners stay");
     }
 
     #[test]

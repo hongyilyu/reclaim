@@ -5,6 +5,7 @@ use std::{
     collections::HashMap,
     ops::Range,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 use gpui_kit::SharedString;
@@ -16,6 +17,8 @@ use crate::{
 
 /// A disk whose sections and units add up to its size, with the biggest unit of each section first.
 pub(crate) struct Shown {
+    /// Different for each one, to tell newer data from the same.
+    pub version: u64,
     pub disk: Disk,
     pub sections: Vec<Stretch>,
     /// Every unit, in the order of the ring.
@@ -74,7 +77,7 @@ impl Item {
     }
 }
 
-/// The key of what couldn't be read. A file name can't have this character, so no key of the app is the same.
+/// The key of what couldn't be read. Keys of the app don't have this character.
 const UNREAD: &str = "\0unread";
 
 impl Shown {
@@ -91,7 +94,9 @@ impl Shown {
         }
 
         let names = names(&disk.home, &sections);
-        let mut shown = Self { disk, sections: Vec::new(), items: Vec::new(), total, index: HashMap::new() };
+        static VERSIONS: AtomicU64 = AtomicU64::new(0);
+        let version = VERSIONS.fetch_add(1, Ordering::Relaxed);
+        let mut shown = Self { version, disk, sections: Vec::new(), items: Vec::new(), total, index: HashMap::new() };
         for section in sections {
             shown.add(section, &names);
         }
@@ -147,7 +152,8 @@ impl Shown {
         is_listed: bool,
     ) {
         self.index.insert(id.clone(), self.items.len());
-        let element = format!("{}/{}", id.section.trim_start_matches('\0'), id.unit.trim_start_matches('\0')).into();
+        // No key has this character, so no two of them make the same name.
+        let element = format!("{}\0{}", id.section, id.unit).into();
         self.items.push(Item { id, element, unit, name, section: self.sections.len(), size, line, is_listed });
     }
 

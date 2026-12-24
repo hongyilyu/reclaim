@@ -60,6 +60,8 @@ pub struct Facts {
     pub build: u64,
     /// Why it can't be removed.
     pub blocked: Option<String>,
+    /// A worktree inside of it, which is in the way as long as it is there.
+    pub holds: Option<(UnitId, SharedString)>,
     /// Why the steps can't be worked out. Unlike what is in the way, that isn't known before.
     pub has_no_plan: Option<String>,
     pub trouble: Option<Trouble>,
@@ -490,8 +492,17 @@ fn small_apps(b: &mut Builder, count: usize, dice: &mut Dice, spread: [f64; 3]) 
 /// The three kinds of large folder: one that can go, one with a worktree in the way, and one with unsaved work inside.
 fn large_folders(b: &mut Builder, k: f64) {
     b.folder(38.2 * k, "~/scratch/frames", Facts::default());
-    let blocked = Some("The worktree reader-highlights of lantern is inside. Remove that first.".to_owned());
-    b.folder(17.4 * k, "~/scratch/tests/out", Facts { blocked, ..Facts::default() });
+    let path = "~/scratch/tests/out/nightly";
+    let (mut part, facts) = worktree("test-bench", "nightly", 0.02 * k, your_call("2 commits not merged"));
+    (part.key, part.paths) = (path.into(), vec![home(path)]);
+    let bench = b.parts(
+        PROJECTS,
+        "test-bench",
+        Some(home("~/code/test-bench")),
+        vec![(part, Facts { commits: commits(2), ..facts })],
+    );
+    let holds = Some((bench, path.into()));
+    b.folder(17.4 * k, "~/scratch/tests/out", Facts { holds, ..Facts::default() });
     let unsaved = Facts { commits: commits(2), changed: vec!["experiments/fit.py".to_owned()], ..Facts::default() };
     b.folder(11.9 * k, "~/Downloads/old-laptop/out", unsaved);
 }

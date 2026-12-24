@@ -4,7 +4,7 @@
     crates/screen/walk/walk.py OUT [PART...]
 
 It builds the sample program, opens it on a private virtual display for each part, and saves numbered pictures in
-OUT/PART, which can't exist yet. Without PART all of them run, side by side.
+OUT/PART. OUT can't exist yet. Without PART all of them run, side by side.
 
 A part stops at the first step that doesn't lead where it should. The others go on, because no part needs another one,
 and the end says which ones went wrong.
@@ -37,12 +37,12 @@ class Wrong(Exception):
 class App:
     """The sample program in its window."""
 
-    # A bubble is called after its section and its unit.
-    SECTIONS = ("projects/", "applications/", "caches/", "rest/", "unread/")
+    # A bubble is called after its section and its unit, with the character 0 between them.
+    SECTIONS = ("projects\0", "applications\0", "caches\0", "rest\0", "\0unread\0")
 
     def __init__(self, out, disk, *args):
         self.out, self.shots, self.disk = Path(out), 0, disk
-        self.out.mkdir(parents=True)
+        self.out.mkdir()
         binaries = Path(os.environ["WALK_BINARIES"])
         self.log = open(self.out / "log.txt", "w")
         # The driver answers on the standard output, where the program also says what the screen asks it for.
@@ -172,19 +172,9 @@ class App:
         self.settle()
 
     def shot(self, name, moves=False):
-        """Takes a picture. It is only good once the next one is the same, unless it is about a movement."""
+        """Takes a picture. Unless it is about a movement, it waits until nothing in the window changes anymore."""
         self.shots += 1
-        path = self.out / f"{self.shots:02}-{name}.png"
-        self.x("shot", path)
-        end = time.time() + 10
-        while not moves:
-            before = path.read_bytes()
-            self.rest(0.12)
-            self.x("shot", path)
-            if path.read_bytes() == before:
-                return
-            if time.time() > end:
-                raise Wrong(f"the window never looks the same in {path.name}")
+        self.x("shot" if moves else "still", self.out / f"{self.shots:02}-{name}.png")
 
     # What is there
 
@@ -192,14 +182,17 @@ class App:
         self.app.stdin.write(command + "\n")
         self.app.stdin.flush()
         try:
-            return self.replies.get(timeout=20)
+            reply = self.replies.get(timeout=20)
         except queue.Empty:
             raise Wrong(f"the program doesn't answer {command!r}") from None
+        if not reply["ok"]:
+            raise Wrong(f"the driver can't {command!r}: {reply['error']}")
+        return reply
 
     def all(self, role=None):
         found = []
         for role in [role] if role else ROLES:
-            found += self.ask(f"find role:{role}").get("elements", [])
+            found += self.ask(f"find role:{role}")["elements"]
         return found
 
     def look(self, start, role=None):
@@ -226,6 +219,21 @@ class App:
     def middle(element):
         box = element["bounds"]
         return int(box["x"] + box["width"] / 2), int(box["y"] + box["height"] / 2)
+
+    @staticmethod
+    def size(unit):
+        """The size in the name of a bubble or a row, in bytes."""
+        number, letter = re.search(r", ([\d.]+) ([KMGT]?)B(?:,|$)", unit["label"]).groups()
+        return round(float(number) * 1000 ** " KMGT".index(letter or " "))
+
+    def units(self):
+        """The bubbles, or the rows in view, with the biggest first."""
+        rows = self.find("Contents", "list")["bounds"] if self.look("Contents", "list") else None
+        units = [e for e in self.all("button") if e["visible"] and e["path"][-1].startswith(("row ", *self.SECTIONS))]
+        if rows:
+            ends = lambda e: (e["bounds"]["y"], e["bounds"]["y"] + e["bounds"]["height"])
+            units = [e for e in units if rows["y"] <= ends(e)[0] and ends(e)[1] <= rows["y"] + rows["height"]]
+        return sorted(units, key=self.size, reverse=True)
 
     def sees(self, *starts, role=None):
         for start in starts:
@@ -508,6 +516,18 @@ def losses(app):
     app.rest(0.2)
     app.sees("Uncommitted changes in 4 files in billing-webhooks", "src/billing.rs")
     app.shot("without-recovery-file-more")
+    # In newer data one more file has changes. The plan didn't name it, so it can't be confirmed.
+    app.key("f5")
+    app.sees("This changed on the disk, so nothing was removed. Look at it again first.")
+    app.misses("Remove 3 worktrees and their branches?")
+    app.shot("something-else-would-be-lost")
+    app.click("Remove 3 worktrees and their branches")
+    app.click("Save a recovery file first")
+    app.sees("Uncommitted changes in 5 files in billing-webhooks")
+    # Another disk starts from the beginning, whatever was open.
+    app.next_disk()
+    app.sees("What takes the space on This laptop")
+    app.expect("runs", app.said("run:"), 0)
 
 
 def folders(app):
@@ -515,8 +535,19 @@ def folders(app):
     app.shot("first-screen")
     app.sees("out/core, 9.0 GB")
     app.open("tests/out, 17.4 GB")
-    app.sees("Remove the folder isn't possible. The worktree reader-highlights of lantern is inside.")
+    app.sees("Remove the folder isn't possible. The worktree nightly of test-bench is inside.")
     app.shot("something-is-in-the-way")
+    app.key("escape")
+    # Once the worktree is gone, nothing is in the way anymore.
+    app.open("test-bench, 20 MB")
+    app.click("nightly")
+    app.click("Remove 1 worktree, keep its branch")
+    app.click("Remove 1 worktree, keep its branch", role="button")
+    app.click("Back to test-bench")
+    app.sees("nightly, 2 commits not merged")
+    app.key("escape")
+    app.open("tests/out, 17.4 GB")
+    app.sees("Remove the folder, frees 17.4 GB")
     app.key("escape")
     app.open("old-laptop/out, 11.9 GB")
     app.click("Remove the folder")
@@ -595,30 +626,24 @@ def crowd(app):
 
 
 def hard(app):
-    """Opens the biggest and the last unit of four sample disks, in both views."""
+    """Opens the biggest and the smallest unit of four sample disks, in both views."""
     for nth in range(4):
         name = app.next_disk() if nth else app.disk
         app.shot(name)
-        for view in ("", "-list"):
-            if view:
-                app.view("List")
-                app.shot(name + view)
-            sized = [e for e in app.all("button") if re.search(r", [\d.]+ (B|KB|MB|GB|TB)\b", e["label"] or "")]
-            sized = [e for e in sized if e["path"][-1].startswith(("row ", *app.SECTIONS)) and e["visible"]]
-            order = (lambda e: -e["bounds"]["width"]) if not view else (lambda e: e["bounds"]["y"])
-            if view:
-                rows = app.find("Contents")["bounds"]
-                bottom = rows["y"] + rows["height"]
-                sized = [
-                    e
-                    for e in sized
-                    if e["bounds"]["y"] >= rows["y"] and e["bounds"]["y"] + e["bounds"]["height"] <= bottom
-                ]
-            sized.sort(key=order)
-            for which, unit in (("biggest", sized[0]), ("last", sized[-1])):
-                app.open_this(unit)
-                app.shot(f"{name}{view}-{which}")
-                app.key("escape")
+        bubbles = app.units()
+        for which, unit in (("biggest", bubbles[0]), ("smallest", bubbles[-1])):
+            app.open_this(unit)
+            app.shot(f"{name}-{which}")
+            app.key("escape")
+        app.view("List")
+        app.shot(f"{name}-list")
+        for which, key, at in (("biggest", "home", 0), ("smallest", "end", -1)):
+            app.key(key)
+            row = app.units()[at]
+            app.expect(f"the size of the {which} unit", app.size(row), app.size(bubbles[at]))
+            app.open_this(row)
+            app.shot(f"{name}-list-{which}")
+            app.key("escape")
         app.view("Bubbles")
 
 
@@ -671,9 +696,13 @@ def main():
     if out.is_relative_to(ROOT):
         print("Save the pictures outside the repository.")
         return 2
-    if there := [part for part in parts if (out / part).exists()]:
-        print("Pick another folder. This one has pictures of an earlier walk:", *there)
+    try:
+        out.mkdir(parents=True)
+    except FileExistsError:
+        print(f"{out} exists already. Pick a new folder, so that no older picture is in it.")
         return 2
+    if not subprocess.run(["fc-list", ":charset=1f3d5"], capture_output=True).stdout:
+        print("This system has no emoji font, so emoji show as boxes in the pictures.")
     build = ["cargo", "build", "-p", "reclaim-screen", "--examples", "--features", "walk"]
     subprocess.run(build, cwd=ROOT, check=True)
     target = os.environ.get("CARGO_TARGET_DIR", ROOT / "target")

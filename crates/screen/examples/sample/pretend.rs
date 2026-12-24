@@ -2,8 +2,8 @@
 
 use gpui_kit::SharedString;
 use reclaim_screen::data::{
-    Action, Answers, Confirmed, Contents, Finding, Freed, Loss, Offer, Part, Plan, Progress, Recovery, Request, Run,
-    RunResult, Selection, Step, Target, UnitId,
+    Action, Answers, Confirmed, Contents, Finding, Freed, Loss, Noun, Offer, Part, Plan, Progress, Recovery, Request,
+    Run, RunResult, Selection, Step, Target, UnitId,
 };
 
 use crate::disks::{Facts, Sample, Together, Trouble};
@@ -128,6 +128,7 @@ pub struct Job {
     confirmed: Confirmed,
     /// For each step the part it is about, what it does to it, and what goes wrong.
     changes: Vec<(SharedString, Change, Option<Trouble>)>,
+    freed: Freed,
 }
 
 impl Job {
@@ -138,38 +139,29 @@ impl Job {
             let trouble = facts.and_then(|facts| facts.trouble.clone());
             (part, change, trouble)
         });
-        Self { confirmed: confirmed.clone(), changes: changes.collect() }
+        Self { confirmed: confirmed.clone(), changes: changes.collect(), freed: Freed::default() }
     }
 
-    /// What becomes of a step of the plan.
-    pub fn carry_out(&self, step: usize) -> Progress {
-        match &self.changes[step].2 {
-            Some(Trouble::Skip(reason)) => Progress::Skipped(reason.clone().into()),
-            Some(Trouble::Fail(reason)) => Progress::Failed(reason.clone().into()),
-            None => Progress::Done,
+    /// Carries out a step of the plan on the disk as it is now, and says what became of it.
+    pub fn carry_out(&mut self, sample: &mut Sample, step: usize) -> Progress {
+        let (part, change, trouble) = &self.changes[step];
+        match trouble {
+            Some(Trouble::Skip(reason)) => return Progress::Skipped(reason.clone().into()),
+            Some(Trouble::Fail(reason)) => return Progress::Failed(reason.clone().into()),
+            None => {}
         }
+        let Some(freed) = sample.change(&self.confirmed.request.selection.unit, part, *change) else {
+            return Progress::Skipped("It isn't there anymore.".into());
+        };
+        self.freed = add(self.freed, freed);
+        sample.disk.free = (sample.disk.free + freed.at_most).min(sample.disk.size);
+        Progress::Done
     }
 
-    /// Finishes a run, and changes the made-up disk to what it is afterwards. Only steps that worked count.
-    pub fn finish(&self, before: &Sample, run: &mut Run) -> Sample {
-        let mut after = before.clone();
-        let Confirmed { request, plan, .. } = &self.confirmed;
-        let mut freed = Freed::default();
-        for ((part, change, _), (step, progress)) in self.changes.iter().zip(&run.steps) {
-            if *progress == Progress::Done {
-                freed = add(freed, step.frees.unwrap_or_default());
-                after.change(&request.selection.unit, part, *change);
-            }
-        }
-        // Together the steps can free more than each of them alone.
-        if run.steps.iter().all(|(_, progress)| *progress == Progress::Done) {
-            freed = plan.frees;
-        }
-        after.disk.free = (after.disk.free + freed.at_most).min(after.disk.size);
-        let recovery = plan.recovery.as_ref().filter(|_| run.recovery == Some(Progress::Done));
-        let recovery = recovery.map(|file| file.path.clone());
-        run.result = Some(RunResult { freed, free: after.disk.free, recovery });
-        after
+    /// What the steps so far achieved.
+    pub fn result(&self, sample: &Sample, run: &Run) -> RunResult {
+        let recovery = self.confirmed.plan.recovery.as_ref().filter(|_| run.recovery == Some(Progress::Done));
+        RunResult { freed: self.freed, free: sample.disk.free, recovery: recovery.map(|file| file.path.clone()) }
     }
 }
 
@@ -193,10 +185,22 @@ impl Sample {
         }
     }
 
+    /// Why a unit or a part can't be removed.
+    fn blocker(&self, facts: &Facts) -> Option<String> {
+        let (unit, part) = facts.holds.as_ref()?;
+        let units = self.disk.sections.iter().filter(|section| section.key == unit.section);
+        let unit = units.flat_map(|section| &section.units).find(|other| other.key == unit.unit)?;
+        let part = unit.parts().iter().find(|other| other.key == *part)?;
+        Some(format!("The worktree {} of {} is inside. Remove that first.", part.name, unit.name))
+    }
+
     /// The selected parts with what is known about them. For a unit without parts that is the unit itself.
     fn parts(&self, selection: &Selection) -> Vec<(Option<&Part>, Facts)> {
-        let facts =
-            |key: &SharedString| self.facts.get(&(selection.unit.clone(), key.clone())).cloned().unwrap_or_default();
+        let facts = |key: &SharedString| {
+            let mut facts = self.facts.get(&(selection.unit.clone(), key.clone())).cloned().unwrap_or_default();
+            facts.blocked = facts.blocked.take().or_else(|| self.blocker(&facts));
+            facts
+        };
         if selection.parts.is_empty() {
             return vec![(None, facts(&SharedString::default()))];
         }
@@ -337,106 +341,120 @@ impl Sample {
         })
     }
 
-    fn change(&mut self, id: &UnitId, key: &SharedString, change: Change) {
-        let Some(section) = self.disk.sections.iter_mut().find(|section| section.key == id.section) else { return };
+    /// Changes a part. Returns what that frees, or `None` if the part isn't there.
+    fn change(&mut self, id: &UnitId, key: &SharedString, change: Change) -> Option<Freed> {
+        let sections = &mut self.disk.sections;
+        let section = sections.iter_mut().find(|section| section.key == id.section)?;
+        let at = section.units.iter().position(|unit| unit.key == id.unit)?;
         if key.is_empty() {
-            section.units.retain(|unit| unit.key != id.unit);
-            return;
+            let size = section.units.remove(at).size();
+            return Some(Freed { at_least: size, at_most: size });
         }
-        let Some(unit) = section.units.iter_mut().find(|unit| unit.key == id.unit) else { return };
-        let Contents::Parts(parts) = &mut unit.contents else { return };
+        let Contents::Parts(parts) = &mut section.units[at].contents else { return None };
         // By now, the branch of a worktree is a part of its own.
         let branch = self.facts.get(&(id.clone(), key.clone())).and_then(|facts| facts.branch.clone());
         let (key, change) = match (change, branch) {
             (Change::BranchToo, Some(branch)) => (&branch_key(&branch), Change::Gone),
             _ => (key, change),
         };
-        let Some(at) = parts.iter().position(|part| part.key == *key) else { return };
-        if change == Change::Gone {
-            // What it shared with another part is now only used there.
-            let shared = self.together.iter().position(|both| both.unit == *id && both.parts.contains(key));
-            if let Some(Together { parts: both, bytes, is_certain, .. }) = shared.map(|at| self.together.remove(at)) {
-                let other = both.into_iter().find(|part| part != key).unwrap_or_default();
-                let more = Freed { at_least: if is_certain { bytes } else { 0 }, at_most: bytes };
-                let facts = self.facts.entry((id.clone(), other)).or_default();
-                facts.frees = facts.frees.map(|frees| add(frees, more));
-            }
-        }
+        let part = parts.iter().position(|part| part.key == *key)?;
+        let size = parts[part].size.unwrap_or(0);
         let facts = self.facts.entry((id.clone(), key.clone())).or_default();
-        match change {
+        let all = Freed { at_least: size, at_most: size };
+        let freed = match change {
             Change::Gone => {
                 // What other units still use of a cache stays.
-                let left =
-                    facts.frees.take().map_or(0, |frees| parts[at].size.unwrap_or(0).saturating_sub(frees.at_most));
+                let freed = facts.frees.replace(Freed::default()).unwrap_or(all);
+                let left = size.saturating_sub(freed.at_most);
                 if left > 0 {
-                    parts[at].size = Some(left);
-                    parts[at].note = Some("Projects still use all of it".into());
-                    facts.frees = Some(Freed::default());
+                    parts[part].size = Some(left);
+                    parts[part].note = Some("Projects still use all of it".into());
                 } else {
-                    parts.remove(at);
+                    parts.remove(part);
                 }
+                // What it shared with another part is now only used there.
+                let shared = self.together.iter().position(|both| both.unit == *id && both.parts.contains(key));
+                if let Some(Together { parts: both, bytes, is_certain, .. }) = shared.map(|at| self.together.remove(at))
+                {
+                    let other = both.into_iter().find(|part| part != key).unwrap_or_default();
+                    let more = Freed { at_least: if is_certain { bytes } else { 0 }, at_most: bytes };
+                    let facts = self.facts.entry((id.clone(), other)).or_default();
+                    facts.frees = facts.frees.map(|frees| add(frees, more));
+                }
+                freed
             }
             Change::Smaller => {
-                parts[at].size = parts[at].size.map(|size| size.saturating_sub(facts.build));
-                facts.build = 0;
+                let build = std::mem::take(&mut facts.build);
+                parts[part].size = Some(size.saturating_sub(build));
+                Freed { at_least: build, at_most: build }
             }
-            Change::BranchStays => {
-                let mut branch = parts.remove(at);
+            Change::BranchStays | Change::BranchToo => {
                 let name = facts.branch.clone().unwrap_or_default();
-                branch.key = branch_key(&name);
-                branch.name = name.into();
-                branch.what = reclaim_screen::data::Noun { one: "branch".into(), many: "branches".into() };
-                branch.heading = "Branches without a worktree".into();
-                branch.size = None;
-                branch.paths.clear();
+                // What was said about its folder doesn't count for the branch.
                 let kept = Facts { branch: facts.branch.clone(), commits: facts.commits.clone(), ..Facts::default() };
-                self.facts.insert((id.clone(), branch.key.clone()), kept);
-                parts.push(branch);
+                let finding = match kept.commits.len() {
+                    0 => Finding::Suggested(vec!["Already merged".into()]),
+                    1 => Finding::YourCall(vec!["1 commit not merged".into()]),
+                    count => Finding::YourCall(vec![format!("{count} commits not merged").into()]),
+                };
+                parts[part] = Part {
+                    key: branch_key(&name),
+                    name: name.into(),
+                    what: Noun { one: "branch".into(), many: "branches".into() },
+                    heading: "Branches without a worktree".into(),
+                    size: None,
+                    finding: Some(finding),
+                    note: None,
+                    paths: Vec::new(),
+                };
+                self.facts.insert((id.clone(), parts[part].key.clone()), kept);
+                all
             }
-            Change::BranchToo => {}
-        }
+        };
         if parts.is_empty() {
-            let gone = id.unit.clone();
-            section.units.retain(|unit| unit.key != gone);
+            section.units.remove(at);
         }
+        Some(freed)
     }
 
     /// The same disk a while later: some things grew, one project is gone, and one is new.
     pub fn later(&self) -> Self {
         let mut later = self.clone();
-        let mut grown = 0;
+        let used = |sample: &Self| -> u64 {
+            sample.disk.sections.iter().flat_map(|section| &section.units).map(|unit| unit.size()).sum()
+        };
         for section in &mut later.disk.sections {
             if section.key == "projects" && section.units.len() > 2 {
-                let gone = section.units.remove(1);
-                later.disk.free += gone.size();
-                let mut new = gone;
+                let mut new = section.units.remove(1);
                 let old = UnitId { section: section.key.clone(), unit: new.key.clone() };
                 new.key = format!("{} again", new.key).into();
-                let id = UnitId { section: section.key.clone(), unit: new.key.clone() };
-                let facts = std::mem::take(&mut later.facts).into_iter();
-                let moved =
-                    facts.map(|((unit, part), facts)| ((if unit == old { id.clone() } else { unit }, part), facts));
-                later.facts = moved.collect();
                 new.name = format!("new-{}", new.name).into();
+                let id = UnitId { section: section.key.clone(), unit: new.key.clone() };
                 if let Contents::Parts(parts) = &mut new.contents {
                     for part in parts {
                         part.size = part.size.map(|size| size / 3);
+                        if let Some(mut facts) = later.facts.remove(&(old.clone(), part.key.clone())) {
+                            facts.build /= 3;
+                            later.facts.insert((id.clone(), part.key.clone()), facts);
+                        }
                     }
                 }
                 section.units.push(new);
             }
-            for unit in &mut section.units {
-                if let Contents::Parts(parts) = &mut unit.contents {
-                    for part in parts.iter_mut().filter(|part| matches!(part.finding, Some(Finding::GrowsBack))) {
-                        let more = part.size.unwrap_or(0) / 20;
-                        part.size = part.size.map(|size| size + more);
-                        grown += more;
-                    }
-                }
+            let parts = section.units.iter_mut().filter_map(|unit| match &mut unit.contents {
+                Contents::Parts(parts) => Some(parts),
+                _ => None,
+            });
+            for part in parts.flatten().filter(|part| matches!(part.finding, Some(Finding::GrowsBack))) {
+                part.size = part.size.map(|size| size + size / 20);
             }
         }
-        let used: u64 = later.disk.sections.iter().flat_map(|section| &section.units).map(|unit| unit.size()).sum();
-        later.disk.free = later.disk.free.saturating_sub(grown).min(later.disk.size.saturating_sub(used));
+        // Someone also went on working. That changes nothing in the list of parts, only what a removal would lose.
+        for facts in later.facts.values_mut().filter(|facts| !facts.changed.is_empty()) {
+            facts.changed.push(format!("src/work-{}.rs", facts.changed.len()));
+        }
+        // What couldn't be read stays the same.
+        later.disk.free = (self.disk.free + used(self)).saturating_sub(used(&later));
         later
     }
 }
