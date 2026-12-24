@@ -8,7 +8,7 @@ use std::{
     os::unix::fs::PermissionsExt,
     sync::{
         LazyLock,
-        atomic::{AtomicUsize, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
     },
     thread,
     time::{Duration, Instant},
@@ -102,6 +102,18 @@ fn saved(setup: &Setup) -> Option<Checked> {
     read(setup).unwrap()
 }
 
+/// Waits for the first scan that is saved. The window shows a scan before it is.
+fn first_saved(setup: &Setup) -> Checked {
+    let until = Instant::now() + Duration::from_secs(20);
+    loop {
+        if let Some(scan) = saved(setup) {
+            return scan;
+        }
+        assert!(Instant::now() < until, "nothing was saved");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// 3e, and trap 16: the home folder is a link here, and a view can tell what is in it all the same.
 #[gpui_kit::test]
 fn another_view_takes_the_place_of_the_list(cx: &mut TestAppContext) {
@@ -154,6 +166,7 @@ fn a_scan_that_fails_or_finds_nothing_keeps_the_last_good_one(cx: &mut TestAppCo
     let fixture = Fixture::new();
     let mut test = Test::open::<Plain>(cx, fixture.setup());
     test.see(FOUND);
+    first_saved(&fixture.setup());
     let (home, away) = (fixture.path("home"), fixture.path("away"));
     fs::rename(&home, &away).unwrap();
     let mut fails = |reason: &str| {
@@ -247,8 +260,7 @@ fn a_scan_that_can_not_be_saved_is_shown_and_loses_nothing(cx: &mut TestAppConte
     let fixture = Fixture::new();
     let mut test = Test::open::<Plain>(cx, fixture.setup());
     test.see("now: finished");
-    test.see("trouble: None");
-    let before = saved(&fixture.setup());
+    let before = Some(first_saved(&fixture.setup()));
     let lock = File::open(fixture.path("data/lock")).unwrap();
     lock.lock().unwrap();
     fixture.fill("home/.npm/other", 3);
@@ -265,26 +277,36 @@ fn a_scan_that_can_not_be_saved_is_shown_and_loses_nothing(cx: &mut TestAppConte
 
 /// As when the user quits on macOS. Nothing closes the window first there.
 #[gpui_kit::test]
-fn quitting_with_the_window_open_stops_the_scan_and_saves_the_last_one(cx: &mut TestAppContext) {
+fn quitting_with_the_window_open_stops_the_scan_and_waits_for_the_last_one_to_be_saved(cx: &mut TestAppContext) {
     static WAITS: Waits = Waits::new();
     static KINDS: LazyLock<Vec<&'static dyn Kind>> =
         LazyLock::new(|| ALL.iter().copied().chain([&WAITS as &dyn Kind]).collect());
     let fixture = Fixture::new();
-    // The folder has to be there before someone can hold the lock.
-    assert_eq!(saved(&fixture.setup()), None);
-    WAITS.may_go_on.store(true, Relaxed);
-    let lock = File::open(fixture.path("data/lock")).unwrap();
+    let old = Checked::new(crate::fixture::scan()).unwrap();
+    save(&fixture.setup(), &old).unwrap();
     let mut test = Test::open::<Plain>(cx, fixture.setup_with(&KINDS));
-    test.see("trouble: None");
-    test.see("now: finished");
+    // Once the old scan is shown, only a new one needs the database.
+    test.see("last: [\"language  0");
+    let lock = File::open(fixture.path("data/lock")).unwrap();
     lock.lock().unwrap();
+    WAITS.may_go_on.store(true, Relaxed);
+    test.see(FOUND);
     WAITS.may_go_on.store(false, Relaxed);
     test.click("Scan");
     test.see("now: Scanning. 12 files and folders found. Looking at: Waits");
-    drop(lock);
-    test.quit();
+
+    let is_free = AtomicBool::new(false);
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            thread::sleep(Duration::from_millis(300));
+            is_free.store(true, Relaxed);
+            drop(lock);
+        });
+        test.quit();
+        assert!(is_free.load(Relaxed), "it didn't wait");
+    });
     assert_eq!(WAITS.here.load(Relaxed), 0);
-    assert!(saved(&fixture.setup()).is_some());
+    assert_ne!(saved(&fixture.setup()), Some(old));
 }
 
 /// Goes on for a while after the scan was stopped, like a program that a kind waits for. Counts how often it started.
@@ -313,6 +335,8 @@ fn a_stopped_scan_that_does_not_end_yet_is_still_the_only_one(cx: &mut TestAppCo
     static SLOW: Slow = Slow(AtomicUsize::new(0));
     static KINDS: [&dyn Kind; 1] = [&SLOW];
     let fixture = Fixture::new();
+    // Making a database can take a while on a busy disk, and quitting would wait for that too.
+    assert_eq!(saved(&fixture.setup()), None);
     let mut test = Test::open::<Plain>(cx, fixture.setup_with(&KINDS));
     test.see("now: Scanning. 12 files and folders found. Looking at: Slow");
     test.click("Stop");
