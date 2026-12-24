@@ -5,7 +5,7 @@ use std::{
     fs,
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicUsize, Ordering::Relaxed},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
     time::{Duration, SystemTime},
 };
 
@@ -134,8 +134,18 @@ pub fn scan() -> Scan {
     }
 }
 
-/// Never finds anything, and only ends when the scan is stopped. It counts how many scans are here.
-pub struct Waits(pub AtomicUsize);
+/// Never finds anything, and only ends when the scan is stopped or may go on.
+pub struct Waits {
+    /// How many scans are here.
+    pub here: AtomicUsize,
+    pub may_go_on: AtomicBool,
+}
+
+impl Waits {
+    pub const fn new() -> Self {
+        Self { here: AtomicUsize::new(0), may_go_on: AtomicBool::new(false) }
+    }
+}
 
 impl Kind for Waits {
     fn name(&self) -> &'static str {
@@ -147,11 +157,11 @@ impl Kind for Waits {
     }
 
     fn find(&self, disk: &Disk) -> Vec<Unit> {
-        self.0.fetch_add(1, Relaxed);
-        while !disk.is_cancelled() {
+        self.here.fetch_add(1, Relaxed);
+        while !disk.is_cancelled() && !self.may_go_on.load(Relaxed) {
             std::thread::sleep(Duration::from_millis(1));
         }
-        self.0.fetch_sub(1, Relaxed);
+        self.here.fetch_sub(1, Relaxed);
         Vec::new()
     }
 }

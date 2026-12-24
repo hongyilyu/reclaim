@@ -2,6 +2,8 @@
 
 mod rows;
 
+use std::mem;
+
 use gpui_kit::{
     AnyElement, App, Context, Div, EventEmitter, FocusHandle, IntoElement, KeyDownEvent, ListAlignment, ListOffset,
     ListState, Pixels, Render, Role, SharedString, Size, Stateful, TestSupportExt as _, Window,
@@ -29,8 +31,8 @@ pub struct List {
     focus: FocusHandle,
     /// Of the button that goes back.
     back: FocusHandle,
-    /// How much space the list had when it was laid out last.
-    room: Size<Pixels>,
+    /// The size of the window when it was drawn last.
+    window: Size<Pixels>,
 }
 
 impl EventEmitter<Event> for List {}
@@ -40,8 +42,8 @@ impl View for List {
         let focus = cx.focus_handle().tab_stop(true);
         focus.focus(window, cx);
         let list = ListState::new(0, ListAlignment::Top, px(200.));
-        let (back, room) = (cx.focus_handle(), Size::default());
-        let mut view = Self { shown, open: None, rows: Vec::new(), current: None, list, focus, back, room };
+        let (back, size) = (cx.focus_handle(), Size::default());
+        let mut view = Self { shown, open: None, rows: Vec::new(), current: None, list, focus, back, window: size };
         view.fill();
         view
     }
@@ -114,9 +116,8 @@ impl List {
         }
     }
 
-    /// After a layout with more or less space for the list, where rows can have another height too.
-    fn resized(&mut self, room: Size<Pixels>, window: &Window, cx: &mut Context<Self>) {
-        self.room = room;
+    /// After a layout in a window of another size, where rows can have another height too.
+    fn resized(&mut self, window: &Window, cx: &mut Context<Self>) {
         if self.focus.is_focused(window) {
             self.reveal();
             cx.notify();
@@ -262,15 +263,15 @@ impl Render for List {
                 .track_focus(&self.back)
                 .on_click(cx.listener(|view, _, window, cx| view.go_back(window, cx)))
         });
-        let (state, before, view) = (self.list.clone(), self.room, cx.weak_entity());
+        // The text at the top changes the room for the list too, and that may not take the user anywhere.
+        let size = window.viewport_size();
+        let is_resized = mem::replace(&mut self.window, size) != size;
+        let view = cx.weak_entity();
         let after_layout = move |_, window: &mut Window, cx: &mut App| {
-            let room = state.viewport_bounds().size;
-            if room != before {
-                window.defer(cx, move |window, cx| {
-                    // The view can be gone by then.
-                    _ = view.update(cx, |view, cx| view.resized(room, window, cx));
-                });
-            }
+            window.defer(cx, move |window, cx| {
+                // The view can be gone by then.
+                _ = view.update(cx, |view, cx| view.resized(window, cx));
+            });
         };
         let news = self.news();
         let news = said("news", Role::Status, news.join(" ")).flex_1().min_w_0().children(news);
@@ -302,7 +303,7 @@ impl Render for List {
                         list(self.list.clone(), cx.processor(|view, at, window, cx| view.row(at, window, cx)))
                             .size_full(),
                     )
-                    .child(canvas(after_layout, |_, (), _, _| ()))
+                    .when(is_resized, |list| list.child(canvas(after_layout, |_, (), _, _| ())))
                     .child(Scrollbar::vertical(&self.list)),
             )
     }

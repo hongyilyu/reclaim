@@ -116,7 +116,7 @@ fn another_view_takes_the_place_of_the_list(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn the_last_scan_is_there_before_a_new_one_ends(cx: &mut TestAppContext) {
     // Finds what the others find, and never ends by itself.
-    static WAITS: Waits = Waits(AtomicUsize::new(0));
+    static WAITS: Waits = Waits::new();
     static KINDS: LazyLock<Vec<&'static dyn Kind>> =
         LazyLock::new(|| ALL.iter().copied().chain([&WAITS as &dyn Kind]).collect());
     let fixture = Fixture::new();
@@ -134,14 +134,14 @@ fn the_last_scan_is_there_before_a_new_one_ends(cx: &mut TestAppContext) {
     test.see("now: Scanning. ");
     test.click("Stop");
     test.see("now: stopped");
-    assert_eq!(WAITS.0.load(Relaxed), 0);
+    assert_eq!(WAITS.here.load(Relaxed), 0);
     test.see(FOUND);
     test.click("Stop");
     test.see("now: stopped");
     test.click("Scan");
     test.see("now: Scanning. 12 files and folders found. Looking at: Waits");
     test.close();
-    assert_eq!(WAITS.0.load(Relaxed), 0, "closing the window ends the scan");
+    assert_eq!(WAITS.here.load(Relaxed), 0, "closing the window ends the scan");
     assert_eq!(saved(&fixture.setup()), before);
 }
 
@@ -257,7 +257,7 @@ fn trouble_with_the_database_is_told_until_it_is_over(cx: &mut TestAppContext) {
 /// The scan in the database is of a kind that this version doesn't have.
 #[gpui_kit::test]
 fn a_damaged_scan_is_told_until_the_next_one_is_saved(cx: &mut TestAppContext) {
-    static WAITS: Waits = Waits(AtomicUsize::new(0));
+    static WAITS: Waits = Waits::new();
     static KINDS: [&dyn Kind; 1] = [&WAITS];
     let fixture = Fixture::new();
     save(&fixture.setup(), &Checked::new(crate::fixture::scan()).unwrap()).unwrap();
