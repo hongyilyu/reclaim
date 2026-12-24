@@ -829,7 +829,7 @@ def pauses(walk):
     worst = 0
     for count, view in ((most, "Bubbles"), (most, "List"), (4, "Bubbles"), (4, "List")):
         app = walk.start(fixture, processors=processors(count), program=program).open(has_names=False).scanned()
-        opening = app.pause()
+        starting = app.pause()
         # It opens with the view of the last time.
         app.list() if view == "List" else app.view("Bubbles")
         longest, scans, end = app.pause(), 0, time.monotonic() + 9
@@ -848,8 +848,8 @@ def pauses(walk):
         load = " ".join(f"{number:.1f}" for number in os.getloadavg())
         walk.note(f"{view} on processors {processors(count)}, load {load}")
         walk.note(f"  the longest pause in {scans} scans: {longest}")
-        walk.note(f"  the longest pause while opening: {opening}")
-        worst = max(worst, longest.took, opening.took)
+        walk.note(f"  the longest pause while it started: {starting}")
+        worst = max(worst, longest.took, starting.took)
         app.close()
     # All four are measured first, so that they can be compared.
     if worst > 100:
