@@ -9,7 +9,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Progress, changes_terminal};
+use crate::{Progress, changes_terminal, grouped};
 
 /// A type of unit, such as Git projects. Each kind is one file and one entry in the list of kinds.
 ///
@@ -84,10 +84,10 @@ impl Noun {
         Self { one: Cow::Borrowed(one), many: Cow::Borrowed(many) }
     }
 
-    /// A number with its word, such as "7 branches".
+    /// A number with its word, such as "7 branches" or "1,500 branches".
     #[must_use]
     pub fn count(&self, count: u64) -> String {
-        format!("{count} {}", if count == 1 { &self.one } else { &self.many })
+        format!("{} {}", grouped(count), if count == 1 { &self.one } else { &self.many })
     }
 }
 

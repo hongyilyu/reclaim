@@ -181,9 +181,19 @@ impl Scan {
     /// owns them: a part before a large folder or file, parts by [`Rank`], and then by number.
     #[must_use]
     pub fn sizes(&self) -> Vec<u64> {
+        self.sizes_of(|_| true)
+    }
+
+    /// The same, but only for bytes that something else holds too. Clearing one holder alone doesn't free these.
+    #[must_use]
+    pub fn shared_sizes(&self) -> Vec<u64> {
+        self.sizes_of(|held| held.holders.len() > 1)
+    }
+
+    fn sizes_of(&self, counts: impl Fn(&Held) -> bool) -> Vec<u64> {
         let ranks: Vec<Rank> = self.units.iter().flat_map(|unit| &unit.unit.parts).map(|part| part.rank).collect();
         let mut sizes = vec![0; ranks.len() + self.large_folders.len() + self.large_files.len()];
-        for held in &self.held {
+        for held in self.held.iter().filter(|held| counts(held)) {
             let (parts, others) = held.holders.split_at(held.holders.partition_point(|holder| *holder < ranks.len()));
             if let Some(owner) = parts.iter().min_by_key(|part| ranks[**part]).or(others.first()) {
                 sizes[*owner] += held.bytes;

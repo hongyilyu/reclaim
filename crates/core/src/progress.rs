@@ -9,7 +9,7 @@ use std::{
 
 use tempfile::TempDir;
 
-use crate::Error;
+use crate::{Error, grouped};
 
 /// How far a scan is, the way to stop it, and its temporary files. Share it with the thread that scans.
 #[derive(Debug, Default)]
@@ -56,12 +56,13 @@ impl Progress {
     /// How far the scan is, in a few words for the user who waits.
     #[must_use]
     pub fn text(&self) -> String {
-        let (found, measured) = (self.found(), self.measured());
+        let measured = self.measured();
+        let found = grouped(self.found());
         match self.doing() {
             _ if self.is_cancelled() => "Stopping the scan".to_owned(),
             Some(doing) => format!("Scanning. {found} files and folders found. {doing}"),
             None if measured == 0 => format!("Scanning. {found} files and folders found"),
-            None => format!("Scanning. {measured} of {found} files and folders measured"),
+            None => format!("Scanning. {} of {found} files and folders measured", grouped(measured)),
         }
     }
 
@@ -113,5 +114,21 @@ impl Progress {
 
     pub(crate) fn check(&self) -> Result<(), Error> {
         if self.is_cancelled() { Err(Error::Cancelled) } else { Ok(()) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_numbers_can_be_read() {
+        let progress = Progress::default();
+        progress.add_found(8_053_040);
+        assert_eq!(progress.text(), "Scanning. 8,053,040 files and folders found");
+        progress.add_measured(999);
+        assert_eq!(progress.text(), "Scanning. 999 of 8,053,040 files and folders measured");
+        progress.add_measured(1);
+        assert_eq!(progress.text(), "Scanning. 1,000 of 8,053,040 files and folders measured");
     }
 }
