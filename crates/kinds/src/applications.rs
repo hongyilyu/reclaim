@@ -111,11 +111,9 @@ impl Application {
 
     /// One part for each role and evidence, so that every path says why it is here.
     fn into_unit(self) -> Unit {
-        let is_in_own_folder = |program: &&PathBuf| self.owns.iter().any(|(.., folder)| program.starts_with(folder));
-        let (in_own_folder, not_counted) = self.unclaimed.iter().partition(is_in_own_folder);
         let mut parts: BTreeMap<(Role, Evidence), Vec<PathBuf>> = BTreeMap::new();
-        for (role, evidence, path) in &self.owns {
-            parts.entry((*role, *evidence)).or_default().push(path.clone());
+        for (role, evidence, path) in self.owns {
+            parts.entry((role, evidence)).or_default().push(path);
         }
         let part = |((role, evidence), paths)| {
             let (role_key, role_name) = match role {
@@ -139,21 +137,16 @@ impl Application {
                 finding: (role == Role::Cache).then_some(Finding::GrowsBack),
             }
         };
-        let listed = |key: &str, words: &str, programs: Vec<&PathBuf>| {
-            let programs: Vec<_> = programs.into_iter().map(|program| text(program)).collect();
-            (!programs.is_empty()).then(|| Part {
-                key: format!("program:{key}"),
-                name: format!("Program, {words}: {}", programs.join(", ")),
-                rank: Rank::Application,
-                paths: Vec::new(),
-                finding: None,
-            })
-        };
-        let listed = [
-            listed("in-own-folder", "in a folder of this application", in_own_folder),
-            listed("not-counted", "not counted here", not_counted),
-        ];
-        let parts = listed.into_iter().flatten().chain(parts.into_iter().map(part)).collect();
+        // Who owns the folder a program is in is settled later, so this says nothing about it.
+        let programs: Vec<_> = self.unclaimed.iter().map(|program| text(program)).collect();
+        let unclaimed = (!programs.is_empty()).then(|| Part {
+            key: "program:unclaimed".to_owned(),
+            name: format!("Program, without a size of its own: {}", programs.join(", ")),
+            rank: Rank::Application,
+            paths: Vec::new(),
+            finding: None,
+        });
+        let parts = unclaimed.into_iter().chain(parts.into_iter().map(part)).collect();
         Unit { key: self.key, name: self.title, place: self.place, parts }
     }
 }
@@ -177,20 +170,41 @@ fn drop_disputed(applications: &mut [Application]) {
 /// Where the XDG base directory specification puts an application's folders, below the home folder.
 const XDG: [(Role, &str); 4] =
     [(Role::Data, ".local/share"), (Role::Data, ".config"), (Role::Data, ".local/state"), (Role::Cache, ".cache")];
-/// More folders that hold something of many applications, starting with the home folder itself.
-const SHARED: [&str; 11] = [
+/// More folders that hold something of many applications.
+const SHARED: [&str; 29] = [
+    // The home folder.
     "",
+    // What the file system standard has below `share`, for programs installed below `.local`.
+    ".local/share/dict",
+    ".local/share/doc",
+    ".local/share/games",
+    ".local/share/info",
+    ".local/share/locale",
+    ".local/share/man",
+    ".local/share/terminfo",
+    // What the desktop specifications share, and where desktops looked before them.
+    ".cache/thumbnails",
+    ".config/autostart",
     ".fonts",
     ".icons",
-    ".themes",
-    ".config/autostart",
-    // Of every application built with Electron that has no name of its own.
-    ".config/Electron",
+    ".local/share/Trash",
     ".local/share/applications",
+    ".local/share/backgrounds",
     ".local/share/fonts",
     ".local/share/icons",
+    ".local/share/keyrings",
+    ".local/share/mime",
+    ".local/share/sounds",
     ".local/share/themes",
     ".local/share/wallpapers",
+    ".themes",
+    // Where applications keep their data that run in something else.
+    ".config/Electron",
+    ".java",
+    ".local/share/godot/app_userdata",
+    ".local/share/love",
+    ".renpy",
+    ".wine",
 ];
 
 /// Says which files and folders can be an application's at all.

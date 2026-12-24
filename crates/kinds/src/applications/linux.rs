@@ -2,7 +2,7 @@
 //! user service (44).
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs::{self, Metadata},
     os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
@@ -35,7 +35,7 @@ type Programs = BTreeMap<String, Starts>;
 struct Starts {
     files: Vec<PathBuf>,
     title: Option<String>,
-    /// What the desktop entry calls the application, besides the program's name.
+    /// What the desktop entry calls the application, besides the program's name and what the user sees.
     names: Vec<String>,
 }
 
@@ -69,7 +69,7 @@ fn programs(places: &Places) -> Programs {
         let Some(starts) = add(&mut programs, entry.program) else { continue };
         let title = entry.settings.remove("Name").filter(|title| !title.is_empty());
         starts.names.push(entry.id);
-        starts.names.extend(title.iter().cloned().chain(entry.settings.remove("StartupWMClass")));
+        starts.names.extend(entry.settings.remove("StartupWMClass"));
         starts.title = starts.title.take().or(title);
     }
     programs
@@ -119,9 +119,13 @@ fn application(name: &str, starts: Starts, places: &Places) -> Application {
     let names = starts.names.iter().map(|name| (Evidence::EntryName, name.as_str()));
     let names: Vec<_> =
         [(Evidence::ProgramName, name)].into_iter().chain(names).filter(|(_, name)| is_name(name)).collect();
+    let bins = places.folders(USERS_BIN, SYSTEMS_BIN);
+    let namesakes = bins.iter().map(|bin| bin.join(name)).filter(|file| is_program(file));
+    let namesakes: BTreeSet<_> = namesakes.filter_map(|file| file.canonicalize().ok()).collect();
     if let Some(known) = known(name) {
         application.add_known(known, places);
-    } else {
+    } else if namesakes.len() < 2 {
+        // With two programs of this name, the folders can be the other one's.
         for (evidence, name) in &names {
             for (role, place) in XDG {
                 application.add(role, *evidence, places.find(Path::new(place).join(name), Metadata::is_dir));
@@ -129,9 +133,11 @@ fn application(name: &str, starts: Starts, places: &Places) -> Application {
             application.add(Role::Data, *evidence, places.find(format!(".{name}"), Metadata::is_dir));
         }
     }
-    let bins = places.folders(USERS_BIN, SYSTEMS_BIN);
+    // Here what the user sees is enough, because the program has to be in the folder.
+    let title = starts.title.as_deref().filter(|title| is_name(title));
+    let names: Vec<_> = names.into_iter().map(|(_, name)| name).chain(title).collect();
     let installed = places.folders(&[], INSTALLED);
-    let installed: Vec<_> = installed.iter().flat_map(|place| names.iter().map(|(_, name)| place.join(name))).collect();
+    let installed: Vec<_> = installed.iter().flat_map(|place| names.iter().map(|name| place.join(name))).collect();
     for file in starts.files.iter().filter_map(|file| file.canonicalize().ok()) {
         let folder = installed.iter().find(|folder| file.starts_with(folder) && is_on_disk_of_home(folder, places));
         application.add(Role::Program, Evidence::Installed, folder.and_then(|folder| places.resolve(folder)));
