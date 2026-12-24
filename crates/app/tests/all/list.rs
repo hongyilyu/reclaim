@@ -197,7 +197,8 @@ fn the_end_of_a_scan_does_not_take_the_user_back_to_the_row_with_the_keyboard(cx
     (0..40).for_each(|number| fixture.project(&format!("project-{number:03}"), 0));
     let mut test = Test::open::<List>(cx, fixture.setup());
     test.see("Scan again");
-    let mut test = Test::open::<List>(test.close(), fixture.setup_with(&KINDS));
+    drop(test);
+    let mut test = Test::open::<List>(cx, fixture.setup_with(&KINDS));
     test.see("app, ");
     test.press("down");
     test.within(|window, cx| window.scroll("list", ScrollDelta::Pixels(point(px(0.), px(-1_500.))), cx));

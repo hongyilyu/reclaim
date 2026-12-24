@@ -11,13 +11,26 @@ use gpui_kit::{
 };
 use reclaim_app::{Setup, View, open};
 
-pub struct Test<'a> {
-    pub cx: &'a mut TestAppContext,
+/// Drop it before the fixture, or the app can still save something in a folder that is gone.
+pub struct Test {
+    pub cx: TestAppContext,
     pub window: AnyWindowHandle,
 }
 
-impl<'a> Test<'a> {
-    pub fn open<V: View>(cx: &'a mut TestAppContext, setup: Setup) -> Self {
+/// Closes the window like a user. The app waits for the scan and the database then.
+impl Drop for Test {
+    fn drop(&mut self) {
+        // After a failed step, a second one would end all tests.
+        if !thread::panicking() {
+            self.cx.update_window(self.window, |_, window, _| window.remove_window()).unwrap();
+            self.cx.run_until_parked();
+        }
+    }
+}
+
+impl Test {
+    pub fn open<V: View>(cx: &TestAppContext, setup: Setup) -> Self {
+        let cx = cx.clone();
         // The scan and the database have threads of their own, which GPUI's made-up clock doesn't know.
         cx.executor().allow_parking();
         cx.update(gpui_kit::init);
@@ -76,7 +89,7 @@ impl<'a> Test<'a> {
     #[track_caller]
     pub fn click(&mut self, start: &str) {
         let at = self.see(start).bounds().center();
-        VisualTestContext::from_window(self.window, self.cx).simulate_click(at, Modifiers::default());
+        VisualTestContext::from_window(self.window, &self.cx).simulate_click(at, Modifiers::default());
     }
 
     pub fn press(&mut self, keys: &str) {
@@ -99,17 +112,10 @@ impl<'a> Test<'a> {
 
     /// What screen readers are told has the keyboard.
     pub fn spoken(&mut self) -> String {
-        VisualTestContext::from_window(self.window, self.cx).simulate_accessibility_activation();
+        VisualTestContext::from_window(self.window, &self.cx).simulate_accessibility_activation();
         let tree = self.within(|window, _| window.debug_a11y_tree_json()).unwrap();
         let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
         let focus = tree["active_descendant_focus"].as_str().or(tree["gpui_focus"].as_str()).unwrap();
         tree["nodes"][focus]["aria"]["label"].as_str().unwrap().to_owned()
-    }
-
-    /// Closes the window like a user. The app waits for the scan and the database then.
-    pub fn close(self) -> &'a mut TestAppContext {
-        self.cx.update_window(self.window, |_, window, _| window.remove_window()).unwrap();
-        self.cx.run_until_parked();
-        self.cx
     }
 }

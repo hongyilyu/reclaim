@@ -122,7 +122,7 @@ fn the_last_scan_is_there_before_a_new_one_ends(cx: &mut TestAppContext) {
     let fixture = Fixture::new();
     let mut test = Test::open::<Plain>(cx, fixture.setup());
     test.see(FOUND);
-    let cx = test.close();
+    drop(test);
     let before = saved(&fixture.setup());
     assert!(before.is_some(), "closing the window has saved it");
 
@@ -140,7 +140,7 @@ fn the_last_scan_is_there_before_a_new_one_ends(cx: &mut TestAppContext) {
     test.see("now: stopped");
     test.click("Scan");
     test.see("now: Scanning. 12 files and folders found. Looking at: Waits");
-    test.close();
+    drop(test);
     assert_eq!(WAITS.here.load(Relaxed), 0, "closing the window ends the scan");
     assert_eq!(saved(&fixture.setup()), before);
 }
@@ -196,7 +196,7 @@ fn a_scan_that_finds_nothing_is_shown_if_nothing_better_is_known_and_never_saved
     test.click("Scan");
     test.see("now: Scanning. ");
     test.see("now: finished");
-    test.close();
+    drop(test);
     assert_eq!(saved(&fixture.setup()), Some(better));
 }
 
@@ -214,7 +214,7 @@ fn a_last_scan_that_can_not_be_read_is_not_replaced_by_one_with_nothing(cx: &mut
     test.see("last: [] frees 0");
     test.see("trouble: Some(\"The last scan can't be shown, because another copy of reclaim has had ");
     drop(lock);
-    test.close();
+    drop(test);
     assert_eq!(saved(&fixture.setup()), Some(better));
 }
 
@@ -224,7 +224,7 @@ fn a_new_scan_waits_for_the_last_one(cx: &mut TestAppContext) {
     let fixture = Fixture::new();
     let mut test = Test::open::<Plain>(cx, fixture.setup());
     test.see(FOUND);
-    let cx = test.close();
+    drop(test);
     let lock = File::open(fixture.path("data/lock")).unwrap();
     lock.lock().unwrap();
     fs::rename(fixture.path("home"), fixture.path("away")).unwrap();
@@ -266,7 +266,7 @@ fn a_damaged_scan_is_told_until_the_next_one_is_saved(cx: &mut TestAppContext) {
     test.see("last: none");
     test.click("Stop");
     test.see("now: stopped");
-    let cx = test.close();
+    drop(test);
     let mut test = Test::open::<Plain>(cx, fixture.setup());
     test.see(FOUND);
     test.see("trouble: None");
@@ -298,7 +298,7 @@ fn a_mistake_while_the_last_scan_is_read_is_told_and_new_ones_are_shown(cx: &mut
     let mut test = Test::open::<Plain>(cx, fixture.setup_with(&KINDS));
     test.see("last: [] frees 0");
     test.see("trouble: Some(\"Scans aren't saved anymore, because something went wrong in the app\")");
-    test.close();
+    drop(test);
     assert_eq!(saved(&fixture.setup()), Some(better));
 }
 
