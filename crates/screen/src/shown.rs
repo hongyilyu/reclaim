@@ -44,15 +44,16 @@ pub(crate) struct Stretch {
 /// One unit, with what every place that shows it needs.
 pub(crate) struct Item {
     pub id: UnitId,
-    /// Identifies its bubble and its row.
-    pub element: SharedString,
     /// `None` for what couldn't be read.
     pub unit: Option<Unit>,
     pub name: SharedString,
     pub section: usize,
     pub size: u64,
-    /// A second line for it, such as how much of it is suggested or where it is.
+    /// The third line of its bubble: how much of it is suggested, or where a large file or folder is.
     pub line: Option<SharedString>,
+    /// What it is and where, such as "project at ~/code/atlas". A color alone doesn't tell everybody, and names repeat.
+    /// `None` for what couldn't be read.
+    pub what: Option<SharedString>,
     /// Whether it has a bubble and a row. Notes about a scan can be opened without taking any space.
     pub is_listed: bool,
 }
@@ -66,10 +67,23 @@ impl Item {
         self.unit.as_ref()?.place.as_deref()
     }
 
-    /// What it is in a few words, such as "atlas, 28.6 GB, 3.6 GB suggested".
+    /// Identifies its bubble and its row. No key has this character, so no two of them make the same name.
+    pub(crate) fn element(&self) -> SharedString {
+        format!("{}\0{}", self.id.section, self.id.unit).into()
+    }
+
+    /// Everything about it in a few words, such as "atlas, 28.6 GB, 3.6 GB suggested, project at ~/code/atlas".
     pub(crate) fn says(&self) -> String {
-        let line = self.line.as_ref().map_or_else(String::new, |line| format!(", {line}"));
-        format!("{}, {}{line}", self.name, text::size(self.size))
+        let about = self.about().map_or_else(String::new, |about| format!(", {about}"));
+        format!("{}, {}{about}", self.name, text::size(self.size))
+    }
+
+    /// The line below its name in a list.
+    pub(crate) fn about(&self) -> Option<String> {
+        // A large file or folder has nothing that is suggested, and its line is its place.
+        let suggested = self.line.as_ref().filter(|_| !self.unit.as_ref().is_some_and(is_loose));
+        let about: Vec<_> = suggested.into_iter().chain(&self.what).map(ToString::to_string).collect();
+        (!about.is_empty()).then(|| about.join(", "))
     }
 
     /// Whether an action can be for all of it at once.
@@ -124,11 +138,29 @@ impl Shown {
             if let Contents::Parts(parts) = &mut unit.contents {
                 arrange(parts);
             }
-            let id = UnitId { section: section.key.clone(), unit: unit.key.clone() };
-            let line = self.line(&unit);
+            let place = unit.place.as_ref().map(|place| self.path(place));
+            let what = match (&unit.contents, &place) {
+                (Contents::File { .. }, Some(place)) => format!("large file at {place}"),
+                (Contents::Folder { .. }, Some(place)) => format!("large folder at {place}"),
+                (Contents::Parts(_), Some(place)) => format!("{} at {place}", section.words.unit.one),
+                _ => section.name.to_string(),
+            };
+            let line = match unit.suggested() {
+                _ if is_loose(&unit) => place,
+                0 => None,
+                suggested => Some(format!("{} suggested", text::size(suggested)).into()),
+            };
             let name = unit.place.as_ref().filter(|_| is_loose(&unit)).and_then(|place| names.get(place).cloned());
-            let name = name.unwrap_or_else(|| text::name(&unit.name));
-            self.push(id, name, Some(unit), size, line, true);
+            self.push(Item {
+                id: UnitId { section: section.key.clone(), unit: unit.key.clone() },
+                name: name.unwrap_or_else(|| text::name(&unit.name)),
+                unit: Some(unit),
+                section: self.sections.len(),
+                size,
+                line,
+                what: Some(what.into()),
+                is_listed: true,
+            });
         }
         self.sections.push(Stretch {
             key: section.key,
@@ -144,34 +176,23 @@ impl Shown {
         let is_listed = size > 0;
         let name: SharedString = if is_listed { "Couldn't be read" } else { "About this scan" }.into();
         let start = self.items.len();
-        let id = UnitId { section: UNREAD.into(), unit: UNREAD.into() };
-        self.push(id, name.clone(), None, size, None, is_listed);
+        self.push(Item {
+            id: UnitId { section: UNREAD.into(), unit: UNREAD.into() },
+            name: name.clone(),
+            unit: None,
+            section: self.sections.len(),
+            size,
+            line: None,
+            what: None,
+            is_listed,
+        });
         let items = start..self.items.len();
         self.sections.push(Stretch { key: UNREAD.into(), name, hue: None, words: Words::default(), size, items });
     }
 
-    fn push(
-        &mut self,
-        id: UnitId,
-        name: SharedString,
-        unit: Option<Unit>,
-        size: u64,
-        line: Option<SharedString>,
-        is_listed: bool,
-    ) {
-        self.index.insert(id.clone(), self.items.len());
-        // No key has this character, so no two of them make the same name.
-        let element = format!("{}\0{}", id.section, id.unit).into();
-        self.items.push(Item { id, element, unit, name, section: self.sections.len(), size, line, is_listed });
-    }
-
-    /// The second line of large files and folders says where they are.
-    fn line(&self, unit: &Unit) -> Option<SharedString> {
-        match (&unit.place, unit.suggested()) {
-            (Some(place), _) if is_loose(unit) => Some(self.path(place)),
-            (_, 0) => None,
-            (_, suggested) => Some(format!("{} suggested", text::size(suggested)).into()),
-        }
+    fn push(&mut self, item: Item) {
+        self.index.insert(item.id.clone(), self.items.len());
+        self.items.push(item);
     }
 
     pub(crate) fn path(&self, path: &Path) -> SharedString {
@@ -273,7 +294,7 @@ fn names(home: &Path, sections: &[Section]) -> HashMap<PathBuf, SharedString> {
             is_whole || (counts[name] == 1 && (folders > 0 || !says_little(name)))
         };
         let (done, rest): (Vec<_>, Vec<_>) = left.iter().cloned().partition(|(path, _)| says_enough(path));
-        names.extend(done.into_iter().map(|(path, place)| (place, end(&path, folders).to_owned().into())));
+        names.extend(done.into_iter().map(|(path, place)| (place, text::from_the_left(end(&path, folders)))));
         left = rest;
         if left.is_empty() {
             break;
@@ -475,6 +496,7 @@ pub(crate) mod tests {
             ["x/tests/out", "y/tests/out", "bench/out"]
         );
         assert_eq!(names(&["/out", "/home/me/out"]), ["/out", "~/out"]);
+        assert_eq!(names(&["/home/me/مشروع/out", "/home/me/مشروع"]), ["\u{200e}مشروع/out", "\u{200e}مشروع"]);
         // A folder, and a large file directly in it.
         assert_eq!(names(&["/home/me/tests/out", "/home/me/tests/out/core"]), ["tests/out", "out/core"]);
     }

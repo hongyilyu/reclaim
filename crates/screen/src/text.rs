@@ -63,6 +63,36 @@ pub(crate) fn grouped(count: usize) -> String {
     out
 }
 
+/// How many there are of each, such as "3 worktrees and 1 branch".
+pub(crate) fn counts<'a>(nouns: impl Iterator<Item = &'a Noun>) -> String {
+    let mut counts: Vec<(&Noun, usize)> = Vec::new();
+    for noun in nouns {
+        match counts.iter_mut().find(|(other, _)| *other == noun) {
+            Some((_, count)) => *count += 1,
+            None => counts.push((noun, 1)),
+        }
+    }
+    join(counts.into_iter().map(|(noun, all)| count(all, noun)).collect())
+}
+
+/// The same text with a capital letter at its start.
+pub(crate) fn capitalized(text: &str) -> String {
+    let mut characters = text.chars();
+    characters.next().map(|first| first.to_uppercase().chain(characters).collect()).unwrap_or_default()
+}
+
+/// The first three and how many more there are, such as "a, b, c and 4 more".
+#[must_use]
+pub fn few(mut words: Vec<String>) -> String {
+    const FEW: usize = 3;
+    // The last one takes no more space than its number.
+    if words.len() > FEW + 1 {
+        let more = words.split_off(FEW).len();
+        words.push(format!("{} more", grouped(more)));
+    }
+    join(words)
+}
+
 /// "a", "a and b", or "a, b and c".
 pub(crate) fn join(mut words: Vec<String>) -> String {
     let last = words.pop().unwrap_or_default();
@@ -126,14 +156,27 @@ pub(crate) fn path(path: &Path, home: &Path) -> SharedString {
         }
         shown
     });
-    let path = format!("{start}{}", names.collect::<Vec<_>>().join("/"));
-    // Text goes in the direction of its first letter, and a path always starts at the left.
-    if path.chars().any(is_from_the_right) { format!("\u{200e}{path}").into() } else { path.into() }
+    from_the_left(&format!("{start}{}", names.collect::<Vec<_>>().join("/")))
+}
+
+/// A path or a part of one, so that it starts at the left. Text goes in the direction of its first letter otherwise.
+pub(crate) fn from_the_left(path: &str) -> SharedString {
+    const MARK: char = '\u{200e}';
+    let first_letter = path.chars().find(|c| c.is_alphabetic());
+    if first_letter.is_some_and(is_from_the_right) && !path.starts_with(MARK) {
+        format!("{MARK}{path}").into()
+    } else {
+        path.to_owned().into()
+    }
 }
 
 /// Whether a character is from a script that goes from right to left.
 fn is_from_the_right(c: char) -> bool {
-    matches!(c, '\u{590}'..='\u{8ff}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{feff}' | '\u{10800}'..='\u{10fff}' | '\u{1e800}'..='\u{1efff}')
+    matches!(
+        c,
+        '\u{590}'..='\u{8ff}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{feff}' | '\u{10800}'..='\u{10fff}'
+            | '\u{1e800}'..='\u{1efff}'
+    )
 }
 
 /// Adds a character, or its number if it would do something else than show itself.
@@ -238,6 +281,7 @@ mod tests {
         assert_eq!(shown("/home/me/مشروع/.git"), "\u{200e}~/مشروع/.git");
         assert_eq!(shown("/home/me/שלום"), "\u{200e}~/שלום");
         assert_eq!(shown("/home/me/项目"), "~/项目");
+        assert_eq!(shown("/srv/مشروع"), "/srv/مشروع", "it starts with a letter from the left");
         // This mark in a name is still written as its number.
         assert_eq!(shown("/home/me/\u{200e}a"), "~/\\u{200e}a");
     }
@@ -256,5 +300,7 @@ mod tests {
         assert_eq!(count(1_500, &noun), "1,500 branches");
         assert_eq!(join(vec!["a".into(), "b".into(), "c".into()]), "a, b and c");
         assert_eq!(join(vec!["a".into()]), "a");
+        let names = |count: usize| few((1..=count).map(|at| at.to_string()).collect());
+        assert_eq!([names(0), names(4), names(5)], ["", "1, 2, 3 and 4", "1, 2, 3 and 2 more"]);
     }
 }

@@ -40,9 +40,10 @@ impl Screen {
         Some(match rows.row(at)? {
             Row::Item(id) => use_with(self.item_row(id, theme, cx)?).into_any_element(),
             Row::Group(group, size, can_select) => {
-                let all = group.filter(|_| *can_select).map(|group| use_with(self.all_link(group, theme, cx)));
-                self.group_row(*group, *size, theme, window)?.children(all).into_any_element()
+                let all = can_select.then(|| use_with(self.all_link(*group, theme, cx)));
+                self.group_row(Some(*group), *size, theme, window)?.children(all).into_any_element()
             }
+            Row::Stays(size) => self.group_row(None, *size, theme, window)?.into_any_element(),
             Row::Part(key, can_select) => use_with(self.part_row(key, *can_select, theme, cx)?).into_any_element(),
             Row::Reveal => div().flex().child(use_with(self.reveal_button(theme, cx))).into_any_element(),
             Row::Recovery(is_on, about) => use_with(recovery_row(*is_on, about, theme, cx)).into_any_element(),
@@ -96,7 +97,7 @@ impl Screen {
         let hover = theme.hover;
         let numbers = div().flex_none().flex().gap(px(10.)).items_baseline();
         let says = format!("{}, {share}", item.says());
-        let row = widgets::control(format!("row {}", item.element), Role::Button, says, theme)
+        let row = widgets::control(format!("row {}", item.element()), Role::Button, says, theme)
             .flex()
             .gap(px(10.))
             .px(px(6.))
@@ -118,8 +119,13 @@ impl Screen {
                     .child(
                         div().font_weight(FontWeight::SEMIBOLD).line_clamp(2).text_ellipsis().child(item.name.clone()),
                     )
-                    .children(item.line.clone().map(|line| {
-                        div().text_size(px(14.)).text_color(theme.ink2).line_clamp(2).text_ellipsis().child(line)
+                    .children(item.about().map(|line| {
+                        div()
+                            .text_size(px(14.))
+                            .text_color(theme.ink2)
+                            .line_clamp(2)
+                            .text_ellipsis()
+                            .child(text::capitalized(&line))
                     })),
             )
             .child(
@@ -134,6 +140,7 @@ impl Screen {
         Some(row)
     }
 
+    /// The heading of a group, or of the parts that stay.
     fn group_row(&self, group: Option<Group>, size: Option<u64>, theme: &Theme, window: &Window) -> Option<Div> {
         let (_, item) = self.opened()?;
         let section = self.shown.section_of(item);

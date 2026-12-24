@@ -232,7 +232,9 @@ fn the_bubble_of_an_opened_unit_has_a_name_and_goes_back(cx: &mut TestAppContext
     test.click("lantern");
     let tree = test.tree();
     let mut nodes = tree["nodes"].as_object().unwrap().values();
-    let bubble = nodes.find(|node| node["aria"]["label"] == "lantern, 187 GB, 71.8 GB suggested").unwrap();
+    let bubble = nodes
+        .find(|node| node["aria"]["label"] == "lantern, 187 GB, 71.8 GB suggested, project at ~/code/lantern")
+        .unwrap();
     assert_eq!(bubble["aria"]["role"], "Button");
     assert!(!bubble["aria"]["on_action"].is_null(), "{bubble:#}");
 }
@@ -244,7 +246,7 @@ fn the_keyboard_works_after_the_mouse_did_everything(cx: &mut TestAppContext) {
     test.press(&["home"]);
     test.click("lantern, 187 GB");
     test.press(&["escape"]);
-    assert_eq!(test.focused().as_deref(), Some("lantern, 187 GB, 71.8 GB suggested, 19%"));
+    assert_eq!(test.focused().as_deref(), Some("lantern, 187 GB, 71.8 GB suggested, project at ~/code/lantern, 19%"));
     test.press(&["end"]);
     let last = test.focused().unwrap();
     assert!(last.starts_with("test-bench, 20 MB") && test.see(&last).visible(), "{last}");

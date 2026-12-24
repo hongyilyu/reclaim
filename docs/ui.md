@@ -10,13 +10,13 @@ What the main screen shows and how it behaves. **Owner** means the project's own
 |---|---|
 | An exact ring shows each share of the disk, with the bubbles inside it next to their slice. Opening something turns its slice into the whole ring, and going back reverses it. | Owner |
 | Free space is the empty part of the ring, with its number written there. It is not a bubble. | Owner |
-| What couldn't be read, or what the file system uses, has a striped slice, a bubble that looks empty, and its own row in the list. Opening it explains it, and names the folders and warnings of the scan. Nothing in it can be selected. The screen works its size out itself, as what is left of the disk. | Default |
+| What couldn't be read, or what the file system uses, has a striped slice, a bubble that looks empty, and its own row in the list. Opening it explains it, and names what else there is to know about the scan, and then the folders. Nothing in it can be selected. The screen works its size out itself, as what is left of the disk. | Default |
 | If the files and the free space add up to more than the size of the disk, the note about the scan says so, and by how much. Percentages stay shares of the disk, and only the slices get a bit too small. | Default |
 | For a scan of one folder, the ring is that folder, and percentages are shares of it. Nothing says what else is on the disk, but the free space at the top is still that of the disk. Folders in it that couldn't be read have no size that anybody knows, so the note about the scan leads to them. | Default |
-| A bar at the bottom says which scan is on the screen, how far a new one is, and what went wrong. It has a button that starts a scan or stops the one that runs. A problem is shown with up to four lines, and the ring and the lists get out of its way. | Default |
+| A bar at the bottom says which scan is on the screen, how far a new one is, and what went wrong. It has a button that starts a scan or stops the one that runs. A problem is shown above that with up to four lines, so that the button stays where it is, and the ring and the lists get out of its way. | Default |
 | Until there is a scan to show, the window says how far the first one is. It stays empty for the short time in which the app looks for an older one. | Default |
 | An opened project has three groups: suggested, your call and build output. Build output is separate because it comes back when you build, but it isn't finished work. Suggested always means the work is done. | Owner |
-| What is in none of these groups is listed below them as the rest, which stays. | Default |
+| Each group says how many parts it has. What is in none of them is listed below as the rest, which stays. | Default |
 | Every part says where it is, after what is known about it. If it has more than four places, the first three are named. | Default |
 | A project opened from the bubbles keeps its ring next to the list of its parts. In a window of up to 620 pixels, the list is below the ring. | Owner |
 | Large folders that no project, application or cache owns are shown by name in everything else, like large single files. | Owner |
@@ -34,6 +34,7 @@ What the main screen shows and how it behaves. **Owner** means the project's own
 | The list view never shows the ring, because both say the same thing. Each row has a small percentage that shows its share of the whole. | Owner |
 | Percentages are shares of the disk on the first screen and inside a kind, and shares of the project once it is open. Applications and caches work the same way. | Owner |
 | On the first screen the list mixes all kinds, biggest first, with a button for each kind and its share of the disk. | Owner |
+| Each row says what it is and where, such as "Project at ~/code/lantern", because a color doesn't say that to everybody and names repeat. What has no single place says which kind it is. Bubbles say it next to the pointer or the keyboard, and to screen readers. | Default |
 | The app remembers which view was picked last, also after it is closed. | Owner |
 | A list keeps room for two rows in every window, and the actions below it scroll in what is left. The name, the place and a message above it get up to four lines each, or two if the page is lower than 600 pixels. | Default |
 

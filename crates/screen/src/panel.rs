@@ -9,7 +9,7 @@ use gpui_kit::{
 };
 
 use crate::{
-    data::{Freed, Noun, Offer},
+    data::{Freed, Offer},
     pages,
     ring::{Level, ease},
     rows::{Place, Rows},
@@ -264,7 +264,7 @@ impl Screen {
         let mut about: Vec<_> = item.is_listed.then(|| text::size(item.size)).into_iter().collect();
         let share = || format!("{} of the {}", shown.share(item.size), shown.whole());
         about.extend((is_wide && item.is_listed).then(share));
-        about.extend(item.place().map(|place| shown.path(place).to_string()));
+        about.extend(item.what.as_ref().map(ToString::to_string));
         let mut content = vec![self.head(theme, inset, item.name.clone(), about.join(", ").into(), window)];
         if is_wide && !item.parts().is_empty() {
             content.push(self.columns(theme, inset, shown.section_of(item).words.share_of.clone()));
@@ -286,14 +286,7 @@ impl Screen {
     ) -> Option<AnyElement> {
         let offered = self.offered.as_ref().filter(|offered| !offered.actions.is_empty() && !self.has_dialog())?;
         let tally = (!open.selected.is_empty()).then(|| {
-            let mut counts: Vec<(&Noun, usize)> = Vec::new();
-            for part in open.selected_parts(item) {
-                match counts.iter_mut().find(|(noun, _)| *noun == &part.what) {
-                    Some((_, count)) => *count += 1,
-                    None => counts.push((&part.what, 1)),
-                }
-            }
-            let counts = text::join(counts.into_iter().map(|(noun, count)| text::count(count, noun)).collect());
+            let counts = text::counts(open.selected_parts(item).map(|part| &part.what));
             let selected = widgets::told("selected", Role::Status, format!("{counts} selected"));
             let selected = selected.min_w_0().font_weight(FontWeight::BOLD).child(counts);
             let clear = widgets::link("clear", "Clear selection", theme).flex_none().text_color(theme.ink2);

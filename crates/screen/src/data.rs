@@ -1,8 +1,8 @@
 //! Everything that goes into the screen and everything that comes out of it.
 //!
-//! The app hands over a [`Disk`], the [`News`] about its scans, and something that [`Answers`] what a selection frees. The
-//! screen reports what the user wants as an [`Event`]. It never adds up what a selection frees, never works out a step, and never removes
-//! anything.
+//! The app hands over a [`Disk`], the [`News`] about its scans, and something that [`Answers`] what a selection frees.
+//! The screen reports what the user wants as an [`Event`]. It never adds up what a selection frees, never works out a
+//! step, and never removes anything.
 //!
 //! # Limits
 //!
@@ -53,11 +53,11 @@ pub struct Disk {
 /// or stops the one that runs.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct News {
-    /// Which scan is on the screen, such as "From 24 December 2026 at 10:12".
+    /// Which scan is on the screen, such as "Scanned on 24 December 2026 at 10:12".
     pub about: SharedString,
     /// How far the scan is that runs. `None` if none does.
     pub scanning: Option<SharedString>,
-    /// What went wrong, each in a sentence or two.
+    /// What went wrong, each in whole sentences.
     pub problems: Vec<SharedString>,
 }
 
@@ -422,8 +422,8 @@ pub struct RunResult {
     pub freed: Freed,
     /// What can be filled now, in bytes, asked after the last step. The newer data can come before or after this.
     pub free: u64,
-    /// The command that brings back what the recovery file holds, exactly as it has to be typed. `None` if there is no
-    /// recovery file, or no command.
+    /// The command that brings back what the recovery file holds, exactly as it has to be typed, so with quotes where a
+    /// shell needs them. `None` if there is no recovery file, or no command.
     pub restore: Option<SharedString>,
 }
 

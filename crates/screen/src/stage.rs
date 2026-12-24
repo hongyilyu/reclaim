@@ -415,7 +415,7 @@ impl Screen {
             let r = circle.r * camera.r;
             let (screen, id) = (screen.clone(), item.id.clone());
             let is_opened = opened == Some(at);
-            widgets::told(item.element.clone(), Role::Button, item.says())
+            widgets::told(item.element(), Role::Button, item.says())
                 .when(is_opened, |bubble| bubble.aria_description("Goes back"))
                 .when(cursor == Some(at) && !is_opened, |bubble| bubble.aria_active_descendant())
                 .on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
@@ -648,7 +648,7 @@ impl Screen {
             Hit::Bubble(id) | Hit::Slice(id) => {
                 let item = self.shown.item(id)?;
                 let mut about = vec![text::size(item.size)];
-                about.extend(item.line.iter().map(ToString::to_string));
+                about.extend(item.about());
                 let section = self.shown.section_of(item);
                 if matches!(hit, Hit::Slice(_)) && self.ring.level == Level::Disk && section.is_kind() {
                     about.push(format!("Click to look inside {}", section.name));

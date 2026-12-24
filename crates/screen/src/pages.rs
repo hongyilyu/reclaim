@@ -31,8 +31,10 @@ impl Page {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Row {
     Item(UnitId),
-    /// The heading of a group, or of the parts that stay, with its size. `None` if nothing in it has one.
-    Group(Option<Group>, Option<u64>, CanSelect),
+    /// The heading of a group, with its size. `None` if nothing in it has one.
+    Group(Group, Option<u64>, CanSelect),
+    /// The heading of the parts that are in no group, with their size.
+    Stays(Option<u64>),
     /// A smaller heading.
     Heading(SharedString),
     /// Text that explains something.
@@ -75,7 +77,7 @@ impl Row {
     pub(crate) fn stop(&self) -> Option<Stop> {
         match self {
             Self::Item(id) => Some(Stop::Item(id.clone())),
-            Self::Group(Some(group), _, true) => Some(Stop::Group(*group)),
+            Self::Group(group, _, true) => Some(Stop::Group(*group)),
             Self::Part(key, true) => Some(Stop::Part(key.clone())),
             Self::Reveal => Some(Stop::Reveal),
             Self::Recovery(..) => Some(Stop::Recovery),
@@ -132,15 +134,16 @@ fn part_rows(shown: &Shown, item: &Item, parts: &[Part], open: &Open) -> Vec<Row
         let of_group: Vec<_> = parts.iter().filter(|part| group_of(part) == Some(group)).collect();
         if of_group.is_empty() {
             if group == Group::Suggested && words.suggested.is_some() {
-                rows.push(Row::Group(Some(group), None, false));
+                rows.push(Row::Group(group, None, false));
                 rows.push(Row::Note("Nothing is suggested here.".into()));
             }
             continue;
         }
         // Selecting everything at once is for what comes back or is finished. The rest needs a look at each.
         let can_select_all = group != Group::YourCall && !open.group(shown, group).is_empty();
-        rows.push(Row::Group(Some(group), size(&of_group), can_select_all));
-        rows.push(Row::Note(why));
+        rows.push(Row::Group(group, size(&of_group), can_select_all));
+        let count = text::counts(of_group.iter().map(|part| &part.what));
+        rows.push(Row::Note(format!("{count}. {why}").trim_end_matches(". ").to_owned().into()));
         let has_headings = of_group.iter().any(|part| part.heading != of_group[0].heading);
         let mut heading = None;
         for part in of_group {
@@ -153,7 +156,7 @@ fn part_rows(shown: &Shown, item: &Item, parts: &[Part], open: &Open) -> Vec<Row
     }
     let stays: Vec<_> = parts.iter().filter(|part| group_of(part).is_none()).collect();
     if !stays.is_empty() && !rows.is_empty() {
-        rows.push(Row::Group(None, size(&stays), false));
+        rows.push(Row::Stays(size(&stays)));
     }
     rows.extend(stays.iter().map(|part| Row::Part(part.key.clone(), false)));
     rows
@@ -168,11 +171,7 @@ fn unread_rows(shown: &Shown) -> Vec<Row> {
                 .into(),
         ));
     }
-    let folders = &shown.disk.unreadable;
-    if !folders.is_empty() {
-        rows.push(Row::Heading("Folders that couldn't be read".into()));
-        rows.extend(folders.iter().map(|folder| Row::Pair(shown.path(&folder.path), text::message(&folder.reason))));
-    }
+    // First what the note on the first screen promises, because there can be very many folders.
     let warnings = &shown.disk.warnings;
     if !warnings.is_empty() {
         rows.push(Row::Heading("About this scan".into()));
@@ -180,6 +179,11 @@ fn unread_rows(shown: &Shown) -> Vec<Row> {
             Some(path) => Row::Pair(shown.path(path), text::message(&warning.message)),
             None => Row::Note(text::message(&warning.message)),
         }));
+    }
+    let folders = &shown.disk.unreadable;
+    if !folders.is_empty() {
+        rows.push(Row::Heading("Folders that couldn't be read".into()));
+        rows.extend(folders.iter().map(|folder| Row::Pair(shown.path(&folder.path), text::message(&folder.reason))));
     }
     rows
 }
@@ -308,14 +312,7 @@ pub(crate) fn what_is_known(shown: &Shown, part: &Part) -> Option<SharedString> 
         Some(Finding::GrowsBack) | None => &[],
     };
     let mut known: Vec<_> = reasons.iter().chain(&part.note).map(|known| text::message(known).to_string()).collect();
-    let mut places: Vec<_> = part.paths.iter().map(|path| shown.path(path).to_string()).collect();
-    if places.len() > FEW + 1 {
-        let more = places.split_off(FEW).len();
-        places.push(format!("{} more", text::grouped(more)));
-    }
-    known.extend(Some(text::join(places)).filter(|places| !places.is_empty()));
+    let places = text::few(part.paths.iter().map(|path| shown.path(path).to_string()).collect());
+    known.extend(Some(places).filter(|places| !places.is_empty()));
     (!known.is_empty()).then(|| known.join(". ").into())
 }
-
-/// How many places of a part are named.
-const FEW: usize = 3;

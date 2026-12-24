@@ -1,7 +1,7 @@
 //! The window's content: a ring of bubbles, a list, and the last look before anything is removed.
 //!
-//! [`data`] has everything that goes in and comes out. [`Screen`] shows a disk, and [`Start`] is there until the app has
-//! one.
+//! [`data`] has everything that goes in and comes out. [`Screen`] shows a disk, and [`Start`] is there until the app
+//! has one.
 
 mod around;
 pub mod data;
@@ -24,7 +24,7 @@ mod widgets;
 
 pub use news::Start;
 pub use screen::{SMALLEST, Screen};
-pub use text::size;
+pub use text::{few, size};
 pub use theme::Appearance;
 
 /// The system can't use the fonts that come with the app.

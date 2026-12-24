@@ -1,8 +1,8 @@
 //! What the app says about its scans: a bar at the bottom of the screen, and the whole window until there is a disk.
 
 use gpui_kit::{
-    App, Context, EventEmitter, FocusHandle, FontWeight, IntoElement, Render, Role, SharedString, TextRun, Window, div,
-    prelude::*, px, relative,
+    Context, EventEmitter, FocusHandle, FontWeight, IntoElement, Render, Role, SharedString, Subscription, TextRun,
+    Window, div, prelude::*, px, relative,
 };
 
 use crate::{
@@ -12,11 +12,11 @@ use crate::{
     widgets::{self, Control, ControlExt as _},
 };
 
-/// The height of the first line of the bar, with the line above it.
+/// The height of the last line of the bar, with the line above it.
 const BAR: f32 = 34.;
-/// The height of a line of text about a problem, and the space below the last one.
+/// The height of a line of text about a problem, and the space above the first one.
 const LINE: f32 = 19.;
-const BELOW: f32 = 8.;
+const ABOVE: f32 = 8.;
 /// The space on both sides.
 const BESIDE: f32 = 16.;
 const FONT_SIZE: f32 = 14.;
@@ -40,10 +40,11 @@ pub(crate) fn height(news: &News, width: f32, window: &Window) -> f32 {
         lines.map_or(1, |lines| lines.iter().map(|line| line.wrap_boundaries().len() + 1).sum::<usize>())
     };
     let problems: usize = news.problems.iter().map(|problem| lines(problem).min(MOST_LINES)).sum();
-    BAR + if problems > 0 { problems as f32 * LINE + BELOW } else { 0. }
+    BAR + if problems > 0 { problems as f32 * LINE + ABOVE } else { 0. }
 }
 
-/// The bar, with the height that [`height`] says. Its first line says which scan this is and how far a new one is, and the others what went wrong.
+/// The bar, with the height that [`height`] says. Its last line says which scan this is and how far a new one is, and
+/// the others what went wrong. So the button never moves away from the pointer.
 pub(crate) fn bar<V: EventEmitter<Event>>(
     news: &News,
     height: f32,
@@ -52,19 +53,20 @@ pub(crate) fn bar<V: EventEmitter<Event>>(
     cx: &Context<V>,
 ) -> impl IntoElement + use<V> {
     let about = text::message(&news.about);
-    let scanning = news.scanning.as_ref().map(|scanning| text::message(scanning));
-    let first = div()
-        .h(px(BAR - 1.))
-        .flex()
-        .items_center()
-        .gap(px(14.))
-        .child(div().flex_none().max_w(relative(0.6)).truncate().child(about))
-        .child(
-            div().flex_1().min_w_0().flex().justify_end().children(scanning.map(|text| div().truncate().child(text))),
-        )
-        .child(
-            scan_button(news, focus, theme, cx).rounded(px(4.)).child(widgets::underlined(name_of_button(news).into())),
-        );
+    // The name is only for tests, because the whole bar has one for screen readers.
+    let about = widgets::told("about the scans", None, about.clone()).min_w_0().truncate().child(about);
+    let last = div().h(px(BAR - 1.)).flex().items_center().gap(px(14.));
+    let last = match &news.scanning {
+        // How far the scan is needs the rest of the line.
+        Some(scanning) => {
+            let scanning = div().truncate().child(text::message(scanning));
+            let scanning = div().flex_1().min_w_0().flex().justify_end().child(scanning);
+            last.child(about.flex_none().max_w(relative(0.6))).child(scanning)
+        }
+        None => last.child(about.flex_1()),
+    };
+    let button = scan_button(news, focus, theme, cx).rounded(px(4.));
+    let last = last.child(button.child(widgets::underlined(name_of_button(news).into())));
     div()
         .absolute()
         .left_0()
@@ -80,15 +82,17 @@ pub(crate) fn bar<V: EventEmitter<Event>>(
                 .text_size(px(FONT_SIZE))
                 .line_height(px(LINE))
                 .text_color(theme.ink2)
-                .child(first)
-                .children(problems(news, theme)),
+                .when(!news.problems.is_empty(), |bar| bar.pt(px(ABOVE)))
+                .children(problems(news, theme))
+                .child(last),
         )
 }
 
 /// Everything there is to say, for screen readers.
 fn says(news: &News) -> String {
-    let all = std::iter::once(&news.about).chain(&news.scanning).chain(&news.problems);
-    all.map(|text| text::message(text).to_string()).filter(|text| !text.is_empty()).collect::<Vec<_>>().join(". ")
+    let states = [Some(&news.about), news.scanning.as_ref()].into_iter().flatten();
+    let states = states.filter(|text| !text.is_empty()).map(|text| format!("{}.", text::message(text)));
+    states.chain(news.problems.iter().map(|text| text::message(text).to_string())).collect::<Vec<_>>().join(" ")
 }
 
 fn problems(news: &News, theme: &Theme) -> Vec<gpui_kit::Div> {
@@ -116,29 +120,30 @@ pub struct Start {
     news: Option<News>,
     /// Of the button.
     focus: FocusHandle,
+    _appearance: Subscription,
 }
 
 impl EventEmitter<Event> for Start {}
 
 impl Start {
-    /// Without news the window stays empty, for the moment in which the app looks for an older scan.
+    /// The window stays empty until there are news, for the moment in which the app looks for an older scan.
     #[must_use]
-    pub fn new(news: Option<News>, cx: &App) -> Self {
-        Self { news, focus: cx.focus_handle().tab_stop(true) }
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let appearance = cx.observe_window_appearance(window, |_, _, cx| cx.notify());
+        Self { news: None, focus: cx.focus_handle().tab_stop(true), _appearance: appearance }
     }
 
     /// Shows something newer.
-    pub fn tell(&mut self, news: Option<News>, cx: &mut Context<Self>) {
-        if self.news != news {
-            self.news = news;
+    pub fn tell(&mut self, news: News, cx: &mut Context<Self>) {
+        if self.news.as_ref() != Some(&news) {
+            self.news = Some(news);
             cx.notify();
         }
     }
 
     fn content(&self, news: &News, theme: &Theme, cx: &Context<Self>) -> impl IntoElement + use<> {
         let is_running = news.scanning.is_some();
-        let promise = "The first scan takes the longest, up to a few minutes. It only reads, and changes nothing on the \
-                       disk.";
+        let promise = "This can take a few minutes. It only reads, and changes nothing on the disk.";
         let button = scan_button(news, &self.focus, theme, cx).px(px(14.)).py(px(7.)).rounded(px(9.)).bg(theme.hover);
         let about = text::message(&news.about);
         let small = || div().text_size(px(FONT_SIZE)).text_color(theme.ink2);

@@ -35,8 +35,8 @@ cargo run --example sample -- [DISK] [--list] [--light | --dark] [--still] [--an
   --still          reduce motion
   --answer         answer each line on the standard input with everything on the screen, for walk.py
 
-F5 brings newer data, and so does \"Scan again\". It is prepared for the disks big and crowd. For the others, for every other F5 and after a removal
-it is the same data again. While something is being removed, F5 does nothing.
+F5 brings newer data, and so does \"Scan again\". It is prepared for the disks big and crowd. For the others, for every
+other F5 and after a removal it is the same data again. While something is being removed, both do nothing.
 F8 prints how many frames were drawn. Everything the screen asks for is printed too.
 ";
 

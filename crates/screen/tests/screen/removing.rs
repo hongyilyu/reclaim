@@ -169,7 +169,7 @@ fn a_result_says_what_was_left_out(cx: &mut TestAppContext) {
 fn a_unit_that_is_gone_leads_back_to_where_it_was(cx: &mut TestAppContext) {
     let mut test = Test::open(cx, "folders", View::List);
     test.click("frames, 38.2 GB");
-    test.see("38.2 GB, 19% of the disk, ~/scratch/frames");
+    test.see("38.2 GB, 19% of the disk, large folder at ~/scratch/frames");
     test.click("Remove the folder, frees 38.2 GB");
     test.show_plan();
     test.see("The folder and everything in it. There is no recovery file for a large folder.");
@@ -184,11 +184,11 @@ fn a_unit_that_is_gone_leads_back_to_where_it_was(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_large_folder_says_what_is_in_the_way_and_what_would_be_lost(cx: &mut TestAppContext) {
     let mut test = Test::open(cx, "folders", View::List);
-    test.click("tests/out, 17.4 GB, ~/scratch/tests/out");
+    test.click("tests/out, 17.4 GB, large folder at ~/scratch/tests/out");
     test.see("tests/out");
     test.starting("Remove the folder isn't possible. The worktree nightly of test-bench is inside.");
     test.press(&["escape"]);
-    test.click("old-laptop/out, 11.9 GB, ~/Downloads/old-laptop/out");
+    test.click("old-laptop/out, 11.9 GB, large folder at ~/Downloads/old-laptop/out");
     test.click("Remove the folder");
     test.show_plan();
     test.see("2 commits in a repository inside it");

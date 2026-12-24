@@ -49,17 +49,21 @@ pub(crate) fn pack(wishes: &[Wish], whole: u64, fill: f32, taken: Option<Circle>
         // Many small ones fill about the same space at any scale, so what fitted this time tells how much smaller they
         // have to be. A few big ones fit in other ways once they are smaller, so those are tried step by step.
         let area = |of: &[usize]| of.iter().map(|&at| wishes[at].size as f32).sum::<f32>();
-        let steps =
-            if fitted < 100 { 1. } else { ((area(&order[..fitted]) / area(&order)).ln() / 2. / STEP.ln()).round() };
+        let steps = match fitted {
+            ..MANY => 1.,
+            _ => ((area(&order[..fitted]) / area(&order)).ln() / 2. / STEP.ln()).round(),
+        };
         scale *= STEP.powf(steps.max(1.));
     }
 }
 
 /// How much smaller everything gets if it doesn't fit.
 const STEP: f32 = 0.96;
+/// With this many circles, one of them takes about a hundredth of the space, and how they fit doesn't depend on it.
+const MANY: usize = 100;
 
-/// Places the biggest first, each in the free spot nearest to where it wants to be. If one doesn't fit, this is how many
-/// did.
+/// Places the biggest first, each in the free spot nearest to where it wants to be. If one doesn't fit, this says how
+/// many did.
 fn place(wishes: &[Wish], order: &[usize], scale: f32, mut room: Room) -> Result<Vec<Circle>, usize> {
     let mut circles = vec![Circle::default(); wishes.len()];
     for (nth, &at) in order.iter().enumerate() {

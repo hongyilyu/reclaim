@@ -19,7 +19,7 @@ const FOLDER: &str = "remove folder";
 impl Answers for Sample {
     fn frees(&self, selection: &Selection) -> Freed {
         match self.unit(&selection.unit) {
-            Some(unit) if selection.parts.is_empty() => exactly(unit.size()),
+            Some(unit) if selection.is_whole_folder() => exactly(unit.size()),
             _ => all(&self.parts(selection)),
         }
     }
@@ -34,7 +34,7 @@ impl Answers for Sample {
             // Nothing can be done with them yet.
             return Vec::new();
         }
-        if selection.parts.is_empty() {
+        if selection.is_whole_folder() {
             let facts = self.facts(&selection.unit, "");
             let blocked = facts.blocked.clone().or_else(|| self.is_in_the_way(&facts));
             return vec![action(FOLDER, "Remove the folder".to_owned(), self.frees(selection), blocked)];

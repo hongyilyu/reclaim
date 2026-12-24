@@ -235,7 +235,7 @@ def pointer(app):
     # The slice of the biggest project is on the right of the top.
     ring = app.find("What takes the space on")
     app.x("move", int(ring["x"] + ring["width"] / 2 + 120), int(ring["y"] + 76))
-    app.sees("lantern. 187 GB. 71.8 GB suggested. Click to look inside Projects")
+    app.sees("lantern. 187 GB. 71.8 GB suggested, project at ~/code/lantern. Click to look inside Projects")
     app.shot("point-at-slice")
     app.click("Projects, 308 GB", rest=0.25)
     app.shot("opening-projects", moves=True)
@@ -310,7 +310,7 @@ def pointer(app):
     app.key("escape")
 
     app.view("List")
-    app.sees("lantern, 115 GB, 12%")
+    app.sees("lantern, 115 GB, project at ~/code/lantern, 12%")
     app.shot("list")
     for kind in ("Applications, 13%", "Package caches, 4.7%", "Everything else, 15%", "Projects, 24%"):
         app.click(kind)
@@ -612,6 +612,7 @@ def full_disk(app):
     app.sees("Step 1, Write the recovery file", "0 B freed. You now have 0 B free.", "The recovery file comes first")
     app.shot("no-space-for-a-recovery-file")
     app.click("Back to lantern")
+    app.wheel(app.find("Contents", "list"), 4)
     app.sees("dark-mode-covers")
 
 
@@ -631,7 +632,7 @@ def crowd(app):
     app.sees("project-1500. 33 MB", role="tooltip")
     app.key("escape")
     app.click("Everything else, 327 GB", role="button")
-    app.sees("experiment-01/tmp, 45.0 GB, ~/scratch/experiment-01/tmp", role="button")
+    app.sees("experiment-01/tmp, 45.0 GB, large folder at ~/scratch/experiment-01/tmp", role="button")
     app.shot("large-folders")
     app.view("List")
     app.shot("list-of-large-folders")
