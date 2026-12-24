@@ -104,9 +104,16 @@ fn the_folder_a_program_is_installed_in_is_its_own() {
         fixture.link(program, &format!("{folder}/bin/viewer"));
         fixture.path(&format!("{folder}/bin/viewer")).display().to_string()
     };
-    for place in
-        ["opt", "usr/lib", "usr/lib64", "usr/share", "usr/local/lib", "usr/local/share", "usr/lib/node_modules"]
-    {
+    for place in [
+        "opt",
+        "usr/lib",
+        "usr/lib64",
+        "usr/share",
+        "usr/local/lib",
+        "usr/local/share",
+        "usr/lib/node_modules",
+        "usr/local/lib/node_modules",
+    ] {
         let fixture = Fixture::new();
         let path = install(&fixture, &format!("{place}/viewer"));
         let found = fixture.on_linux();

@@ -1,6 +1,8 @@
 //! Applications on Linux: programs with a desktop entry, in the user's own `bin` folder, or run as a
 //! user service (44).
 
+mod launchers;
+
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     ffi::OsStr,
@@ -9,8 +11,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use reclaim_core::{Disk, Kind, Unit, read_start, text};
+use reclaim_core::{Disk, Kind, Unit, text};
 
+use self::launchers::{Launcher, mentions, searchable, words};
 use super::{Application, Evidence, Known, NAME, Places, Role, XDG, drop_disputed, folders, is_name, known, list};
 
 /// Finds applications the way Linux keeps them.
@@ -23,12 +26,9 @@ pub struct OnLinux<'a> {
 const USERS_BIN: &[&str] = &[".local/bin", "bin"];
 const SYSTEMS_BIN: &[&str] = &["usr/local/bin", "usr/bin", "usr/games"];
 // Where the system and other package managers put more programs. Those aren't applications (44), and can have
-// the same names. The same goes for what starts with the system or the desktop.
+// the same names.
 const USERS_OTHER_BIN: &[&str] = &[".bun/bin", ".cargo/bin", ".nix-profile/bin", "go/bin"];
 const SYSTEMS_OTHER_BIN: &[&str] = &["snap/bin", "home/linuxbrew/.linuxbrew/bin", "usr/sbin", "usr/local/sbin"];
-const USERS_AUTOSTART: &[&str] = &[".config/autostart"];
-const SYSTEMS_AUTOSTART: &[&str] = &["etc/xdg/autostart"];
-const SYSTEMS_SERVICES: &[&str] = &["etc/systemd/system"];
 /// Where a package gets a folder of its own. One inside of another comes first.
 const INSTALLED: &[&str] = &[
     "usr/lib/node_modules",
@@ -44,13 +44,27 @@ const USERS_ENTRIES: &[&str] = &[".local/share/applications"];
 const SYSTEMS_ENTRIES: &[&str] = &["usr/local/share/applications", "usr/share/applications"];
 /// Those of the system are parts of it, and no applications.
 const USERS_SERVICES: &[&str] = &[".config/systemd/user", ".local/share/systemd/user"];
+// What else starts programs. None of it makes an application, and all of it shows that there is a program.
+const USERS_LAUNCHERS: &[&str] = &[".config/autostart", ".local/share/dbus-1/services"];
+const SYSTEMS_LAUNCHERS: &[&str] = &[
+    "etc/xdg/autostart",
+    "var/lib/snapd/desktop/applications",
+    "etc/systemd",
+    "lib/systemd",
+    "usr/lib/systemd",
+    "usr/local/lib/systemd",
+    "usr/local/share/dbus-1",
+    "usr/share/dbus-1",
+];
+/// Here the user can have anything else too, in folders of any size.
+const DESKTOP: &[&str] = &["Desktop"];
 
 #[derive(Eq, Ord, PartialEq, PartialOrd)]
 enum Program {
     /// One application, whichever of its programs this is.
     Known(&'static Known),
     /// Two files with one name are two programs, unless they are from one package. The origin is the folder
-    /// of the package, or else the file.
+    /// of the package if that has the same name, or else the file.
     Found { name: String, origin: PathBuf },
 }
 
@@ -65,30 +79,19 @@ struct Starts {
 
 type Programs = BTreeMap<Program, Starts>;
 
-/// Where the programs with a name come from.
-type Origins = HashMap<String, HashSet<PathBuf>>;
-
-/// How a desktop entry or a service is written. Both have the same format, and a service has no names.
-struct Format {
-    extension: &'static str,
-    group: &'static str,
-    command: &'static str,
-    has_names: bool,
+/// What a launcher starts, as far as that is certain.
+struct Starter {
+    launcher: Launcher,
+    /// The file that its main command starts, and where that comes from.
+    main: Option<(PathBuf, PathBuf)>,
+    commands: Vec<Command>,
 }
 
-const SERVICE: Format = Format { extension: "service", group: "Service", command: "ExecStart", has_names: false };
-const ENTRY: Format = Format { extension: "desktop", group: "Desktop Entry", command: "Exec", has_names: true };
-
-/// A desktop entry or a service. A service has none of the last three.
-struct Description {
-    /// What its command starts, and what else the command leads to.
-    file: Option<PathBuf>,
-    mentioned: Vec<PathBuf>,
-    /// The program that it is about. There is none if it is about something that its file opens or runs.
-    program: Option<Program>,
-    id: Option<String>,
-    class: Option<String>,
-    title: Option<String>,
+struct Command {
+    /// To look for names in.
+    text: String,
+    /// Where the program that it starts comes from.
+    origin: Option<PathBuf>,
 }
 
 /// The folders to look in, without links in their paths.
@@ -102,6 +105,9 @@ struct Search<'a> {
     own_bin: Vec<PathBuf>,
     other_bin: Vec<PathBuf>,
     installed: Vec<PathBuf>,
+    /// Where the programs that are there come from, by the names of their files and of links to them.
+    origins: HashMap<String, HashSet<PathBuf>>,
+    starters: Vec<Starter>,
 }
 
 impl Kind for OnLinux<'_> {
@@ -112,25 +118,26 @@ impl Kind for OnLinux<'_> {
     fn find(&self, disk: &Disk) -> Vec<Unit> {
         let (home, root) = (disk.home(), Path::new(self.root));
         let users_bin = folders(home, USERS_BIN);
-        let search = Search {
+        let mut search = Search {
             places: Places::new(disk),
             bin: [users_bin.clone(), folders(root, SYSTEMS_BIN)].concat(),
             own_bin: USERS_BIN.iter().map(|bin| home.join(bin)).chain(folders(root, SYSTEMS_BIN)).collect(),
             users_bin,
             other_bin: [folders(home, USERS_OTHER_BIN), folders(root, SYSTEMS_OTHER_BIN)].concat(),
             installed: folders(root, INSTALLED),
+            origins: HashMap::new(),
+            starters: Vec::new(),
         };
+        let services = folders(home, USERS_SERVICES);
         let entries = [folders(home, USERS_ENTRIES), folders(root, SYSTEMS_ENTRIES)].concat();
-        let mut descriptions = search.descriptions(&folders(home, USERS_SERVICES), &SERVICE);
-        descriptions.extend(search.descriptions(&entries, &ENTRY));
-        let autostart = [folders(home, USERS_AUTOSTART), folders(root, SYSTEMS_AUTOSTART)].concat();
-        let mut others = search.descriptions(&autostart, &ENTRY);
-        others.extend(search.descriptions(&folders(root, SYSTEMS_SERVICES), &SERVICE));
-        descriptions.extend(others.into_iter().map(|other| Description { program: None, ..other }));
-        let origins = search.origins(&descriptions);
-        let programs = search.programs(descriptions);
+        let others = [folders(home, USERS_LAUNCHERS), folders(root, SYSTEMS_LAUNCHERS)].concat();
+        let everywhere = [services.clone(), entries.clone(), others].concat();
+        let files = [launchers::files(&everywhere, true), launchers::files(&folders(home, DESKTOP), false)].concat();
+        search.starters = files.into_iter().filter_map(|file| Some(search.starter(Launcher::read(file)?))).collect();
+        search.origins = search.origins();
+        let programs = search.programs(&[services, entries].concat());
         let mut applications: Vec<_> =
-            programs.iter().map(|(program, starts)| search.application(program, starts, &origins)).collect();
+            programs.iter().map(|(program, starts)| search.application(program, starts)).collect();
         // Without this the list is full of small tools, and they could dispute what is another's.
         applications.retain(Application::has_data);
         drop_disputed(&mut applications);
@@ -140,42 +147,103 @@ impl Kind for OnLinux<'_> {
 }
 
 impl Search<'_> {
-    fn programs(&self, descriptions: Vec<Description>) -> Programs {
+    /// The programs that can be applications.
+    fn programs(&self, launchers: &[PathBuf]) -> Programs {
         let mut programs = Programs::new();
         for file in self.users_bin.iter().flat_map(|folder| list(folder)).filter(|file| is_program(file)) {
             let Some(program) = self.program(&file) else { continue };
             programs.entry(program).or_default().files.push(file);
         }
-        for description in descriptions {
-            let (Some(program), Some(file)) = (description.program, description.file) else { continue };
+        let mut ids = HashSet::new();
+        for Starter { launcher, main, .. } in &self.starters {
+            if !launchers.iter().any(|folder| launcher.file.parent() == Some(folder)) {
+                continue;
+            }
+            // The first with an id replaces the others, also if it is broken.
+            let is_first = ids.insert(launcher.file.file_name());
+            let Some((file, _)) = main else { continue };
+            let Some(program) = self.program(file) else { continue };
+            if matches!(program, Program::Found { .. }) && !(is_first && is_about(launcher, file)) {
+                continue;
+            }
             let starts = programs.entry(program).or_default();
-            starts.files.push(file);
-            starts.ids.extend(description.id);
-            starts.classes.extend(description.class);
-            starts.title = starts.title.take().or(description.title);
+            starts.files.push(file.clone());
+            starts.ids.extend(launcher.is_entry.then(|| launcher.id.clone()));
+            starts.classes.extend(launcher.class.clone());
+            starts.title = starts.title.take().or_else(|| launcher.title.clone());
         }
         programs
     }
 
-    /// Every program there is, by the names of its file, of a link to it and of its window. It doesn't
-    /// matter whether it is an application, because folders with one of these names can be its own.
-    fn origins(&self, descriptions: &[Description]) -> Origins {
-        let in_bin = self.bin.iter().chain(&self.other_bin).flat_map(|bin| list(bin)).filter(|file| is_program(file));
-        let started = descriptions.iter().filter_map(|description| {
-            // An entry that is about something else has the name of that.
-            let id = description.id.clone().filter(|_| description.program.is_some());
-            Some((description.file.clone()?, [description.class.clone(), id]))
-        });
-        let mentioned = descriptions.iter().flat_map(|description| description.mentioned.clone());
-        let mut origins = Origins::new();
-        for (file, names) in in_bin.chain(mentioned).map(|file| (file, [None, None])).chain(started) {
-            let target = file.canonicalize().unwrap_or_else(|_| file.clone());
-            let of_files = [&file, &target].into_iter().filter_map(|file| file.file_name()?.to_str());
-            for name in of_files.map(str::to_owned).chain(names.into_iter().flatten()) {
-                origins.entry(name).or_default().insert(self.origin(&target));
+    fn starter(&self, launcher: Launcher) -> Starter {
+        let started = |command: &String| self.started_by(command, launcher.is_entry);
+        let main = launcher.main.as_ref().and_then(started);
+        let commands = launcher
+            .commands
+            .iter()
+            .map(|command| Command { text: searchable(command), origin: started(command).map(|(_, origin)| origin) });
+        Starter { main, commands: commands.collect(), launcher }
+    }
+
+    /// The file that a command starts, and where that comes from. A path that isn't absolute starts in a
+    /// folder that only the command knows. A name alone can lead to any program with it, so there has to be
+    /// just one, and a service has folders of its own to look in.
+    fn started_by(&self, command: &str, is_entry: bool) -> Option<(PathBuf, PathBuf)> {
+        let first = first_word(command)?;
+        let files = match first.contains('/') {
+            true => vec![self.path(first)?],
+            false if is_entry => self.bin.iter().chain(&self.other_bin).map(|bin| bin.join(first)).collect(),
+            false => Vec::new(),
+        };
+        let mut files = files.into_iter().filter(|file| is_program(file));
+        let file = files.next()?;
+        let origin = self.origin(&file.canonicalize().ok()?);
+        let is_same = |file: PathBuf| file.canonicalize().is_ok_and(|target| self.origin(&target) == origin);
+        files.all(is_same).then_some((file, origin))
+    }
+
+    /// The path that a word in a command is, if it says where it starts.
+    fn path(&self, word: &str) -> Option<PathBuf> {
+        let in_home = ["%h/", "~/", "$HOME/", "${HOME}/"].iter().find_map(|home| word.strip_prefix(home));
+        in_home.map(|path| self.places.home.join(path)).or_else(|| word.starts_with('/').then(|| PathBuf::from(word)))
+    }
+
+    /// Where the programs come from that are in a `bin` folder or that a command leads to. It doesn't matter
+    /// whether they are applications, because folders with one of these names can be theirs.
+    fn origins(&self) -> HashMap<String, HashSet<PathBuf>> {
+        let in_bin = self.bin.iter().chain(&self.other_bin).flat_map(|bin| list(bin));
+        let started = self.starters.iter().filter_map(|starter| Some(starter.main.as_ref()?.0.clone()));
+        let commands = self.starters.iter().flat_map(|starter| &starter.commands);
+        let mentioned = commands.flat_map(|command| words(&command.text)).filter_map(|word| self.path(word));
+        let mut origins: HashMap<_, HashSet<_>> = HashMap::new();
+        for file in in_bin.chain(started).chain(mentioned).filter(|file| is_program(file)) {
+            let Ok(target) = file.canonicalize() else { continue };
+            for name in [&file, &target].into_iter().filter_map(|file| file.file_name()?.to_str()) {
+                origins.entry(name.to_owned()).or_default().insert(self.origin(&target));
             }
         }
         origins
+    }
+
+    /// Whether a folder with the name can only be that of the program from this origin. No other program that
+    /// is there has the name, and each launcher that has it means this one. If a command can't be followed,
+    /// that is no sign that it starts nothing.
+    fn is_only(&self, name: &str, origin: &Path) -> bool {
+        let is_same = |other: &PathBuf| other == origin;
+        let means_this = |starter: &Starter| {
+            let is_own = starter.main.as_ref().is_some_and(|(_, main)| is_same(main));
+            let is_this = |word: &str| match self.path(word) {
+                Some(path) if is_own && path.is_dir() => true,
+                Some(path) => path.canonicalize().is_ok_and(|target| self.origin(&target) == origin),
+                None => is_own && !word.contains('/'),
+            };
+            let others = starter.commands.iter().filter(|command| !command.origin.as_ref().is_some_and(is_same));
+            let mut words = others.flat_map(|command| mentions(&command.text, name)).peekable();
+            // The launcher can have the name too, if a command in it leads to this program, as after `env`.
+            let is_named = starter.launcher.names().any(|other| other == name);
+            (is_own || !is_named || words.peek().is_some()) && words.all(is_this)
+        };
+        self.origins.get(name).is_none_or(|others| others.iter().all(is_same)) && self.starters.iter().all(means_this)
     }
 
     /// The program that a file is. Snap starts all of its applications with one file, and they have their
@@ -192,66 +260,12 @@ impl Search<'_> {
 
     fn origin(&self, target: &Path) -> PathBuf {
         let package = |place: &PathBuf| Some(place.join(target.strip_prefix(place).ok()?.components().next()?));
-        self.installed.iter().find_map(package).unwrap_or_else(|| target.to_owned())
+        let package =
+            self.installed.iter().find_map(package).filter(|package| package.file_name() == target.file_name());
+        package.unwrap_or_else(|| target.to_owned())
     }
 
-    fn descriptions(&self, folders: &[PathBuf], format: &Format) -> Vec<Description> {
-        let mut ids = HashSet::new();
-        let files = folders.iter().flat_map(|folder| list(folder));
-        let files = files.filter(|file| file.extension().is_some_and(|extension| extension == format.extension));
-        let description = |described: PathBuf| {
-            // The first with an id replaces the others, also if it is broken. Their programs are still there.
-            let is_replaced = !ids.insert(described.file_name().map(OsStr::to_owned));
-            let mut settings = settings(&described, format.group)?;
-            let command = settings.remove(format.command)?;
-            let started = self.started_by(&command);
-            let id = described.file_stem()?.to_str()?;
-            let is_about = |program: &Program| match program {
-                Program::Known(_) => true,
-                Program::Found { .. } => !is_replaced && started.as_ref().is_some_and(|started| is_about(id, started)),
-            };
-            Some(Description {
-                program: started.as_ref().and_then(|(file, _)| self.program(file)).filter(is_about),
-                id: format.has_names.then(|| id.to_owned()),
-                class: settings.remove("StartupWMClass"),
-                title: settings.remove("Name").filter(|title| !title.is_empty()),
-                // Without a program that starts, any word can be the one.
-                mentioned: self.mentioned_in(started.as_ref().map_or(&command, |(_, arguments)| arguments)),
-                file: started.map(|(file, _)| file),
-            })
-        };
-        files.filter_map(description).collect()
-    }
-
-    /// The program that a command line starts, if it is there, and what it gets.
-    fn started_by<'a>(&self, command: &'a str) -> Option<(PathBuf, &'a str)> {
-        // In a service, this says to ignore a failure, and `%h` is the home folder.
-        let command = command.trim_start_matches('-');
-        let (first, arguments) = match command.strip_prefix('"') {
-            Some(quoted) => quoted.split_once('"')?,
-            None => command.split_once(char::is_whitespace).unwrap_or((command, "")),
-        };
-        let files = match first.strip_prefix("%h/") {
-            Some(path) => vec![self.places.home.join(path)],
-            None if first.starts_with('/') => vec![PathBuf::from(first)],
-            None => self.bin.iter().map(|bin| bin.join(first)).collect(),
-        };
-        Some((files.into_iter().find(|file| is_program(file))?, arguments))
-    }
-
-    /// The programs that a command leads to, also inside of what a shell runs. A path that starts in a folder
-    /// only the command knows counts too, because nothing shows that it leads to no program.
-    fn mentioned_in(&self, command: &str) -> Vec<PathBuf> {
-        let words = command.split([' ', '\t', '"', '\'', ';', '&', '|', '=', '(', ')']);
-        let words = words.filter(|word| word.contains('/') && !word.contains("://"));
-        let paths = words.map(|word| {
-            let in_home = ["%h/", "~/", "$HOME/"].iter().find_map(|home| word.strip_prefix(home));
-            in_home.map_or_else(|| PathBuf::from(word), |path| self.places.home.join(path))
-        });
-        paths.filter(|path| path.is_relative() || is_program(path)).collect()
-    }
-
-    fn application(&self, program: &Program, starts: &Starts, origins: &Origins) -> Application {
+    fn application(&self, program: &Program, starts: &Starts) -> Application {
         match program {
             Program::Known(known) => {
                 let mut application = Application::new(known.names[0].to_owned(), known.title.to_owned(), None);
@@ -260,11 +274,11 @@ impl Search<'_> {
                 self.add_programs(&mut application, &starts.files, &names);
                 application
             }
-            Program::Found { name, origin } => self.found(name, origin, starts, origins),
+            Program::Found { name, origin } => self.found(name, origin, starts),
         }
     }
 
-    fn found(&self, name: &str, origin: &Path, starts: &Starts, origins: &Origins) -> Application {
+    fn found(&self, name: &str, origin: &Path, starts: &Starts) -> Application {
         // Two programs with one name can both be applications, but an id is there only once.
         let key = starts.ids.first().map_or_else(|| name.to_owned(), |id| format!("{id}.desktop"));
         let title = starts.title.as_deref();
@@ -275,13 +289,15 @@ impl Search<'_> {
         let from_entry = starts.ids.iter().chain(&starts.classes).map(|name| (Evidence::EntryName, name.as_str()));
         let names = [(Evidence::ProgramName, name)].into_iter().chain(from_entry);
         let names: Vec<_> = names.filter(|(_, name)| is_name(name)).collect();
-        // Otherwise folders with the name could be another program's.
-        let is_only = |name: &str| origins.get(name).is_some_and(|others| others.iter().all(|other| other == origin));
-        for (evidence, name) in names.iter().filter(|(_, name)| is_only(name)) {
-            for (role, place) in XDG {
-                application.add(role, *evidence, self.places.find(Path::new(place).join(name), Metadata::is_dir));
+        for (evidence, name) in &names {
+            let folders = XDG.iter().map(|(role, place)| (*role, Path::new(place).join(name)));
+            let folders = folders.chain([(Role::Data, PathBuf::from(format!(".{name}")))]);
+            let folders =
+                folders.filter_map(|(role, folder)| Some((role, self.places.find(folder, Metadata::is_dir)?)));
+            let folders: Vec<_> = folders.collect();
+            if !folders.is_empty() && self.is_only(name, origin) {
+                folders.into_iter().for_each(|(role, folder)| application.add(role, *evidence, Some(folder)));
             }
-            application.add(Role::Data, *evidence, self.places.find(format!(".{name}"), Metadata::is_dir));
         }
 
         // For the folder it is installed in, what the user sees is enough, because the program has to be
@@ -311,25 +327,33 @@ impl Search<'_> {
     }
 }
 
-/// Whether an entry or a service with this id is about the program it starts. Then it is called like the
-/// program, or like the file that its command links to. The last part of the id is enough, as in
-/// `org.example.Editor`, unless the program could get something to run. In `backup.bash` that part is the
-/// type of a script.
-fn is_about(id: &str, (program, arguments): &(PathBuf, &str)) -> bool {
-    let last = id.rsplit('.').next().filter(|_| has_only_options(arguments));
+/// Whether a launcher is about the program it starts. Then it is called like the program, or like the file
+/// that its command links to. The last part of its id is enough, as in `org.example.Editor`, unless the
+/// program could get something to run. In `backup.bash` that part is the type of a script.
+fn is_about(Launcher { id, main, .. }: &Launcher, program: &Path) -> bool {
+    let last = id.rsplit('.').next().filter(|_| main.as_deref().is_some_and(has_only_options));
     let is_called_so =
         |name: &OsStr| name.eq_ignore_ascii_case(id) || last.is_some_and(|last| name.eq_ignore_ascii_case(last));
     let target = program.canonicalize().ok();
-    [Some(program), target.as_ref()].into_iter().flatten().filter_map(|file| file.file_name()).any(is_called_so)
+    [Some(program), target.as_deref()].into_iter().flatten().filter_map(Path::file_name).any(is_called_so)
 }
 
 /// Whether a program gets nothing but options without a value, and what the user opens. Anything else
 /// could be a script, or lead to one.
-fn has_only_options(arguments: &str) -> bool {
-    arguments.split_whitespace().all(|argument| match argument.strip_prefix("--") {
+fn has_only_options(command: &str) -> bool {
+    let arguments = first_word(command).and_then(|first| command.split_once(first)).map_or("", |(_, rest)| rest);
+    arguments.trim_start_matches('"').split_whitespace().all(|argument| match argument.strip_prefix("--") {
         Some(option) => !option.contains('='),
         None => ["%f", "%F", "%u", "%U"].contains(&argument) || argument.len() == 2 && argument.starts_with('-'),
     })
+}
+
+/// The program or path at the start of a command.
+fn first_word(command: &str) -> Option<&str> {
+    match command.strip_prefix('"') {
+        Some(quoted) => quoted.split('"').next(),
+        None => command.split_whitespace().next(),
+    }
 }
 
 /// Desktops ask that an entry can be executed too. It is no program for that, and so no program has a name
@@ -338,12 +362,4 @@ fn is_program(file: &Path) -> bool {
     let is_entry = file.extension().is_some_and(|extension| extension == "desktop");
     let can_run = |metadata: Metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0;
     !is_entry && fs::metadata(file).is_ok_and(can_run)
-}
-
-/// What a group of a desktop entry says, or a section of a service. Both are written the same way.
-fn settings(file: &Path, group: &str) -> Option<HashMap<String, String>> {
-    let text = String::from_utf8_lossy(&read_start(file)?).into_owned();
-    let lines = text.lines().map(str::trim).skip_while(|line| *line != format!("[{group}]")).skip(1);
-    let settings = lines.take_while(|line| !line.starts_with('[')).filter_map(|line| line.split_once('='));
-    Some(settings.map(|(key, value)| (key.trim().to_owned(), value.trim().to_owned())).collect())
 }
