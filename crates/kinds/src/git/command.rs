@@ -216,21 +216,18 @@ pub(crate) fn has_submodule(checkout: &Checkout, folder: &Path) -> Result<bool, 
         return Ok(false);
     }
     let arguments = ["config".as_ref(), "--file".as_ref(), list.as_os_str(), "--list".as_ref(), "-z".as_ref()];
-    let names = entries(&git(&checkout.path, None, &[], &arguments)?);
+    // In the checkout, Git would read the repository's settings first, and those can be broken.
+    let names = entries(&git(Path::new("/"), None, &[], &arguments)?);
     let path = folder.strip_prefix(&checkout.path).unwrap_or(folder).as_os_str();
-    let is_path = |key: &str| key.starts_with("submodule.") && key.ends_with(".path");
-    if !names.iter().any(|(key, value)| is_path(key) && value == path) {
+    let is_its_path = |key: &str| key.starts_with("submodule.") && key.ends_with(".path");
+    if !names.iter().any(|(key, value)| is_its_path(key) && value == path) {
         return Ok(false);
     }
 
-    // The list can still name one that is gone. If the index can't say, the name has to do.
-    match has_index(checkout) {
-        Err(_) => return Ok(true),
-        Ok(false) => return Ok(false),
-        Ok(true) => {}
-    }
+    // The list can still name one that is gone. If the index can't be asked, the name has to do.
     let arguments = ["--literal-pathspecs", "ls-files", "--stage", "-z", "--"].map(OsStr::new);
-    let output = git(&checkout.path, Some(&checkout.git_folder), &[], &[&arguments, [path].as_slice()].concat())?;
+    let ask = || git(&checkout.path, Some(&checkout.git_folder), &[], &[&arguments, [path].as_slice()].concat());
+    let Ok(output) = has_index(checkout).and_then(|_| ask()) else { return Ok(true) };
     // Git also lists what is inside the folder. A tab comes before the path.
     let is_folder = |entry: &[u8]| entry.splitn(2, |byte| *byte == b'\t').nth(1) == Some(path.as_bytes());
     Ok(output.split(|byte| *byte == 0).any(|entry| entry.starts_with(b"160000 ") && is_folder(entry)))

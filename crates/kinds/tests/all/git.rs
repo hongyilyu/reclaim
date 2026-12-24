@@ -633,6 +633,11 @@ fn a_repository_that_no_checkout_names_as_a_submodule_is_a_project() {
     fixture.git("app", &["update-index", "--split-index"]);
     assert!(!fixture.scan().projects().contains(&"app/with\ttab".to_owned()));
     fixture.git("app", &["update-index", "--no-split-index"]);
+    let settings = fs::read_to_string(fixture.path("app/.git/config")).unwrap();
+    fixture.write("app/.git/config", "[core\n");
+    let found = fixture.scan();
+    assert!(!found.projects().contains(&"app/with\ttab".to_owned()));
+    fixture.write("app/.git/config", &settings);
 
     fixture.write("app/.gitmodules", "[submodule\n");
     let found = fixture.scan();
