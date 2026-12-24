@@ -27,8 +27,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use rayon::prelude::*;
-use reclaim_core::{Disk, Finding, Kind, Noun, Part, Rank, Unit, Words, text};
+use rayon::{ThreadPoolBuilder, prelude::*};
+use reclaim_core::{Disk, Finding, Kind, Noun, Part, Rank, Unit, Words, text, threads};
 
 use crate::language::{TOOL_SIGNS, cache_folders, find_build_output, find_tool_folders, is_tagged_as_cache, signs};
 use command::{GitError, any, check_git, has_commit_by, has_submodule, identities, remotes, resolve};
@@ -64,6 +64,15 @@ impl Kind for GitProjects {
     }
 
     fn find(&self, disk: &Disk) -> Vec<Unit> {
+        // Each thread keeps the memory that it needed to compare large files until it ends, and the app stays
+        // open. So there are no more of them than the scan has, and they end here.
+        let threads = ThreadPoolBuilder::new().num_threads(threads()).build();
+        threads.map_or_else(|_| Self::find_all(disk), |threads| threads.install(|| Self::find_all(disk)))
+    }
+}
+
+impl GitProjects {
+    fn find_all(disk: &Disk) -> Vec<Unit> {
         // Without Git this fails once, and not again for each repository.
         let identities = match check_git(disk.home()) {
             Ok(()) => Some(identities(disk)),
