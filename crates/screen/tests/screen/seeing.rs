@@ -120,3 +120,65 @@ fn what_stays_has_its_share_in_the_list(cx: &mut TestAppContext) {
     test.click("Bubbles");
     test.see("The rest stays: the application 12.4 GB.");
 }
+
+#[gpui_kit::test]
+fn the_parts_have_room_below_long_names_and_above_the_actions(cx: &mut TestAppContext) {
+    let smallest = (f32::from(SMALLEST.width), f32::from(SMALLEST.height));
+    for view in VIEWS {
+        for size in [smallest, (560., 900.), (640., 600.), (900., 680.)] {
+            let mut test = Test::open_with(&mut *cx, "big", view, size);
+            let mut sample = (*test.sample).clone();
+            let units = &mut sample.disk.sections[0].units;
+            let lantern = units.iter_mut().find(|unit| unit.name == "lantern").unwrap();
+            lantern.name = "lantern-and-so-on-".repeat(14).into();
+            lantern.place = Some(["deep-in-a-folder"; 30].iter().collect());
+            test.show(sample.clone());
+            test.click("lantern-and-so-on-");
+            test.click("Select all");
+            test.click("Remove everything selected");
+            // The app has a lot to say too.
+            sample.facts.values_mut().for_each(|facts| facts.has_no_plan = Some("Git can't read this. ".repeat(20)));
+            test.show(sample);
+            test.show_plan();
+            test.starting("The steps couldn't be worked out. Git can't read this.");
+
+            let list = test.see("Contents").bounds();
+            assert!(list.size.height >= px(96.), "{view:?} at {size:?} leaves the list {:?}", list.size);
+            for name in ["Remove everything selected", "Delete 7 branches"] {
+                test.tab_to(name);
+                let action = test.starting(name).bounds();
+                let is_inside = action.top() >= list.bottom() && action.bottom() <= px(size.1);
+                assert!(is_inside, "{view:?} at {size:?}: {name} is at {action:?}");
+            }
+            test.tab_to("Select none");
+            // The last part can be reached and used.
+            test.press(&["end", "space"]);
+            // The message is gone after that, so the list is somewhere else now.
+            let list = test.see("Contents").bounds();
+            let part = test.starting("node_modules, 3.9 GB");
+            assert_eq!(part.checked(), Some(true));
+            let is_inside = part.bounds().top() >= list.top() && part.bounds().bottom() <= list.bottom();
+            assert!(is_inside, "{view:?} at {size:?}: {:?} is outside of {list:?}", part.bounds());
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn a_list_knows_how_long_it_is_before_all_of_it_was_drawn(cx: &mut TestAppContext) {
+    let mut test = Test::open(cx, "many", View::List);
+    let list = test.see("Contents").bounds();
+    let smallest = {
+        let units = test.sample.disk.sections.iter().flat_map(|section| &section.units);
+        units.min_by_key(|unit| unit.size()).unwrap().name.to_string()
+    };
+    for width in [900., 700.] {
+        test.resize(width, 680.);
+        test.wait();
+        test.wheel(list.center(), 1_000_000.);
+        assert!(!test.labels().iter().any(|label| label.starts_with(&smallest)));
+        // The rest of the way is the difference between a guess and the real height.
+        test.wheel(list.center(), -1_000_000.);
+        test.wheel(list.center(), -1_000_000.);
+        test.starting(&smallest);
+    }
+}

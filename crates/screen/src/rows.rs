@@ -33,6 +33,8 @@ pub(crate) struct Rows {
     /// Whether the list goes along with the steps of a run. It stops when the user scrolls away from the last one that
     /// started, and goes on when they come back to it.
     follows: bool,
+    /// The width at which rows that were never drawn got a height, see [`Rows::guess`].
+    guessed: Option<Pixels>,
 }
 
 /// Where a list is in its rows, and its size.
@@ -99,7 +101,7 @@ impl Go {
     }
 }
 
-/// A guess for rows that were never drawn. It only affects the scrollbar.
+/// A guess for rows that were never drawn.
 const ROW: f32 = 34.;
 const PAGE: usize = 10;
 
@@ -115,6 +117,7 @@ impl Rows {
             wanted: None,
             leads_to_row: false,
             follows: true,
+            guessed: None,
         }
     }
 
@@ -144,7 +147,7 @@ impl Rows {
         let focus = self.stops.iter().map(|stop| stop.as_ref().map(|(_, focus)| focus.clone()));
         self.list = ListState::new(0, ListAlignment::Top, px(200.));
         self.list.splice_focusable(0..0, focus);
-        self.list = self.list.clone().with_uniform_item_height(px(ROW));
+        self.guessed = None;
         let mut current = None;
         if let Some(Kept { mut scroll, top, current: was }) = kept {
             scroll.item_ix = top.and_then(|top| self.find(&top)).unwrap_or(scroll.item_ix);
@@ -256,6 +259,21 @@ impl Rows {
             // It has moved on since. The next layout will tell where to.
             return false;
         }
+        let has_changed = self.keep_up(place, window, cx);
+        has_changed || self.guessed != Some(place.size.width)
+    }
+
+    /// Gives rows that were never drawn a height, so that the scrollbar and the wheel know how far it is to the end. GPUI
+    /// forgets these whenever a list gets another width, also its first one. This belongs right before a layout, which
+    /// measures the rows in view again.
+    pub(crate) fn guess(&mut self) {
+        let width = self.place.map(|place| place.size.width);
+        if std::mem::replace(&mut self.guessed, width) != width {
+            self.list = self.list.clone().with_uniform_item_height(px(ROW));
+        }
+    }
+
+    fn keep_up(&mut self, place: Place, window: &mut Window, cx: &mut App) -> bool {
         let is_resized = self.place.replace(place).is_some_and(|before| before.size != place.size);
         let focused = self.focused_at(window);
         // With another size, what mattered before has to come back into view. That isn't scrolling.

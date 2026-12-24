@@ -12,7 +12,7 @@ use crate::{
     data::{Freed, Noun, Offer},
     pages,
     ring::{Level, ease},
-    rows::Place,
+    rows::{Place, Rows},
     screen::{Offered, Screen, TITLE},
     shown::Item,
     stage::{NOTHING, Panel},
@@ -33,12 +33,15 @@ pub(crate) enum Which {
 const WIDEST: f32 = 800.;
 /// The space on both sides of a row. The line that shows the focus of the whole list takes 2 pixels of the 12.
 const LINE_INSET: f32 = 10.;
+/// What a list keeps in a low window, enough for two rows. The actions below it scroll in what is left.
+const ROOM: f32 = 96.;
 /// The column with percentages.
 pub(crate) const SHARES: f32 = 62.;
 
 impl Screen {
     pub(crate) fn panel(&mut self, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.reveal_action(window);
+        [&mut self.page, &mut self.dialog].into_iter().for_each(Rows::guess);
         // What is in it is only the same as long as the same unit is open. A press that began in another one is over.
         let page = match self.state.open() {
             Some(open) => format!("unit {}\0{}", open.id.section, open.id.unit),
@@ -130,7 +133,7 @@ impl Screen {
         let kinds = div().flex().flex_wrap().gap(px(4.)).px(px(16. + inset)).pb(px(8.)).children(kinds);
         let note = self.scan_note(theme, cx).filter(|_| section.is_none());
         let mut content = vec![
-            self.head(theme, inset, name, about.into()),
+            self.head(theme, inset, name, about.into(), window),
             div().flex().px(px(18. + inset)).children(note.map(|note| note.mb(px(8.)))).into_any_element(),
             kinds.into_any_element(),
             self.columns(theme, inset, "Of disk".into()),
@@ -144,8 +147,10 @@ impl Screen {
         content
     }
 
-    fn head(&self, theme: &Theme, inset: f32, name: SharedString, about: SharedString) -> AnyElement {
+    fn head(&self, theme: &Theme, inset: f32, name: SharedString, about: SharedString, window: &Window) -> AnyElement {
         let is_long = name.chars().count() > 26;
+        // In a low window the rows need the space more.
+        let lines = if self.page_height(window) < 600. { 2 } else { 4 };
         div()
             .flex_none()
             .px(px(20. + inset))
@@ -157,7 +162,7 @@ impl Screen {
                     .font_weight(FontWeight::BOLD)
                     .text_size(px(if is_long { 21. } else { 25. }))
                     .line_height(relative(1.15))
-                    .line_clamp(4)
+                    .line_clamp(lines)
                     .text_ellipsis()
                     .child(name),
             )
@@ -165,12 +170,20 @@ impl Screen {
                 widgets::told("about", self.role(Which::Page, Role::Note), about.clone())
                     .mt(px(5.))
                     .text_color(theme.ink2)
-                    .line_clamp(4)
+                    .line_clamp(lines)
                     .text_ellipsis()
                     .child(about),
             )
-            .children(self.notice(theme))
+            .children(self.notice(theme).map(|notice| notice.line_clamp(lines).text_ellipsis()))
             .into_any_element()
+    }
+
+    /// How high the page is that a list is on, with what is above and below the list.
+    fn page_height(&self, window: &Window) -> f32 {
+        match self.room(window).panel {
+            Panel::Below(height) if self.has_stage() => height,
+            _ => f32::from(window.viewport_size().height) - TITLE,
+        }
     }
 
     /// Something that happened by itself.
@@ -221,7 +234,7 @@ impl Screen {
             .focus_visible(move |style| style.border_color(ink))
             .relative()
             .flex_1()
-            .min_h_0()
+            .min_h(px(ROOM))
             .child(list(rows.list.clone(), draw).size_full())
             .child(scrollbar(format!("{id} scrollbar"), &rows.list, theme))
             .child(after_layout(
@@ -246,7 +259,7 @@ impl Screen {
         let mut about: Vec<_> = item.is_listed.then(|| text::size(item.size)).into_iter().collect();
         about.extend((is_wide && item.is_listed).then(|| format!("{} of the disk", shown.share(item.size))));
         about.extend(item.place().map(|place| shown.path(place).to_string()));
-        let mut content = vec![self.head(theme, inset, item.name.clone(), about.join(", ").into())];
+        let mut content = vec![self.head(theme, inset, item.name.clone(), about.join(", ").into(), window)];
         if is_wide && !item.parts().is_empty() {
             content.push(self.columns(theme, inset, shown.section_of(item).words.share_of.clone()));
         }
@@ -341,7 +354,7 @@ impl Screen {
         let follow =
             |screen: &mut Self, _, window: &mut Window, cx: &mut Context<Self>| screen.actions_laid_out(window, cx);
         let actions = actions.child(after_layout(known, place, follow, cx));
-        let offers = div().flex().flex_col().flex_none().max_h(relative(0.5)).border_t_1().border_color(theme.line);
+        let offers = div().flex().flex_col().min_h_0().max_h(relative(0.5)).border_t_1().border_color(theme.line);
         let tally = tally.map(|tally| div().flex_none().px(px(12. + inset)).child(tally));
         Some(offers.pt(px(10.)).pb(px(12.)).children(tally).child(actions).into_any_element())
     }

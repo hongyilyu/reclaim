@@ -721,6 +721,14 @@ fn names() -> Sample {
     for (at, name) in names.into_iter().enumerate() {
         project(&mut b, name, 60. / (at + 1) as f64, &mut dice);
     }
+    // One where everything is long at once, and with a lot to do.
+    let name = "a-name-as-long-as-a-file-system-allows-".repeat(6);
+    let place = format!("~/{}{name}", "code/for-somebody-else/in-a-folder-of-its-own/".repeat(3));
+    let work = |at: usize| {
+        let why = if at < 4 { suggested("Merged 3 weeks ago") } else { your_call("2 commits not merged") };
+        worktree(&name, &format!("some-of-the-work-{at}"), 0.7, why)
+    };
+    b.parts(PROJECTS, &name, Some(home(&place)), (1..9).map(work).collect());
     b.app("微信", 0.4, 12.3, 3.2);
     let bytes_name = PathBuf::from(HOME).join("Downloads").join(OsStr::from_bytes(b"caf\xe9-\xff\xfe-backup.tar"));
     let shown = bytes_name.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());

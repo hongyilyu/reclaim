@@ -30,6 +30,7 @@ What the main screen shows and how it behaves. **Owner** means the project's own
 | Percentages are shares of the disk on the first screen and inside a kind, and shares of the project once it is open. Applications and caches work the same way. | Owner |
 | On the first screen the list mixes all kinds, biggest first, with a button for each kind and its share of the disk. | Owner |
 | The app remembers which view was picked last, also after it is closed. | Owner |
+| A list keeps room for two rows in every window, and the actions below it scroll in what is left. The name, the place and a message above it get up to four lines each, or two if the page is lower than 600 pixels. | Default |
 
 ## Selecting and removing
 

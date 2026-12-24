@@ -451,6 +451,29 @@ def narrow(app):
     app.shot("list")
 
 
+def cramped(app):
+    """The smallest window, with a unit whose name and path are as long as they get."""
+    app.resize(560, 600)
+    app.click("a-name-as-long-as")
+    app.click("Select all")
+    for view, part, count in (("Bubbles", "some-of-the-work-8", 4), ("List", "some-of-the-work-7", 5)):
+        app.view(view)
+        app.shot(f"{view}-selected".lower())
+        contents = app.find("Contents", "list")
+        app.expect("the list has room for two rows", contents["height"] >= 96, True)
+        for _ in range(20):
+            app.wheel(contents, 5)
+            row = app.look(part, "checkbox")
+            if row and app.is_in(row, contents):
+                break
+        app.click(part)
+        app.expect("the part is selected", app.find(part)["checked"], True)
+        app.shot(f"{view}-end".lower())
+        app.click(f"Remove {count} worktrees and their branches")
+        app.shot(f"{view}-plan".lower())
+        app.key("escape")
+
+
 def losses(app):
     """What a removal without a recovery file names."""
     app.click("lantern, 187 GB")
@@ -652,6 +675,7 @@ PARTS = {
     "hurry": (hurry, ["big", "--light"]),
     "narrow-light": (narrow, ["big", "--light"]),
     "narrow-dark": (narrow, ["full", "--dark"]),
+    "cramped": (cramped, ["names", "--light"]),
     "losses": (losses, ["big", "--dark"]),
     "folders": (folders, ["folders", "--light"]),
     "trouble": (trouble, ["trouble", "--light"]),
