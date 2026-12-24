@@ -8,11 +8,11 @@
 //! add that to [`Event`], and do it in `App::on_event`. What a kind can do with a part comes from the kind itself,
 //! which is in `reclaim_kinds::ALL` under the name that the unit has.
 
-use std::{sync::Arc, time::SystemTime};
+use std::{path::PathBuf, sync::Arc, time::SystemTime};
 
 use gpui_kit::{App, Context, EventEmitter, Render, Window};
 use jiff::{Timestamp, tz::TimeZone};
-use reclaim_core::{Progress, text};
+use reclaim_core::Progress;
 
 use crate::Checked;
 
@@ -49,6 +49,10 @@ pub enum Event {
     Scan,
     /// Stop the scan that runs. The last good one stays.
     Stop,
+    /// Have this in [`Shown::remembered`] the next time the app opens. Only the view knows what it means.
+    Remember(String),
+    /// Show this file or folder where it is, in the file manager of the system.
+    Reveal(PathBuf),
 }
 
 /// What a view shows. It is shared, and a view only reads it.
@@ -57,6 +61,11 @@ pub struct Shown {
     /// The last good scan. `None` until there is one. It answers what a selection frees, without the disk or the
     /// database.
     pub last: Option<Checked>,
+    /// Whether the last scan was looked for in the database. Until then nobody knows whether there is one, and nothing
+    /// new comes into [`Shown::last`] either, because it can only replace what is known.
+    pub has_read: bool,
+    /// What the view wanted to remember last. It is there with [`Shown::has_read`].
+    pub remembered: Option<String>,
     /// What happens in the background.
     pub now: Now,
     /// Why scans can't be saved, or why the saved one couldn't be read.
@@ -74,27 +83,6 @@ pub enum Now {
     Stopped,
     /// It didn't work, for this reason. There is nothing new.
     Failed(String),
-}
-
-impl Shown {
-    /// What the user should know about the scans, sentence by sentence.
-    #[must_use]
-    pub fn news(&self) -> Vec<String> {
-        let last = self.last.as_ref().map(|scan| {
-            let what = if scan.is_whole_disk { "the disk".to_owned() } else { text(&scan.root) };
-            match date(scan.made, "%-d %B %Y at %H:%M") {
-                Some(when) => format!("This is {what} on {when}."),
-                None => format!("This is {what}."),
-            }
-        });
-        let now = match &self.now {
-            Now::Running(progress) => Some(format!("{}.", progress.text())),
-            Now::Finished => None,
-            Now::Stopped => Some("The scan was stopped.".to_owned()),
-            Now::Failed(reason) => Some(format!("The scan didn't work: {reason}.")),
-        };
-        last.into_iter().chain(now).chain(self.trouble.iter().map(|trouble| format!("{trouble}."))).collect()
-    }
 }
 
 /// A time where the user is. A file can say that it is from a time that no calendar has, and then this says nothing.

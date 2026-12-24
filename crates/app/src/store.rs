@@ -1,4 +1,4 @@
-//! Keeps the last good scan of each folder in a database, on a thread of its own.
+//! Keeps the last good scan of each folder in a database, and what the view wants to remember, on a thread of its own.
 //!
 //! The database is only open while something is read or written, and by one copy of the app at a time. So two copies
 //! can start at once, and if both scan, the scan that ends last is kept.
@@ -6,6 +6,7 @@
 use std::{
     fs::{self, DirBuilder, File, OpenOptions, Permissions, TryLockError},
     io::{self, Read},
+    iter,
     os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     thread::{self, JoinHandle},
@@ -34,7 +35,7 @@ const OURS: u32 = u32::from_be_bytes(*b"RCLM");
 /// How long another copy of the app may have the database.
 const PATIENCE: Duration = Duration::from_secs(3);
 
-/// Why a scan can't be read or saved.
+/// Why something can't be read or saved.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// The system said no.
@@ -72,68 +73,101 @@ pub enum Error {
 
 /// What the thread has done.
 pub enum Done {
-    /// It looked for the last good scan. This comes once, before anything else.
-    Read(Result<Option<Checked>, Error>),
+    /// It looked for what is saved. This comes once, before anything else.
+    Read(Result<Saved, Error>),
     /// It saved a scan, the newest of those that waited.
     Saved(Result<(), Error>),
+    /// It saved what the view wants to remember.
+    Remembered(Result<(), Error>),
+}
+
+/// What is in the database.
+#[derive(Debug)]
+pub struct Saved {
+    /// The last good scan, if there is one. It can be damaged while everything else is fine.
+    pub last: Result<Option<Checked>, Error>,
+    /// What the view wanted to remember last.
+    pub remembered: Option<String>,
+}
+
+/// What to save.
+enum Save {
+    Scan(Checked),
+    Remember(String),
 }
 
 /// The thread, and what connects it to the window.
 pub struct Store {
-    scans: Sender<Checked>,
+    work: Sender<Save>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl Store {
-    /// Starts the thread, which reads the last good scan first.
+    /// Starts the thread, which reads what is saved first.
     #[must_use]
     pub fn start(setup: Setup) -> (Self, Receiver<Done>) {
-        let (scans, new) = async_channel::unbounded();
+        let (work, new) = async_channel::unbounded();
         let (done, results) = async_channel::unbounded();
-        let work = move || {
+        let run = move || {
             // Nobody listens anymore once the window is closed. What is left is saved all the same.
             _ = done.send_blocking(Done::Read(read(&setup)));
-            while let Ok(mut scan) = new.recv_blocking() {
-                // Only the newest counts, and each could have to wait for another copy.
-                while let Ok(newer) = new.try_recv() {
-                    scan = newer;
+            while let Ok(next) = new.recv_blocking() {
+                // Only the newest of each counts, and each could have to wait for another copy.
+                let (mut scan, mut what) = (None, None);
+                for save_it in iter::once(next).chain(iter::from_fn(|| new.try_recv().ok())) {
+                    match save_it {
+                        Save::Scan(newer) => scan = Some(newer),
+                        Save::Remember(newer) => what = Some(newer),
+                    }
                 }
-                _ = done.send_blocking(Done::Saved(save(&setup, &scan)));
+                if let Some(scan) = scan {
+                    _ = done.send_blocking(Done::Saved(save(&setup, &scan)));
+                }
+                if let Some(what) = what {
+                    _ = done.send_blocking(Done::Remembered(remember(&setup, &what)));
+                }
             }
         };
-        (Self { scans, thread: Some(thread::spawn(work)) }, results)
+        (Self { work, thread: Some(thread::spawn(run)) }, results)
     }
 
     /// Saves a scan in place of the last one of the same folder.
     pub fn save(&self, scan: Checked) {
         // The thread only ends with `finish`.
-        _ = self.scans.try_send(scan);
+        _ = self.work.try_send(Save::Scan(scan));
+    }
+
+    /// Saves what the view wants to remember, in place of what it was before.
+    pub fn remember(&self, what: String) {
+        _ = self.work.try_send(Save::Remember(what));
     }
 
     /// Waits until everything is saved, and ends the thread.
     pub fn finish(&mut self) {
-        self.scans.close();
+        self.work.close();
         if let Some(thread) = self.thread.take() {
             _ = thread.join();
         }
     }
 }
 
-/// The last good scan, if there is one.
+/// Everything that is saved.
 ///
 /// # Errors
 ///
-/// Fails if the database or the scan in it can't be used.
-pub fn read(setup: &Setup) -> Result<Option<Checked>, Error> {
+/// Fails if the database can't be used.
+pub fn read(setup: &Setup) -> Result<Saved, Error> {
     let (folder, home) = key(setup);
-    let json = in_database(&setup.data, async move || {
-        db::query!("SELECT scan FROM scans WHERE folder = {folder} AND home = {home}").scalar::<String>().await
+    let (json, remembered) = in_database(&setup.data, async move || {
+        let scan = db::query!("SELECT scan FROM scans WHERE folder = {folder} AND home = {home}");
+        let remembered = db::query!("SELECT value FROM settings WHERE name = {REMEMBERED}");
+        Ok((scan.scalar::<String>().await?, remembered.scalar::<String>().await?))
     })?;
     let parse = |json: String| {
         let scan = Scan::from_json(&json, setup.kinds).map_err(|error| Error::BadScan(error.to_string()))?;
         Checked::new(scan).map_err(|error| Error::BadScan(error.to_string()))
     };
-    json.map(parse).transpose()
+    Ok(Saved { last: json.map(parse).transpose(), remembered })
 }
 
 /// Puts a scan in place of the last one of the same folder. If anything goes wrong, that one stays.
@@ -156,6 +190,26 @@ pub fn save(setup: &Setup, scan: &Checked) -> Result<(), Error> {
         Ok(())
     })
 }
+
+/// Puts what the view wants to remember in place of what it was before. It is the same for every folder.
+///
+/// # Errors
+///
+/// Fails if the database can't be written.
+pub fn remember(setup: &Setup, what: &str) -> Result<(), Error> {
+    in_database(&setup.data, async move || {
+        db::query!(
+            "INSERT INTO settings (name, value) VALUES ({REMEMBERED}, {what})
+             ON CONFLICT (name) DO UPDATE SET value = excluded.value"
+        )
+        .insert()
+        .await?;
+        Ok(())
+    })
+}
+
+/// The name of the setting with what the view wants to remember.
+const REMEMBERED: &str = "view";
 
 /// What a scan is saved under: the folder, or nothing for the whole disk, and the home folder, because with another
 /// one other things belong to the units.

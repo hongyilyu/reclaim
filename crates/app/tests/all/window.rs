@@ -105,18 +105,6 @@ impl Test {
         }
     }
 
-    /// Presses the Tab key until this has the keyboard.
-    #[track_caller]
-    pub fn tab_to(&mut self, start: &str) {
-        for _ in 0..5 {
-            if self.see(start).focused() == Some(true) {
-                return;
-            }
-            self.press("tab");
-        }
-        panic!("the Tab key doesn't lead to {start:?}");
-    }
-
     /// What screen readers are told has the keyboard.
     pub fn spoken(&mut self) -> String {
         VisualTestContext::from_window(self.window, &self.cx).simulate_accessibility_activation();

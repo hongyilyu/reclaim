@@ -2,10 +2,14 @@
 """Walks through the app in a real window, with real mouse and keyboard events, on made-up disks.
 
     crates/app/walk/walk.py OUT [PART...]
+    crates/app/walk/walk.py --disk OUT
 
 It builds the app, opens it on a private virtual display for each part, and saves numbered pictures in OUT/PART. OUT
 can't exist yet, and has to be outside of the repository. Without PART all of them run, side by side. The last one
 measures how long the window ever stands still, so it runs alone.
+
+With --disk it looks at the disk of this computer instead. Scanning only reads, and the app's data goes into a temporary
+folder. The pictures have real names in them, so they stay on this computer.
 
 A part stops at the first step that doesn't lead where it should, and the end says which ones did.
 
@@ -14,6 +18,7 @@ real mouse and keyboard. Only finding things asks the program, which is `example
 except that it says what is on the screen.
 """
 
+import datetime
 import json
 import os
 import queue
@@ -29,8 +34,9 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
-ROOT = HERE.parents[2]
+ROOT = Path(__file__).resolve().parents[3]
+# Both walks use the same one.
+DISPLAY = ROOT / "crates/screen/walk/display.sh"
 # Not in /tmp, because that is often in memory, and some fixtures reserve gigabytes.
 TEMPORARY = Path("/var/tmp")
 PREFIX = "reclaim-walk-"
@@ -50,6 +56,14 @@ class Fixture:
         # What `HOME` and `TMPDIR` say. They stay empty, or else something was written or left behind by mistake.
         for name in ("nobody", "temporary"):
             (self.root / name).mkdir()
+        # Stands in for the file manager, and writes down what it was asked to show.
+        self.programs, self.shown = self.root / "programs", self.root / "shown"
+        self.programs.mkdir()
+        (self.programs / "xdg-open").write_text(f'#!/bin/sh\nprintf %s "$1" >"{self.shown}"\n')
+        # Nothing here asks anybody on the network.
+        (self.programs / "gh").write_text("#!/bin/sh\nexit 1\n")
+        for program in self.programs.iterdir():
+            program.chmod(0o755)
 
     def check(self, path):
         """Stops everything unless the path is inside of the temporary folder."""
@@ -154,7 +168,7 @@ class Fixture:
             (folder / ".git" / part).mkdir(parents=True)
         (folder / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
 
-    def usual(self):
+    def usual(self, small_projects=60):
         """Some of everything."""
         for number in range(3):
             self.fill(f"scratch/render/frames-{number}", 500, reserve=True)
@@ -167,11 +181,30 @@ class Fixture:
         self.fill("lantern-side/notes.txt", 5)
         self.fill(".local/bin/sketch", 3)
         self.path(".local/bin/sketch").chmod(0o755)
+        # The cache has this too, so clearing only that frees less.
+        self.fill(".npm/shared", 7)
+        os.link(self.path(".npm/shared"), self.path("lantern/node_modules/library/shared.js"))
         self.fill(".local/share/sketch/drawings", 25)
         self.fill(".cache/sketch/thumbnails", 14)
-        for number in range(60):
+        for number in range(small_projects):
             self.small_project(f"attic/project-{number:02}")
         return self
+
+    def everything(self, small_projects=60):
+        """Some of everything that a scan can find."""
+        self.usual(small_projects)
+        self.busy_project("harbor")
+        self.small_project("scratch/render/player")
+        self.fill("scratch/render/player/clip.bin", 6)
+        return self
+
+    def scan(self, *folder):
+        """What the program without a window says. It has the numbers in bytes."""
+        run = [BINARIES / "reclaim", "scan", *folder, "--json"]
+        ended = subprocess.run(run, env=environment(self) | {"HOME": str(self.home)}, capture_output=True, text=True)
+        if ended.returncode:
+            raise Wrong(f"reclaim scan says {ended.stderr.strip()!r}")
+        return json.loads(ended.stdout)
 
     def state(self):
         """Everything about each file in the home folder that a scan could change."""
@@ -185,20 +218,24 @@ class Fixture:
 
     def remove(self):
         self.check(self.home)
-        for folder, _, _ in os.walk(self.root):
-            os.chmod(folder, 0o700)
+        for folder, folders, _ in os.walk(self.root):
+            for inside in folders:
+                # A link can lead out of here.
+                if not os.path.islink(path := os.path.join(folder, inside)):
+                    os.chmod(path, 0o700)
         shutil.rmtree(self.root)
 
 
 class App:
     """The program in its window."""
 
-    def __init__(self, walk, fixture, processors=None):
+    def __init__(self, walk, fixture, processors=None, program=None):
         self.walk, self.fixture, self.window, self.answers = walk, fixture, None, queue.Queue()
         only = ["taskset", "-c", processors] if processors else []
+        self.clicked = (-100, -100), 0
         self.started = time.monotonic()
         self.process = subprocess.Popen(
-            [*only, *command(fixture, "examples/answers")], env=environment(fixture), text=True,
+            [*only, *(program or command(fixture, "examples/answers"))], env=environment(fixture), text=True,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=walk.log,
         )
         walk.running.append(self.process)
@@ -248,6 +285,13 @@ class App:
         for start in starts:
             self.find(start)
 
+    def sees_at_once(self, *starts):
+        """The same, for what is only there together for a short time."""
+        def test(seen):
+            return all(any(element["label"].startswith(start) for element in seen) for start in starts)
+
+        self.until(test, f"{starts} aren't there at once")
+
     def misses(self, *starts):
         labels = [element["label"] for element in self.look()]
         for start in starts:
@@ -255,9 +299,9 @@ class App:
                 raise Wrong(f"{start!r} shouldn't be there")
 
     def news(self, *words):
-        """Waits until the lines at the top say all of this, and returns them."""
+        """Waits until the bar at the bottom, or the page for the first start, says all of this. Returns what it says."""
         def test(seen):
-            said = next(element["label"] for element in seen if element["role"] == "status")
+            said = next((element["label"] for element in seen if element["id"] == "news"), "")
             return said if all(word in said for word in words) else None
 
         return self.until(test, f"it doesn't say {words!r}")
@@ -267,18 +311,81 @@ class App:
         return self
 
     def rows(self):
-        """The rows that can be seen, from the top."""
-        top = self.find("What takes the space")["y"]
-        rows = [element for element in self.look() if element["role"] in ("button", "listitem")]
-        return sorted((row for row in rows if row["y"] + row["height"] / 2 > top), key=lambda row: row["y"])
+        """The rows of the list that can be seen, from the top."""
+        area = self.find("Contents")
+        rows = [element for element in self.look() if element["role"] in ("button", "listitem", "checkbox", "heading")]
+        middle = lambda row: row["y"] + row["height"] / 2
+        inside = [row for row in rows if row["x"] >= area["x"] and area["y"] < middle(row) < area["y"] + area["height"]]
+        return sorted(inside, key=lambda row: row["y"])
+
+    def first_row(self):
+        self.keys("home")
+        self.settle()
+
+    def every_row(self):
+        """What all rows of the list say, from the first to the last."""
+        labels = []
+        self.first_row()
+        while True:
+            seen = [row["label"] for row in self.rows()]
+            labels += [label for label in seen if label not in labels]
+            self.wheel(4)
+            if [row["label"] for row in self.rows()] == seen:
+                return labels
+
+    def view(self, name):
+        self.click(name)
+        self.until(lambda _: self.find(name)["checked"], f"the view didn't change to {name}")
+        self.settle()
+
+    def settle(self):
+        """Waits until nothing moves anymore. What an event does can take a frame to begin."""
+        before, end = None, time.monotonic() + 10
+        while before != (before := self.look()):
+            if time.monotonic() > end:
+                raise Wrong("it never stops moving")
+            time.sleep(0.1)
+
+    def reach(self, start):
+        """What starts with this. If it is a row further down in the list, that is scrolled first."""
+        for _ in range(60):
+            seen = self.look()
+            area = next((element for element in seen if element["label"] == "Contents"), None)
+            it = next((element for element in seen if element["label"].startswith(start)), None)
+            if it is None and area is None:
+                return self.find(start)
+            if it and not (area and self.is_cut(it, area)):
+                return it
+            self.wheel(2)
+            time.sleep(0.05)
+        raise Wrong(f"no row starts with {start!r}")
+
+    @staticmethod
+    def is_cut(it, area):
+        """Whether the middle of a row is too close to the end of the list, or below it."""
+        end = area["y"] + area["height"]
+        return it["x"] >= area["x"] and it["y"] < end < it["y"] + it["height"] / 2 + 6
 
     def click(self, start):
-        element, area = self.find(start), self.find("What takes the space")
-        middle = element["y"] + element["height"] / 2
-        if element["y"] + element["height"] > area["y"]:
-            # A row can be higher than the list, and then its middle can be out of sight.
-            middle = min(max(middle, area["y"] + 4), area["y"] + area["height"] - 4)
-        self.window.click(int(element["x"] + element["width"] / 2), int(middle))
+        it = self.reach(start)
+        at = int(it["x"] + it["width"] / 2), int(it["y"] + it["height"] / 2)
+        # The second click of a double click does nothing. This one is meant to do something.
+        near, when = self.clicked
+        if max(abs(at[0] - near[0]), abs(at[1] - near[1])) < 10:
+            time.sleep(max(0, when + 0.6 - time.monotonic()))
+        self.window.click(*at)
+        self.clicked = at, time.monotonic()
+
+    def list(self):
+        """Switches to the list, and gives it the keyboard."""
+        self.view("List")
+        self.tab_to("Contents")
+
+    def opens(self, start, *starts):
+        """Clicks a unit, and sees that it is open and has all of this."""
+        self.click(start)
+        self.sees(*starts)
+        self.settle()
 
     def keys(self, *names):
         for name in names:
@@ -288,20 +395,21 @@ class App:
 
     def tab_to(self, start):
         """Presses the Tab key until this has the keyboard."""
-        for _ in range(6):
+        for _ in range(12):
             if self.find(start)["focused"]:
                 return
             self.keys("tab")
+            time.sleep(0.05)
         raise Wrong(f"the Tab key doesn't lead to {start!r}")
 
     def wheel(self, notches):
-        area = self.find("What takes the space")
+        area = self.find("Contents")
         self.window.wheel(int(area["x"] + area["width"] / 2), int(area["y"] + area["height"] / 2), notches)
 
-    def shot(self, name):
-        """Takes a picture once the window doesn't change anymore, or as it is while it scans."""
+    def shot(self, name, scans=False):
+        """Takes a picture once nothing moves in the window anymore. While it scans, the numbers change all the time."""
         before = self.window.picture()
-        for _ in range(8):
+        for _ in range(0 if scans else 30):
             time.sleep(0.06)
             picture = self.window.picture()
             if picture == before:
@@ -339,6 +447,8 @@ def environment(fixture):
     # Mesa, the graphics driver, would keep a folder in the home folder. That isn't something the app writes.
     folders = {"HOME": "nobody", "TMPDIR": "temporary", "MESA_SHADER_CACHE_DIR": "driver"}
     changed = {name: str(fixture.root / folder) for name, folder in folders.items()}
+    # The file manager of this computer has nothing to do with this.
+    changed |= {"PATH": f"{fixture.programs}:{os.environ['PATH']}", "DBUS_SESSION_BUS_ADDRESS": "unix:path=/nowhere"}
     return {name: value for name, value in os.environ.items() if name != "XDG_DATA_HOME"} | changed
 
 
@@ -346,7 +456,7 @@ class Walk:
     """One part, with its pictures and everything it started."""
 
     def __init__(self, out):
-        self.out, self.shots, self.running, self.fixtures = out, 0, [], []
+        self.out, self.shots, self.running, self.fixtures, self.mounts = out, 0, [], [], []
         out.mkdir(parents=True)
         self.log = open(out / "log.txt", "w")
 
@@ -366,6 +476,8 @@ class Walk:
             if process.poll() is None:
                 process.kill()
             process.wait()
+        for mount in self.mounts:
+            subprocess.run(["umount", mount], check=True)
         for fixture in self.fixtures:
             fixture.remove()
 
@@ -376,57 +488,223 @@ def is_same(what, before, after):
         raise Wrong(f"{what} changed: {changed[:5]}")
 
 
+def size(bytes):
+    """A size as the screen writes it. Python rounds a half to the even digit like Rust does."""
+    value, unit = float(bytes), "B"
+    for following in ("kB", "MB", "GB", "TB", "PB"):
+        if value < 999.5:
+            break
+        value, unit = value / 1000, following
+    decimals = {"B": 0, "kB": 0, "MB": int(value < 9.5)}.get(unit, int(value < 99.5))
+    return f"{value:.{decimals}f} {unit}"
+
+
+def share(bytes, of):
+    percent = bytes / of * 100 if of else 0
+    if percent == 0:
+        return "0%"
+    return "<0.1%" if percent < 0.05 else f"{percent:.1f}%" if percent < 9.95 else f"{percent:.0f}%"
+
+
+def numbers(walk):
+    """Everything on the screen has the number that `reclaim scan --json` has, for a scan of one folder."""
+    fixture = walk.fixture().everything(small_projects=12)
+    fixture.path("closed").mkdir(mode=0)
+    app = walk.start(fixture).open().scanned()
+    compare(walk, app, fixture.scan(fixture.home))
+    app.close()
+
+
+def whole_disk(walk):
+    """The same for a whole disk, which is in memory and only there for this part."""
+    fixture = walk.fixture()
+    subprocess.run(["mount", "-t", "tmpfs", "-o", "size=6g", "tmpfs", fixture.home], check=True)
+    walk.mounts.append(fixture.home)
+    fixture.everything(small_projects=12)
+    program = [BINARIES / "examples/answers", "--home", fixture.home, "--data", fixture.data]
+    app = walk.start(fixture, program=program).open().scanned()
+    app.sees("What takes the space on This computer")
+    compare(walk, app, fixture.scan())
+    app.close()
+
+
+def compare(walk, app, scan):
+    """Goes through the whole list, opens every unit, and compares each number and name with the scan."""
+    checked = 0
+
+    def same(what, seen, expected):
+        nonlocal checked
+        if seen != expected:
+            different = [f"- {row}" for row in expected if row not in seen] + [f"+ {row}" for row in seen if row not in expected]
+            raise Wrong(f"{what} isn't what the scan says:\n  " + "\n  ".join(different or ["another order"]))
+        checked += len(expected)
+
+    units, folders, files = scan["units"], scan["large_folders"], scan["large_files"]
+    parts = [part for unit in units for part in unit["parts"]]
+    has = lambda test: any(test(part["finding"]) for part in parts)
+    kinds = {unit["kind"] for unit in units}
+    if not (
+        has(lambda finding: "suggested" in (finding or ())) and has(lambda finding: "your_call" in (finding or ()))
+        and has(lambda finding: finding == "grows_back") and "Applications" in kinds and files
+        and any(folder["units_inside"] for folder in folders)
+    ):
+        raise Wrong("the made-up disk doesn't have one of everything")
+
+    home = str(app.fixture.home)
+    short = lambda path: path.replace(home, "~", 1)
+    disk, used = scan["disk"], sum(part["size"] for part in parts) + scan["everything_else"]
+    used += sum(entry["size"] for entry in folders + files)
+    whole = disk["size"] if scan["is_whole_disk"] else used
+
+    app.list()
+    app.shot("list")
+    # Others can write to this disk between both scans, so the free space is only compared for one that is made up.
+    app.sees(f"{size(disk['free'])} free of {size(disk['size'])}" if scan["is_whole_disk"] else "")
+    suggested = lambda unit: sum(part["size"] for part in unit["parts"] if "suggested" in (part["finding"] or ()))
+    rows = []
+    for unit in units:
+        line = f", {size(suggested(unit))} suggested" if suggested(unit) else ""
+        rows.append((unit["size"], f"{unit['name']}, {size(unit['size'])}{line}"))
+    for entry in folders + files:
+        rows.append((entry["size"], f"{Path(entry['path']).name}, {size(entry['size'])}, {short(entry['path'])}"))
+    rows += [(scan["everything_else"], f"Small files, {size(scan['everything_else'])}")] if scan["everything_else"] else []
+    if scan["is_whole_disk"]:
+        app.sees(f"{size(disk['size'] - disk['free'])} used, {share(disk['size'] - disk['free'], whole)} of the disk")
+        rows += [(scan["remainder"], f"Couldn't be read, {size(scan['remainder'])}")] if scan["remainder"] else []
+    else:
+        app.sees(f"{size(used)} in this folder")
+    by_size = lambda rows: sorted(rows, key=lambda row: (-row[0], row[1]))
+    expected = [f"{says}, {share(bytes, whole)}" for bytes, says in by_size(rows)]
+    seen = app.every_row()
+    # Those with the same size are next to each other, in any order.
+    same("the list", sorted(seen), sorted(expected))
+    same("the order", [label.split(", ")[1] for label in seen], [label.split(", ")[1] for label in expected])
+
+    of_kind = lambda name: sum(unit["size"] for unit in units if unit["kind"] == name)
+    loose = scan["everything_else"] + sum(entry["size"] for entry in folders + files)
+    for name, bytes in [(name, of_kind(name)) for name in sorted(kinds)] + [("Everything else", loose)]:
+        app.sees(f"{name}, {share(bytes, whole)}")
+        checked += 1
+
+    grows_back = {"Git projects": "Build output", "Applications": "Caches", "Package caches": "Can be cleared"}
+    for unit in units:
+        app.first_row()
+        app.click(f"{unit['name']}, ")
+        app.sees(f"{size(unit['size'])}, {share(unit['size'], whole)} of the ")
+        groups = {"Suggested": [], "Your call": [], grows_back[unit["kind"]]: [], "The rest stays": []}
+        for part in unit["parts"]:
+            finding, known = part["finding"], []
+            if isinstance(finding, dict):
+                (group, known), = finding.items()
+                group, known = {"suggested": "Suggested", "your_call": "Your call"}[group], list(known)
+            else:
+                group = grows_back[unit["kind"]] if finding else "The rest stays"
+            if part["last_used"] is not None:
+                day = datetime.datetime.fromtimestamp(part["last_used"])
+                known.append(f"Last used on {day.day} {day:%B %Y}")
+            if (kept := part["size"] - part["frees"]["at_most"]) > 0:
+                known.append(f"{size(kept)} of it is also used elsewhere")
+            paths = [short(path) for path in part["paths"]]
+            paths = paths[:3] + [f"{len(paths) - 3} more"] if len(paths) > 4 else paths
+            known += [" and ".join(filter(None, [", ".join(paths[:-1]), paths[-1]]))] if paths else []
+            title = f"{part['name']}, {part['evidence']}" if part["evidence"] else part["name"]
+            numbers = [size(part["size"]), share(part["size"], unit["size"])] if part["paths"] else []
+            groups[group].append((part["size"] if part["paths"] else None, ", ".join([title, *numbers, ". ".join(known)]).removesuffix(", ")))
+        expected = []
+        has_groups = any(parts for group, parts in groups.items() if group != "The rest stays") or unit["kind"] == "Git projects"
+        for group, of_group in groups.items():
+            known = [bytes for bytes, _ in of_group if bytes is not None]
+            if of_group and (group != "The rest stays" or has_groups):
+                expected.append(", ".join([group] + ([size(sum(known)), share(sum(known), unit["size"])] if known else [])))
+            expected += [says for _, says in of_group]
+        texts = ("Already merged", "The app can't tell", "Comes back", "Only you know", "Nothing is suggested here", "Worktrees", "Branches")
+        seen = [label for label in app.every_row() if not label.startswith(texts)]
+        expected = [label for label in expected if not label.startswith("Suggested") or groups["Suggested"]]
+        seen = [label for label in seen if label != "Suggested" or groups["Suggested"]]
+        same(unit["name"], sorted(seen), sorted(expected))
+        if unit["name"] in ("lantern", "harbor", "sketch", "Node"):
+            app.shot(f"open-{unit['name']}")
+        app.keys("escape")
+        app.sees("Everything else, ")
+    for folder in folders:
+        app.first_row()
+        app.click(f"{Path(folder['path']).name}, ")
+        inside = [next(unit["name"] for unit in units if unit["key"] == key) for key in folder["units_inside"]]
+        app.sees("Show in folder", *(f"{name} is inside, and not counted here." for name in inside))
+        app.shot("open-large-folder")
+        app.keys("escape")
+        app.sees("Everything else, ")
+        checked += 1
+
+    if notes := scan["unreadable"] or scan["warnings"] or scan["unasked"]["files"]:
+        app.click("There ")
+        app.sees(*(f"{short(folder['path'])}. {folder['reason'][0].upper()}{folder['reason'][1:]}" for folder in scan["unreadable"]))
+        if scan["unasked"]["files"]:
+            app.sees(f"{scan['unasked']['files']} file")
+        app.shot("about-the-scan")
+        app.keys("escape")
+        app.sees("Everything else, ")
+    walk.note(f"{checked} rows have the same names and numbers as `reclaim scan --json`")
+
+
 def mouse(walk):
     """The first start with nothing saved, then everything with the mouse, then closing and opening again."""
-    fixture = walk.fixture().usual()
-    fixture.busy_project("harbor")
+    fixture = walk.fixture().everything()
     before = fixture.state()
-    app = walk.start(fixture).open()
-    app.shot("first-start")
-    app.scanned()
-    app.news(" are free.")
-    app.shot("list")
-    sizes = [row["label"].split(", ")[1].split(".")[0] for row in app.rows()[:4]]
-    if sizes != ["1", "1", "77", "42"]:
-        raise Wrong(f"the biggest aren't first: {sizes}")
-    app.sees(f"{fixture.home}/scratch, 1.5 GB. Large folder", f"{fixture.home}/films/holiday.mov, 1.1 GB. Large file")
-    app.click("lantern, ")
-    app.sees("Build output, 60.0 MB. 1 build output. Comes back when you build again.", "Your call, 5.0 MB")
-    app.sees("lantern-side, 5.0 MB", "Branch side. It is where main is or was")
+    app = walk.start(fixture).open().scanned()
+    app.news("Scanned on ")
+    app.shot("ring")
+    app.sees("Git projects, ", "Package caches, ", "Applications, 42 MB", "Everything else, 2.6 GB")
+    app.click("Git projects, ")
+    app.settle()
+    app.shot("inside-projects")
+    app.opens("lantern, ", "Your call, 5.0 MB", "Nothing is suggested here.")
+    app.sees("lantern-side, 5.0 MB", "Branch side, ")
     app.shot("open-project")
-    app.wheel(40)
-    app.sees("The rest, 12.", "Main checkout, 12.")
+    app.reach("Build output, 60 MB")
+    app.reach("The rest stays, 12 MB")
+    app.reach("Main checkout, 12 MB")
+    # A click on a row does nothing, because nothing can be removed yet.
+    if any(element["role"] == "checkbox" or element["label"] == "Select all" for element in app.look()):
+        raise Wrong("something can be selected")
     app.shot("end-of-the-project")
-    app.click("Back to the list")
-    app.click("harbor, ")
-    app.sees("harbor-dark-mode, ", "Branch dark-mode. ", "Build output, 20.0 MB", "Your call, ")
-    groups = [app.find(start) for start in ("Suggested, ", "Build output, ", "Your call, ")]
-    if [group["y"] for group in groups] != sorted(group["y"] for group in groups):
-        raise Wrong("the groups are in another order")
-    if "1 worktree and 1 branch. Already merged, with nothing left behind." not in groups[0]["label"]:
-        raise Wrong(f"the finished work isn't what is suggested: {groups[0]['label']}")
-    app.shot("suggested-and-build-output")
-    app.wheel(40)
-    app.sees("harbor-try-something, ", "The rest, ")
-    app.shot("build-output-and-your-call")
-    app.click("Back to the list")
-    app.click("sketch, ")
-    app.sees("Caches, 14.0 MB", "Data, named like the program, 25.0 MB", "Program, 3.0 MB")
+    app.click("home")
+    app.settle()
+    app.opens("harbor, ", "Suggested", "harbor-dark-mode, ", "Already merged, with nothing left behind.")
+    app.shot("suggested")
+    app.reach("Build output, 20 MB")
+    app.shot("your-call-and-build-output")
+    app.click("home")
+    app.settle()
+    app.opens("sketch, ", "Caches, 14 MB", "Data, named like the program, 25 MB", "Program, 3.0 MB")
     app.misses("Suggested")
     app.shot("open-application")
-    app.click("Back to the list")
-    app.misses("Size of the disk")
-    app.wheel(120)
-    app.sees("Everything else, ", "Free space, ", "The rest of the disk, ", "Size of the disk, ")
+    app.click("home")
+    app.settle()
+    app.opens("render, ", "player is inside, and not counted here.", "Show in folder")
+    app.click("Show in folder")
+    app.until(lambda _: fixture.shown.exists(), "no file manager was asked for the folder")
+    if (shown := fixture.shown.read_text()) != str(fixture.home / "scratch/render"):
+        raise Wrong(f"the file manager was asked for {shown!r}")
+    app.shot("open-large-folder")
+
+    app.view("List")
+    app.click("home")
+    app.settle()
+    app.sees("render, 1.5 GB, ~/scratch/render", "holiday.mov, 1.1 GB, ~/films/holiday.mov")
+    app.shot("list")
+    # It comes back where it was.
+    app.wheel(60)
+    last = app.rows()[-1]["label"]
     app.shot("end-of-the-list")
-    last = [row for row in app.rows() if row["label"].startswith("project-")][-1]["label"]
-    app.click(last)
-    app.sees("Main checkout, ")
-    app.click("Back to the list")
-    # It is back where it was.
-    app.sees(last, "Size of the disk, ")
+    app.opens(last, "The rest stays, ")
+    app.click("home")
+    app.sees(last)
     app.window.resize(560, 600)
     app.shot("smallest-window")
+    app.view("Bubbles")
+    app.shot("smallest-window-ring")
+    app.view("List")
 
     sockets = subprocess.run(["ss", "-ltnup"], capture_output=True, text=True, check=True).stdout
     if f"pid={app.process.pid}," in sockets:
@@ -436,10 +714,10 @@ def mouse(walk):
     if sorted(os.listdir(fixture.data)) != ["lock", "reclaim.sqlite"]:
         raise Wrong(f"the data folder has {os.listdir(fixture.data)}")
 
-    # Now the folder can't be scanned, so what is there comes from the database.
+    # Now the folder can't be scanned, so what is there comes from the database, and so does the view.
     fixture.home.rename(fixture.root / "away")
     app = walk.start(fixture).open()
-    app.sees("lantern, ")
+    app.sees("lantern, ", "Contents")
     walk.note(f"the last scan is there {time.monotonic() - app.started:.2f} s after the start")
     app.news("The scan didn't work: ", "No such file")
     app.shot("opened-again")
@@ -450,45 +728,38 @@ def keyboard(walk):
     """The same way without the mouse."""
     fixture = walk.fixture().usual()
     app = walk.start(fixture).open().scanned()
-    app.keys("down*3")
+    app.settle()
+    app.keys("right*2")
+    app.shot("second-bubble")
+    app.keys("enter")
+    app.settle()
+    app.shot("opened-with-a-key")
+    app.keys("escape")
+    app.settle()
+    # The keys for this are in the walk of the screen.
+    app.list()
+    app.keys("home")
+    app.keys("down*2")
     app.shot("third-row")
     app.keys("enter")
-    app.sees("lantern, 77.", "Back to the list")
-    app.keys("down*4")
+    app.sees("The rest stays, ")
     app.shot("inside")
     app.keys("escape")
-    app.sees(f"{fixture.home}/scratch, ")
+    app.sees("scratch, ")
     app.keys("end")
-    app.sees("Size of the disk, ")
     app.shot("end")
     app.keys("up*5", "enter")
-    app.sees("Main checkout, ")
-    app.tab_to("Back to the list")
-    app.shot("back-has-the-keyboard")
-    app.keys("enter")
-    app.sees("Size of the disk, ")
-    app.misses("Back to the list")
-    app.keys("pageup*30")
-    app.sees(f"{fixture.home}/scratch, ")
+    app.sees("The rest stays, ")
+    app.keys("escape", "home")
+    app.sees("scratch, ")
     app.tab_to("Scan again")
     app.shot("scan-again-has-the-keyboard")
     fixture.fill(".npm/more", 100)
     app.keys("space")
-    app.sees("Node, 140.0 MB")
-
-    # The last row that fits has the keyboard, and then there is less room.
-    app.scanned().tab_to("What takes the space")
-    app.keys("home", "down*9")
-    last = app.rows()[9]["label"]
-
-    def is_in_view(seen):
-        area = next(element for element in seen if element["label"] == "What takes the space")
-        row = next((element for element in seen if element["label"] == last), None)
-        return row and row["y"] >= area["y"] and row["y"] + row["height"] <= area["y"] + area["height"]
-
-    app.window.resize(560, 600)
-    app.until(is_in_view, f"{last!r} has the keyboard and isn't in view")
-    app.shot("smaller-window")
+    app.sees("Node, 147 MB")
+    app.scanned()
+    if not app.find("Scan again")["focused"]:
+        raise Wrong("the button lost the keyboard")
     app.close()
 
 
@@ -496,18 +767,17 @@ def changes(walk):
     """The disk changes while the app runs. What was open stays open."""
     fixture = walk.fixture().usual()
     app = walk.start(fixture).open().scanned()
-    app.click("lantern, ")
-    app.sees("Build output, 60.0 MB")
+    app.settle()
+    app.opens("lantern, ", "Build output, 60 MB")
     fixture.fill("lantern/node_modules/another/index.js", 200)
     app.click("Scan again")
-    app.sees("Build output, 260.0 MB", "Back to the list")
+    app.sees("Build output, 260 MB")
     app.shot("open-project-grew")
     shutil.rmtree(fixture.path("lantern"))
     shutil.rmtree(fixture.path("lantern-side"))
     fixture.fill("scratch/render/more", 900, reserve=True)
     app.scanned().click("Scan again")
-    app.sees(f"{fixture.home}/scratch, 2.4 GB")
-    app.misses("lantern, ", "Back to the list")
+    app.sees("lantern isn't on the disk anymore.", "scratch, 2.4 GB")
     app.shot("open-project-is-gone")
     app.close()
 
@@ -521,7 +791,7 @@ def failures(walk):
     def fails(*words):
         app.click("Scan again")
         app.news("The scan didn't work: ", *words)
-        app.sees(f"{fixture.home}/scratch, ")
+        app.sees("scratch, ")
 
     fixture.home.rename(away)
     fails("No such file")
@@ -550,7 +820,7 @@ def still_there(walk, fixture, picture=None):
     away = fixture.check(fixture.root / "away")
     fixture.home.rename(away)
     app = walk.start(fixture).open()
-    said = app.news("This is ", "The scan didn't work")
+    said = app.news("Scanned on ", "The scan didn't work")
     app.sees("project-")
     if "because" in said:
         raise Wrong(f"after a kill it says {said!r}")
@@ -567,10 +837,18 @@ def interrupted(walk):
         big.small_project(f"project-{number:03}")
         for name in range(120):
             big.path(f"project-{number:03}/file-{name}").touch()
+    # With a single processor there is time for a picture.
+    app = walk.start(big, processors="0").open()
+    app.news("The first scan. Scanning. ")
+    app.shot("first-start", scans=True)
+    app.click("Stop")
+    app.news("The first scan was stopped")
+    app.shot("first-start-was-stopped")
+    app.close()
     app = walk.start(big).open().scanned()
     app.click("Scan again")
     app.click("Stop")
-    app.news("The scan was stopped.")
+    app.news("The new scan was stopped")
     app.sees("project-")
     app.shot("stopped")
     app.click("Scan again")
@@ -596,7 +874,7 @@ def interrupted(walk):
             app = walk.start(one, processors=slow).open()
             app.news("Looking at: Git projects")
             time.sleep(wait)
-            when = "during" if any("Git projects" in seen["label"] for seen in app.look()) else "after"
+            when = "during" if any("Looking at: Git projects" in seen["label"] for seen in app.look()) else "after"
             asked = time.monotonic()
             app.close()
             took = time.monotonic() - asked
@@ -630,7 +908,7 @@ def database(walk):
 
     fixture.data.chmod(0o500)
     app = walk.start(fixture).open()
-    app.sees(f"{fixture.home}/scratch, ")
+    app.sees("scratch, ")
     app.scanned().news("This scan isn't saved, because ")
     app.shot("data-folder-can-not-be-written")
     app.close()
@@ -654,7 +932,7 @@ def database(walk):
         about = file.stat()
         app = walk.start(fixture).open().scanned()
         app.news("This scan isn't saved, because ", says)
-        app.sees(f"{fixture.home}/scratch, ")
+        app.sees("scratch, ")
         app.shot(name)
         app.close()
         now = file.stat()
@@ -668,7 +946,7 @@ def database(walk):
         shutil.rmtree(fixture.check(fixture.data))
         apps = [walk.start(fixture) for _ in range(3)]
         for app in apps:
-            said = app.scanned().news("This is ")
+            said = app.scanned().news("Scanned on ")
             app.sees(f"{fixture.home}/scratch, ")
             # On a busy disk a copy can give up on the others, and says so (85).
             is_busy = "because another copy of reclaim has had " in said
@@ -679,7 +957,7 @@ def database(walk):
             app.kill()
     walk.note(f"three copies started at once 8 times, all showed their scan, and {busy} said that another had the data")
     app = walk.start(fixture).open()
-    app.sees(f"{fixture.home}/scratch, ")
+    app.sees("scratch, ")
     app.scanned().close()
 
 
@@ -702,16 +980,13 @@ def names(walk):
         fixture.fill(name + b"/file", 10 + number)
     before = fixture.state()
     app = walk.start(fixture).open().scanned()
-    app.sees("two\\u{a}lines, 15.0 MB", "caf\\xE9-\\xFF\\xFE, 16.0 MB", "gnp\\u{202e}exe.png, 17.0 MB")
+    app.settle()
+    app.shot("ring")
+    app.list()
+    app.sees("two\\u{a}lines, 15 MB", "caf\\xE9-\\xFF\\xFE, 16 MB", "gnp\\u{202e}exe.png, 17 MB")
     app.shot("names")
-    app.keys("end")
-    app.shot("names-end")
-    for number, name in enumerate(["caf\\xE9-\\xFF\\xFE", "long-name-", "xxx", "\u0645\u0634"]):
+    for number, name in enumerate(["caf\\xE9-\\xFF\\xFE", "long-name-", "xxx", "\u0645\u0634", "\u6211"]):
         app.keys("home")
-        for _ in range(20):
-            if any(row["label"].startswith(name) for row in app.rows()):
-                break
-            app.keys("down")
         app.click(name)
         app.sees("Main checkout, ")
         app.shot(f"open-{number}")
@@ -719,7 +994,7 @@ def names(walk):
     app.close()
     is_same("the scanned folder", before, fixture.state())
     app = walk.start(fixture).open()
-    app.sees("caf\\xE9-\\xFF\\xFE, 16.0 MB")
+    app.sees("caf\\xE9-\\xFF\\xFE, 16 MB")
     app.scanned().close()
 
 
@@ -766,36 +1041,98 @@ def pauses(walk):
         for file in range(100):
             fixture.path(f"{name}/file-{file}").touch()
     walk.note(f"{sum(len(files) for *_, files in os.walk(fixture.home))} files in 1500 projects")
-    for processors in (None, "0-3"):
-        app = walk.start(fixture, processors=processors).open()
-        opening = app.ask("pause")
+    # What the user gets is optimized too.
+    program = [RELEASE / "examples/answers", *command(fixture, "examples/answers")[1:]]
+    for processors, view in ((None, "Bubbles"), (None, "List"), ("0-3", "Bubbles"), ("0-3", "List")):
+        app = walk.start(fixture, processors=processors, program=program).open()
         app.scanned()
-        longest, scans = app.ask("pause"), 0
-        end = time.monotonic() + 12
+        # It opens with the view of the last time.
+        app.list() if view == "List" else app.view("Bubbles")
+        # The software driver compiles something for each new kind of shape, and a real one would have done that before.
+        opening = app.ask("pause")
+        longest, scans, end = 0, 0, time.monotonic() + 9
         while time.monotonic() < end:
             app.click("Scan again")
             scans += 1
+            app.tab_to("Contents" if view == "List" else "What takes the space on home")
             while any(element["label"] == "Stop" for element in app.look()):
-                app.wheel(15)
+                if view == "List":
+                    app.wheel(15)
                 app.keys("down", "enter", "down", "escape", "end", "home")
             longest = max(longest, app.ask("pause"))
-        app.shot("after-many-scans")
+        app.shot(f"{view}-{processors}")
         load = " ".join(f"{number:.1f}" for number in os.getloadavg())
-        where = f"on processors {processors}" if processors else "on all processors"
+        where = f"{view} on processors {processors}" if processors else f"{view} on all processors"
         walk.note(f"{where}: longest pause {longest:.0f} ms in {scans} scans, {opening:.0f} ms while opening, load {load}")
-        if longest > 100:
+        # On four processors, the software driver that draws 1,500 bubbles and the scan are in each other's way.
+        if longest > (200 if processors and view == "Bubbles" else 100):
             raise Wrong(f"the main thread stood still for {longest:.0f} ms")
         app.close()
 
 
-PARTS = [interrupted, database, mouse, keyboard, changes, failures, names, display]
+def real_disk(walk):
+    """The disk of this computer. This only looks, and writes nothing outside of its temporary folder."""
+    fixture = walk.fixture()
+    program = [RELEASE / "examples/answers", "--home", os.path.expanduser("~"), "--data", fixture.data]
+
+    def memory(app):
+        lines = dict(line.split(":", 1) for line in Path(f"/proc/{app.process.pid}/status").read_text().splitlines())
+        return ", ".join(f"{what} {int(lines[name].split()[0]) / 1000:.0f} MB" for what, name in [("now", "VmRSS"), ("at most", "VmHWM")])
+
+    app = walk.start(fixture, program=program).open()
+    app.news("The first scan. Scanning. ")
+    app.shot("first-start", scans=True)
+    for number in range(3):
+        time.sleep(4)
+        if any(element["label"] == "Stop" for element in app.look()):
+            app.shot(f"first-start-{number}", scans=True)
+    app.ask("pause")
+    app.find("Scan again", seconds=600)
+    walk.note(f"the first scan took {time.monotonic() - app.started:.0f} s, and the longest pause at its end was {app.ask('pause'):.0f} ms. Memory: {memory(app)}")
+    app.shot("ring")
+    app.click("Git projects, ")
+    app.settle()
+    app.shot("projects")
+    app.list()
+    app.click("This computer")
+    app.sees("Everything else, ")
+    app.shot("list")
+    for number in range(3):
+        app.first_row()
+        row = app.rows()[number]["label"]
+        app.click(row)
+        app.until(lambda _: not any(row["label"].startswith("Everything else, ") for row in app.look()), "nothing opened")
+        app.shot(f"open-{number}")
+        app.keys("escape")
+        app.sees("Everything else, ")
+    app.click("There ")
+    app.shot("about-the-scan")
+    app.keys("escape")
+    walk.note(f"the longest pause while looking around was {app.ask('pause'):.0f} ms")
+    app.close()
+
+    app = walk.start(fixture, program=program).open()
+    app.sees("Contents", "Stop")
+    walk.note(f"after a restart, the last scan and the list are there after {time.monotonic() - app.started:.2f} s")
+    app.shot("opened-again", scans=True)
+    app.ask("pause")
+    app.view("Bubbles")
+    while any(element["label"] == "Stop" for element in app.look()):
+        app.tab_to("What takes the space on This computer")
+        app.keys("right", "enter", "down", "escape", "pagedown", "home")
+    walk.note(f"the longest pause during another scan and at its end was {app.ask('pause'):.0f} ms. Memory: {memory(app)}")
+    app.shot("ring-again")
+    app.close()
+
+
+PARTS = [interrupted, database, mouse, whole_disk, numbers, keyboard, changes, failures, names, display]
 ALONE = [pauses]
 
 
 def one(name, out):
     walk = Walk(out)
     try:
-        next(part for part in PARTS + ALONE if part.__name__ == name)(walk)
+        next(part for part in [*PARTS, *ALONE, real_disk] if part.__name__ == name)(walk)
     except Wrong as wrong:
         sys.exit(str(wrong))
     finally:
@@ -803,27 +1140,35 @@ def one(name, out):
 
 
 def main():
-    if len(sys.argv) < 2:
+    if sys.argv[1:] in ([], ["--disk"]):
         sys.exit(__doc__)
-    out, wanted = Path(sys.argv[1]).resolve(), sys.argv[2:]
+    out, *wanted = [argument for argument in sys.argv[1:] if argument != "--disk"]
+    out = Path(out).resolve()
+    looks_at_the_disk = "--disk" in sys.argv
     if out.exists() or ROOT in out.parents:
         sys.exit("OUT has to be a new folder outside of the repository")
     known = [part.__name__ for part in PARTS + ALONE]
     if unknown := [name for name in wanted if name not in known]:
         sys.exit(f"there is no {unknown}. The parts are {known}")
-    build = ["cargo", "build", "--package", "reclaim-app", "--bins", "--examples"]
+    build = ["cargo", "build", "--package", "reclaim-app", "--package", "reclaim-cli", "--bins", "--example", "answers"]
     subprocess.run(build, cwd=ROOT, check=True)
+    if not wanted or looks_at_the_disk or "pauses" in wanted:
+        subprocess.run([*build, "--release"], cwd=ROOT, check=True)
 
     def run(part):
         name = part.__name__
         started = time.monotonic()
-        walk = [HERE / "display.sh", sys.executable, "-B", __file__, "--one", name, out / name]
+        # A disk of its own needs a mount that nothing else on this computer sees.
+        alone = ["unshare", "--user", "--map-root-user", "--mount"] if part is whole_disk else []
+        walk = [*alone, DISPLAY, sys.executable, "-B", __file__, "--one", name, out / name]
         ended = subprocess.run(walk, stderr=subprocess.PIPE, text=True)
         said = [line for line in ended.stderr.splitlines() if not line.startswith(("libEGL", "MESA"))]
         verdict = "WRONG" if ended.returncode else "ok"
         print(f"{verdict} {name} after {time.monotonic() - started:.0f} s", *said, sep="\n  ", flush=True)
         return ended.returncode == 0
 
+    if looks_at_the_disk:
+        sys.exit(not run(real_disk))
     with ThreadPoolExecutor(4) as pool:
         results = list(pool.map(run, [part for part in PARTS if not wanted or part.__name__ in wanted]))
     results += [run(part) for part in ALONE if not wanted or part.__name__ in wanted]
@@ -831,7 +1176,8 @@ def main():
     sys.exit(not all(results))
 
 
-BINARIES = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / "debug"
+TARGET = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
+BINARIES, RELEASE = TARGET / "debug", TARGET / "release"
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--one"]:

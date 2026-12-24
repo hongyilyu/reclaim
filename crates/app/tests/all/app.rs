@@ -1,7 +1,6 @@
 //! What the app does for whatever view it has: scans, keeps the last good one and says what goes on.
 //!
-//! The view here is another one than the list, as the ring screen will be (3e). It only needs what the app gives to
-//! every view.
+//! The view here is another one than the ring (3e). It only needs what the app gives to every view.
 
 use std::{
     fs::{self, File},
@@ -21,7 +20,7 @@ use gpui_kit::{
 };
 use reclaim_app::{
     Checked, Event, Now, Setup, Shown, View,
-    store::{read, save},
+    store::{read, remember, save},
 };
 use reclaim_core::{Disk, Finding, Holder, Kind, Unit, Words};
 use reclaim_kinds::ALL;
@@ -67,13 +66,16 @@ impl Render for Plain {
             Now::Failed(reason) => format!("now: {reason}"),
         }];
         lines.push(format!("trouble: {:?}", self.0.trouble));
+        lines.push(format!("remembered: {:?}, has read: {}", self.0.remembered, self.0.has_read));
         lines.push(self.0.last.as_ref().map_or_else(|| "last: none".to_owned(), describe));
         let line = |line: String| div().id(line.clone()).role(Role::Label).aria_label(line).test_support().h_4();
         let button = |name: &'static str, event: Event| {
             let press = cx.listener(move |_, _, _, cx| cx.emit(event.clone()));
             Button::new(name).accessibility_label(name).h_4().w_16().on_click(press)
         };
+        let remember = |what: &str| Event::Remember(what.to_owned());
         let buttons = [button("Scan", Event::Scan), button("Stop", Event::Stop)];
+        let buttons = buttons.into_iter().chain([button("One", remember("one")), button("Two", remember("two"))]);
         div().size_full().children(lines.into_iter().map(line)).children(buttons)
     }
 }
@@ -100,7 +102,7 @@ const NOW_FOUND: &str = "last: [\"language  5\", \"project app 7\"] frees 9";
 const FOUND: &str = "last: [\"language  2\", \"project app 7\"] frees 6";
 
 fn saved(setup: &Setup) -> Option<Checked> {
-    read(setup).unwrap()
+    read(setup).unwrap().last.unwrap()
 }
 
 /// Waits for the first scan that is saved. The window shows a scan before it is.
@@ -118,7 +120,7 @@ fn first_saved(setup: &Setup) -> Checked {
 
 /// 3e, and trap 16: the home folder is a link here, and a view can tell what is in it all the same.
 #[gpui_kit::test]
-fn another_view_takes_the_place_of_the_list(cx: &mut TestAppContext) {
+fn another_view_takes_the_place_of_the_ring(cx: &mut TestAppContext) {
     let fixture = Fixture::new();
     let link = fixture.path("link");
     std::os::unix::fs::symlink(fixture.path("home"), &link).unwrap();
@@ -464,4 +466,51 @@ fn a_mistake_in_a_kind_is_a_scan_that_did_not_work(cx: &mut TestAppContext) {
     assert_eq!(saved(&setup), None);
     test.click("Scan");
     test.see("now: finished");
+}
+
+#[gpui_kit::test]
+fn what_a_view_remembers_is_there_the_next_time(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let mut test = Test::open::<Plain>(cx, fixture.setup());
+    test.see("remembered: None, has read: true");
+    test.click("One");
+    test.click("Two");
+    drop(test);
+    let mut test = Test::open::<Plain>(cx, fixture.setup());
+    test.see("remembered: Some(\"two\"), has read: true");
+}
+
+/// A view can want to remember something before anything is read, and that is newer.
+#[gpui_kit::test]
+fn what_a_view_remembers_can_not_be_replaced_by_something_older(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    remember(&fixture.setup(), "one").unwrap();
+    let lock = File::open(fixture.path("data/lock")).unwrap();
+    lock.lock().unwrap();
+    let mut test = Test::open::<Plain>(cx, fixture.setup());
+    test.see("remembered: None, has read: false");
+    test.click("Two");
+    drop(lock);
+    test.click("Scan");
+    test.see("remembered: Some(\"two\"), has read: true");
+    drop(test);
+    assert_eq!(read(&fixture.setup()).unwrap().remembered.as_deref(), Some("two"));
+}
+
+/// What is wrong with the scans is still told after something else was saved.
+#[gpui_kit::test]
+fn a_view_that_can_not_remember_says_so(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let mut test = Test::open::<Plain>(cx, fixture.setup());
+    test.see("now: finished");
+    test.see("trouble: None");
+    let file = fixture.path("data/reclaim.sqlite");
+    let allow = |mode| fs::set_permissions(&file, fs::Permissions::from_mode(mode)).unwrap();
+    allow(0o400);
+    test.click("One");
+    test.see("trouble: Some(\"What you picked is forgotten once the window is closed, because ");
+    allow(0o600);
+    test.click("Two");
+    test.click("Scan");
+    test.see("trouble: None");
 }

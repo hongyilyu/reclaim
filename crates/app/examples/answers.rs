@@ -68,8 +68,11 @@ fn look(window: &gpui_kit::Window) -> Value {
             json!({
                 "role": element.role().map(|role| format!("{role:?}").to_lowercase()),
                 "label": element.label(),
+                "id": element.path().last().map(ToString::to_string),
+                "checked": element.checked(),
                 "visible": element.visible(),
-                "focused": element.focused(),
+                // Not every control says so.
+                "focused": element.try_focused().ok().flatten(),
                 "x": f32::from(bounds.left()),
                 "y": f32::from(bounds.top()),
                 "width": f32::from(bounds.size.width),

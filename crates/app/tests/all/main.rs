@@ -4,6 +4,6 @@
 mod app;
 mod checked;
 mod fixture;
-mod list;
+mod ring;
 mod store;
 mod window;

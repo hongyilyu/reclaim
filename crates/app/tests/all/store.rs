@@ -10,7 +10,7 @@ use std::{
 
 use reclaim_app::{
     Checked, Setup,
-    store::{Done, Error, Store, read, save},
+    store::{Done, Error, Saved, Store, read, remember, save},
 };
 use reclaim_core::{Options, Progress, Scan};
 use reclaim_kinds::ALL;
@@ -23,7 +23,7 @@ fn last() -> Checked {
 }
 
 fn read_again(setup: &Setup) -> Option<Checked> {
-    read(setup).unwrap()
+    read(setup).unwrap().last.unwrap()
 }
 
 fn open(fixture: &Fixture) -> Connection {
@@ -209,7 +209,7 @@ fn a_scan_that_can_not_be_right_is_told_and_replaced_by_the_next() {
             .unwrap();
         drop(database);
         assert_eq!(changed, 1, "{from} isn't saved");
-        assert!(matches!(read(&setup), Err(Error::BadScan(_))), "{to}");
+        assert!(matches!(read(&setup).unwrap().last, Err(Error::BadScan(_))), "{to}");
     }
     save(&setup, &last()).unwrap();
     assert_eq!(read_again(&setup), Some(last()));
@@ -220,7 +220,7 @@ fn a_kind_that_is_gone_is_told() {
     static OTHERS: [&dyn reclaim_core::Kind; 1] = [&Same("Games")];
     let fixture = Fixture::new();
     save(&fixture.setup(), &last()).unwrap();
-    let error = read(&fixture.setup_with(&OTHERS)).unwrap_err();
+    let error = read(&fixture.setup_with(&OTHERS)).unwrap().last.unwrap_err();
     assert!(matches!(&error, Error::BadScan(problem) if problem.contains("Package caches")), "{error}");
 }
 
@@ -241,7 +241,7 @@ fn a_data_folder_that_can_not_be_written_still_shows_the_last_scan() {
             problem.ends_with("can't be used: attempt to write a readonly database"),
             "{folder:o} {file:o} {problem}"
         );
-        assert_eq!(again.unwrap().as_ref(), Some(&last), "{folder:o} {file:o}");
+        assert_eq!(again.unwrap().last.unwrap().as_ref(), Some(&last), "{folder:o} {file:o}");
     }
 }
 
@@ -300,17 +300,57 @@ fn many_copies_can_start_at_once() {
 
 /// Each could have to wait for another copy, and closing the window waits for all of them.
 #[test]
-fn only_the_newest_scan_that_waits_is_saved() {
+fn only_the_newest_of_what_waits_is_saved() {
     let fixture = Fixture::new();
     save(&fixture.setup(), &last()).unwrap();
     let lock = fs::File::open(fixture.path("data/lock")).unwrap();
     lock.lock().unwrap();
     let (mut store, results) = Store::start(fixture.setup());
-    (1..=3).for_each(|number| store.save(later(number)));
+    for number in 1..=3 {
+        store.save(later(number));
+        store.remember(number.to_string());
+    }
     drop(lock);
     store.finish();
-    assert!(matches!(results.try_recv(), Ok(Done::Read(Ok(Some(scan)))) if scan == last()));
+    assert!(matches!(results.try_recv(), Ok(Done::Read(Ok(Saved { last: Ok(Some(scan)), .. }))) if scan == last()));
     assert!(matches!(results.try_recv(), Ok(Done::Saved(Ok(())))));
+    assert!(matches!(results.try_recv(), Ok(Done::Remembered(Ok(())))));
     assert!(results.try_recv().is_err());
-    assert_eq!(read_again(&fixture.setup()), Some(later(3)));
+    let saved = read(&fixture.setup()).unwrap();
+    assert_eq!((saved.last.unwrap(), saved.remembered.as_deref()), (Some(later(3)), Some("3")));
+}
+
+#[test]
+fn what_a_view_remembers_is_the_same_for_every_folder_and_the_last_one_counts() {
+    let fixture = Fixture::new();
+    let setup = fixture.setup();
+    assert_eq!(read(&setup).unwrap().remembered, None);
+    for what in ["one", "", "two \u{1f389}\n"] {
+        remember(&setup, what).unwrap();
+        let other = Setup { folder: None, home: fixture.path("other"), ..setup.clone() };
+        assert_eq!(read(&other).unwrap().remembered.as_deref(), Some(what));
+    }
+    // It is still there when the scan can't be used.
+    save(&setup, &last()).unwrap();
+    open(&fixture).execute("UPDATE scans SET scan = 'none'", []).unwrap();
+    let saved = read(&setup).unwrap();
+    assert!(matches!(saved.last, Err(Error::BadScan(_))) && saved.remembered.is_some());
+}
+
+/// The first version had only the scans.
+#[test]
+fn a_database_from_an_older_version_keeps_its_scan() {
+    let fixture = Fixture::new();
+    save(&fixture.setup(), &last()).unwrap();
+    let database = open(&fixture);
+    let older =
+        "DROP TABLE settings; DELETE FROM migrations WHERE migration LIKE '%settings%'; PRAGMA user_version = 1";
+    database.execute_batch(older).unwrap();
+    drop(database);
+    let saved = read(&fixture.setup()).unwrap();
+    assert_eq!((saved.last.unwrap(), saved.remembered), (Some(last()), None));
+    remember(&fixture.setup(), "one").unwrap();
+    assert_eq!(read(&fixture.setup()).unwrap().remembered.as_deref(), Some("one"));
+    let version: i64 = open(&fixture).query_row("PRAGMA user_version", [], |row| row.get(0)).unwrap();
+    assert_eq!(version, 2);
 }

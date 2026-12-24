@@ -7158,6 +7158,7 @@ dependencies = [
  "laravel-rust",
  "reclaim-core",
  "reclaim-kinds",
+ "reclaim-screen",
  "rusqlite",
  "serde_json",
  "tempfile",

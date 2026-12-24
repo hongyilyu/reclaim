@@ -4,7 +4,7 @@
 
 mod app;
 mod checked;
-mod list;
+mod ring;
 pub mod store;
 mod view;
 
@@ -27,11 +27,11 @@ use reclaim_core::Kind;
 
 pub use app::App;
 pub use checked::{Broken, Checked};
-pub use list::List;
+pub use ring::Ring;
 pub use view::{Event, Now, Shown, View};
 
 /// The view that the window has. This is the line that chooses it.
-pub type Chosen = List;
+pub type Chosen = Ring;
 
 /// The name of the app and of its window.
 pub const NAME: &str = "reclaim";

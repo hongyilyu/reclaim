@@ -81,9 +81,14 @@ The fonts are Sofia Sans and Sofia Sans Semi Condensed, under the SIL Open Font 
 
 `crates/screen/walk/walk.py OUT` walks through everything with real mouse and keyboard events on a virtual display, and saves pictures in OUT, which has to be a new folder. Its input can only reach that display, and it only writes into OUT. It needs Linux with Xvfb, xauth and Mesa's software Vulkan driver.
 
+## Known limits
+
+- Screen readers aren't told that a scan ended or that something went wrong, because GPUI can't announce a change. The bar at the bottom says it when they get there.
+- The very first time the ring is drawn, the window stands still for up to half a second, because the software graphics driver of the tests compiles something and saves it. After that it is less than 50 ms. Nobody has looked at a real graphics card yet.
+
 ## Not checked
 
-The screen only ran on Linux, on a virtual display with a software graphics driver. On macOS nothing was built or run. Check there:
+The app and its screen only ran on Linux, on a virtual display with a software graphics driver. On macOS nothing was built or run. Check there:
 
 - that it builds, and that fonts and scripts without glyphs in Sofia Sans look right,
 - that VoiceOver reads the bubbles and follows the arrow keys,

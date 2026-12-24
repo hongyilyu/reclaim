@@ -12,7 +12,7 @@ use reclaim_core::{Error, Options, Progress, scan, threads};
 
 use crate::{
     Checked, Event, Now, Setup, Shown, View,
-    store::{Done, Store},
+    store::{Done, Saved, Store},
 };
 
 /// How often the view is drawn while a scan runs, and how soon its result is noticed.
@@ -26,9 +26,6 @@ pub struct App<V> {
     shown: Shown,
     setup: Setup,
     store: Store,
-    /// Whether the last scan was looked for in the database. No new one is shown before that, because it can only
-    /// replace what is known.
-    has_read: bool,
     scanning: JoinHandle<()>,
     _events: Subscription,
 }
@@ -39,10 +36,10 @@ impl<V: View> App<V> {
         let (store, results) = Store::start(setup.clone());
         Self::listen(results, window, cx);
         let (now, scanning) = Self::scan(&setup, window, cx);
-        let shown = Shown { last: None, now, trouble: None };
+        let shown = Shown { last: None, has_read: false, remembered: None, now, trouble: None };
         let view = cx.new(|cx| V::new(shown.clone(), window, cx));
         let events = cx.subscribe_in(&view, window, |app, _, event, window, cx| app.on_event(event, window, cx));
-        Self { view, shown, setup, store, has_read: false, scanning, _events: events }
+        Self { view, shown, setup, store, scanning, _events: events }
     }
 
     /// Does what the user wants. Whatever a view can ask for besides this belongs here too.
@@ -51,6 +48,11 @@ impl<V: View> App<V> {
     /// result can't be from another.
     fn on_event(&mut self, event: &Event, window: &mut Window, cx: &mut Context<Self>) {
         match (event, &self.shown.now) {
+            (Event::Remember(what), _) => {
+                self.shown.remembered = Some(what.clone());
+                return self.store.remember(what.clone());
+            }
+            (Event::Reveal(path), _) => return cx.reveal_path(path),
             (Event::Stop, Now::Running(progress)) => progress.cancel(),
             (Event::Stop, _) | (Event::Scan, Now::Running(_)) => return,
             (Event::Scan, _) => (self.shown.now, self.scanning) = Self::scan(&self.setup, window, cx),
@@ -71,7 +73,7 @@ impl<V: View> App<V> {
                 cx.background_executor().timer(TICK).await;
                 let draw = |app: &mut Self, cx: &mut Context<Self>| {
                     app.view.update(cx, |_, cx| cx.notify());
-                    app.has_read
+                    app.shown.has_read
                 };
                 if !app.update(cx, draw)? {
                     continue;
@@ -118,7 +120,7 @@ impl<V: View> App<V> {
             }
             // Only a mistake ends the thread before the window is gone. Scans can be shown all the same.
             app.update_in(cx, |app, window, cx| {
-                app.has_read = true;
+                app.shown.has_read = true;
                 app.shown.trouble =
                     Some("Scans aren't saved anymore, because something went wrong in the app".to_owned());
                 app.show(window, cx);
@@ -128,16 +130,25 @@ impl<V: View> App<V> {
     }
 
     fn stored(&mut self, done: Done, window: &mut Window, cx: &mut Context<Self>) {
-        self.has_read = true;
+        let unreadable = |error| Some(format!("The last scan can't be shown, because {error}"));
         self.shown.trouble = match done {
-            Done::Read(Ok(last)) => {
-                self.shown.last = last;
-                None
+            Done::Read(Ok(Saved { last, remembered })) => {
+                self.shown.remembered = self.shown.remembered.take().or(remembered);
+                last.map_or_else(unreadable, |last| {
+                    self.shown.last = last;
+                    None
+                })
             }
-            Done::Read(Err(error)) => Some(format!("The last scan can't be shown, because {error}")),
+            Done::Read(Err(error)) => unreadable(error),
             Done::Saved(Ok(())) => None,
             Done::Saved(Err(error)) => Some(format!("This scan isn't saved, because {error}")),
+            // It has nothing to do with the scans, so it doesn't end what is wrong with them.
+            Done::Remembered(Ok(())) => return,
+            Done::Remembered(Err(error)) => {
+                Some(format!("What you picked is forgotten once the window is closed, because {error}"))
+            }
         };
+        self.shown.has_read = true;
         self.show(window, cx);
     }
 }
