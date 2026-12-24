@@ -257,8 +257,8 @@ impl Builder {
     }
 }
 
-/// The name of a tool, the size of its cache in GB and where that is. If clearing it frees something else than its size,
-/// how much, and whether that is certain.
+/// The name of a tool, the size of its cache in GB and where that is. If clearing it frees something else than its
+/// size, how much, and whether that is certain.
 type Tool = (&'static str, f64, &'static str, Option<(f64, bool)>);
 
 /// What a part is, and the heading above several of them.

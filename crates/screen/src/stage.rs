@@ -146,6 +146,11 @@ impl Labels {
             _ => Drawn { is_before: false, alpha: 2. * progress - 1., names },
         };
     }
+
+    /// Nothing moves anymore, so every bubble has the size that its label was made for.
+    fn arrive(&mut self) {
+        self.fresh.clear();
+    }
 }
 
 /// What labels were fitted for.
@@ -196,6 +201,9 @@ impl Screen {
         let goal = self.goal(window);
         let camera = self.ring.camera(goal, now);
         self.drawn = Some(camera);
+        if !self.ring.travels(now) {
+            self.labels.arrive();
+        }
         self.fit_labels(goal.r, window);
         self.labels.fade(now);
 
@@ -694,6 +702,35 @@ mod tests {
             labels.fade(turns);
             assert_eq!((labels.drawn.is_before, labels.drawn.alpha), (true, seen), "after {progress}% of the way");
         }
+    }
+
+    #[test]
+    fn only_labels_that_newer_data_brings_wait_for_their_bubble() {
+        struct Square;
+        impl Measure for Square {
+            fn bold(&self, text: &str) -> f32 {
+                text.len() as f32
+            }
+
+            fn regular(&self, text: &str) -> f32 {
+                text.len() as f32
+            }
+        }
+        let labels = |keys: &[&'static str]| -> HashMap<UnitId, Label> {
+            let id = |unit: &&'static str| UnitId { section: "s".into(), unit: (*unit).into() };
+            let label = Label::fit(100., "a", "1", None, &Square);
+            keys.iter().map(id).zip(std::iter::repeat(label).flatten()).collect()
+        };
+        let waiting = |labels: &Labels| -> Vec<String> { labels.fresh.iter().map(|id| id.unit.to_string()).collect() };
+        let start = Instant::now();
+        let mut all = Labels::default();
+        all.turn(labels(&["a", "b"]), Glide::new(0., 1., start, LASTS));
+        all.fade(start + LASTS / 2);
+        all.follow(labels(&["a", "b"]));
+        assert_eq!(waiting(&all).len(), 2, "they are still on their way");
+        all.arrive();
+        all.follow(labels(&["a", "b", "c"]));
+        assert_eq!(waiting(&all), ["c"]);
     }
 
     #[test]

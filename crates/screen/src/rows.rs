@@ -7,9 +7,12 @@
 
 use std::collections::HashMap;
 
-use gpui_kit::{App, FocusHandle, ListAlignment, ListOffset, ListState, Pixels, Size, Window, px};
+use gpui_kit::{App, Bounds, FocusHandle, ListAlignment, ListOffset, ListState, Pixels, Size, Window, px};
 
-use crate::pages::{Row, Stop};
+use crate::{
+    data::Progress,
+    pages::{Row, Stop},
+};
 
 /// A list of rows.
 pub(crate) struct Rows {
@@ -27,6 +30,9 @@ pub(crate) struct Rows {
     wanted: Option<usize>,
     /// Whether the Tab key leads to a row. If none in view can be used, it leads to the list as a whole.
     leads_to_row: bool,
+    /// Whether the list goes along with the steps of a run. It stops when the user scrolls away from the last one that
+    /// started, and goes on when they come back to it.
+    follows: bool,
 }
 
 /// Where a list is in its rows, and its size.
@@ -108,6 +114,7 @@ impl Rows {
             place: None,
             wanted: None,
             leads_to_row: false,
+            follows: true,
         }
     }
 
@@ -153,6 +160,7 @@ impl Rows {
         }
         self.current = current.or_else(|| self.stops.iter().flatten().next().map(|(stop, _)| stop.clone()));
         (self.place, self.wanted, self.leads_to_row) = (None, None, self.current.is_some());
+        self.follows = true;
     }
 
     pub(crate) fn kept(&self) -> Kept {
@@ -199,11 +207,9 @@ impl Rows {
         self.stops.iter().position(|stop| stop.as_ref().is_some_and(|(_, focus)| focus.is_focused(window)))
     }
 
-    /// Whether the user can see a row, or most of it. It is only known for rows that were laid out.
+    /// Whether a row can be seen. It is only known for rows that were laid out.
     fn shows(&self, at: usize) -> bool {
-        let (view, edge) = (self.list.viewport_bounds(), px(8.));
-        let row = self.list.bounds_for_item(at);
-        row.is_some_and(|row| row.bottom() > view.top() + edge && row.top() < view.bottom() - edge)
+        self.list.bounds_for_item(at).is_some_and(|row| is_in_view(row, self.list.viewport_bounds()))
     }
 
     /// Focuses the row the Tab key leads to, or the whole list if nothing in it can be used.
@@ -223,9 +229,11 @@ impl Rows {
         self.wanted = self.rows.iter().position(is_it);
     }
 
-    /// Whether the last row like this is in view, or there is none.
-    pub(crate) fn shows_last(&self, is_it: impl Fn(&Row) -> bool) -> bool {
-        self.rows.iter().rposition(is_it).is_none_or(|at| self.shows(at))
+    /// Scrolls to the step of a run that is being carried out, unless the user looks at something else.
+    pub(crate) fn follow_steps(&mut self) {
+        if self.follows {
+            self.want(|row| matches!(row, Row::Step(_, _, Progress::Now)));
+        }
     }
 
     /// The place that [`Rows::laid_out`] knows about. `None` if it has something to do in any case.
@@ -246,6 +254,8 @@ impl Rows {
         {
             return true;
         }
+        let has_started = |row: &Row| matches!(row, Row::Step(_, _, progress) if *progress != Progress::Waiting);
+        self.follows = self.rows.iter().rposition(has_started).is_none_or(|at| self.shows(at));
         let scrolled_away = focused.or_else(|| self.current_at()).filter(|&at| !self.shows(at));
         if let Some(at) = scrolled_away {
             // A key would now do something that can't be seen, and the Tab key leads nowhere, because rows out of view
@@ -301,6 +311,12 @@ impl Rows {
         }
         true
     }
+}
+
+/// Whether enough of something can be seen to know that it is there.
+pub(crate) fn is_in_view(it: Bounds<Pixels>, view: Bounds<Pixels>) -> bool {
+    let edge = px(8.);
+    it.bottom() > view.top() + edge && it.top() < view.bottom() - edge
 }
 
 #[cfg(test)]

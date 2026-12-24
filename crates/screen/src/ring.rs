@@ -236,12 +236,25 @@ impl Ring {
             }
         }
 
-        // Newer data is often the same. Then there is nothing to draw.
-        let moves = (self.level, self.is_beside) != (level, is_beside)
-            || spans.iter().any(Way::moves)
-            || bubbles.iter().any(|bubble| bubble.way.moves())
-            || divided.iter().any(|divided: &Divided| divided.parts.iter().any(|part| part.share.moves()));
-        let still = still || !(first || moves);
+        // Newer data is often the same. Then everything goes on as it was, also if it is on its way.
+        let goals = |parts: &[Divided]| -> Vec<(SharedString, Option<Group>, Span)> {
+            let opened = parts.iter().filter(|divided| level == Level::Item(divided.item));
+            opened
+                .flat_map(|divided| &divided.parts)
+                .map(|part| (part.key.clone(), part.group, part.share.to))
+                .collect()
+        };
+        let is_same = !first
+            && (self.level, self.is_beside) == (level, is_beside)
+            && self.ids.iter().eq(shown.items.iter().map(|item| &item.id))
+            && self.spans.iter().map(|way| way.to).eq(targets)
+            && (0..circles.len()).all(|item| self.goal(item) == circles[item].filter(|circle| circle.r > 0.))
+            && goals(&self.divided) == goals(&divided);
+        if is_same {
+            self.version = Some(shown.version);
+            return;
+        }
+
         self.camera_from = if first { None } else { camera };
         self.is_beside = is_beside;
         self.level = level;
@@ -376,12 +389,6 @@ impl Ring {
             (distance < circle.r.max(reach)).then_some((distance - circle.r, item))
         });
         hits.min_by(|(a, _), (b, _)| a.total_cmp(b)).map(|(_, item)| Hit::Bubble(self.ids[item].clone()))
-    }
-}
-
-impl<T: PartialEq> Way<T> {
-    fn moves(&self) -> bool {
-        self.from != self.to
     }
 }
 
@@ -559,6 +566,10 @@ mod tests {
         ring.aim(&data(), (Level::Disk, false), None, true, start);
         ring.aim(&data(), (Level::Disk, false), Some(CAMERA), false, start);
         assert!(!ring.moves(start));
+        // On its way it doesn't start again either.
+        ring.aim(&data(), (Level::Section(0), false), Some(CAMERA), false, start);
+        ring.aim(&data(), (Level::Section(0), false), Some(CAMERA), false, after(start, 300));
+        assert!(!ring.moves(after(start, 620)));
         // With something open next to it, it has to go to another place.
         ring.aim(&data(), (Level::Disk, true), Some(CAMERA), false, start);
         assert!(ring.moves(start));

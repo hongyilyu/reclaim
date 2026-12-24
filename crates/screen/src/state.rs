@@ -256,7 +256,9 @@ impl State {
     pub(crate) fn ran(&mut self, mut run: Run) -> bool {
         let Some(open) = self.open_mut() else { return false };
         match std::mem::replace(&mut open.stage, Stage::Choosing) {
-            Stage::Running(confirmed, _) if confirmed.request.id == run.request => {
+            Stage::Running(confirmed, _)
+                if (confirmed.request.id, confirmed.plan.steps.len()) == (run.request, run.steps.len()) =>
+            {
                 open.stage = match run.result.take() {
                     Some(result) => Stage::Finished(confirmed, run, result),
                     None => Stage::Running(confirmed, run),
@@ -574,6 +576,7 @@ mod tests {
         state.planned(second, Ok(plan()));
         state.confirm().unwrap();
         assert!(!state.ran(done(first)), "a late result of the first removal");
+        assert!(!state.ran(Run { steps: Vec::new(), ..done(second) }), "it says nothing about the step");
         assert!(state.is_locked());
         assert!(state.ran(done(second)));
     }

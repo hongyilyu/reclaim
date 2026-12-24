@@ -245,7 +245,6 @@ impl Sample {
             let frees = Some(self.frees(&request.selection));
             let step = step("Remove the folder", Target::Path(place), frees);
             losses.extend(work("a repository inside it", &facts, &facts.commits, false));
-            losses.push(note("The folder and everything in it. There is no recovery file for a large folder."));
             changes.push(Change { part: SharedString::default(), step, leaves: None, trouble: facts.trouble });
             return (changes, losses);
         }
@@ -278,7 +277,9 @@ impl Sample {
                     });
                     if let Some((left, _)) = leaves.as_ref().filter(|_| !keeps) {
                         let step = step("Delete the branch", Target::Named(left.name.clone()), None);
-                        last.push(Change { part: left.key.clone(), step, leaves: None, trouble: None });
+                        // A branch can't go while its worktree is there.
+                        let trouble = trouble.clone().filter(|trouble| matches!(trouble, Trouble::Skip(_)));
+                        last.push(Change { part: left.key.clone(), step, leaves: None, trouble });
                     }
                     let step = step("Remove the folder", Target::Path(folder), frees);
                     changes.push(Change { part: key, step, leaves, trouble });

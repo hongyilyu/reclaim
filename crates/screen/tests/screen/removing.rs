@@ -288,11 +288,17 @@ fn the_steps_of_a_run_stay_where_the_user_scrolled(cx: &mut TestAppContext) {
     test.confirm();
     let mut run = test.confirmed().start();
     let mut step = |test: &mut Test, now: usize| {
-        // The app reports each change by itself.
-        for progress in [Progress::Now, Progress::Done] {
-            run.steps[now] = progress;
-            test.show_run(run.clone());
-        }
+        // The app reports each change by itself, and both of these before the next frame.
+        let screen = test.screen.clone();
+        test.in_window(|window, cx| {
+            if now > 0 {
+                run.steps[now - 1] = Progress::Done;
+                screen.update(cx, |screen, cx| screen.show_run(run.clone(), window, cx));
+            }
+            run.steps[now] = Progress::Now;
+            screen.update(cx, |screen, cx| screen.show_run(run.clone(), window, cx));
+        });
+        test.wait();
     };
     // The list follows the steps as long as the user lets it.
     for now in 0..10 {
@@ -367,4 +373,25 @@ fn a_late_answer_about_an_old_run_changes_nothing(cx: &mut TestAppContext) {
     test.show_run(runs[0].clone());
     test.see("Back to lantern");
     test.see("Select all");
+}
+
+#[gpui_kit::test]
+fn a_full_disk_says_what_helps(cx: &mut TestAppContext) {
+    let mut test = Test::open_with(cx, "no-space", View::List, (900., 1_600.));
+    test.click("lantern, 116 GB");
+    test.click("dark-mode-covers");
+    test.click("Delete 1 branch");
+    test.show_plan();
+    test.confirm();
+    test.finish(&[]);
+    test.see("Nothing was removed");
+    test.starting("The recovery file comes first, so no step was started. If there is no space for it");
+    test.click("Back to lantern");
+    test.click("dark-mode-covers");
+    test.click("Delete 1 branch");
+    test.show_plan();
+    test.click("Save a recovery file first");
+    test.confirm();
+    test.finish(&[]);
+    test.see("Done");
 }

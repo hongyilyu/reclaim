@@ -25,7 +25,6 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
-ARROWS = ("up", "down", "left", "right")
 
 
 class Wrong(Exception):
@@ -482,6 +481,11 @@ def losses(app):
     app.click("Remove 3 worktrees and their branches")
     app.click("Save a recovery file first")
     app.sees("Uncommitted changes in 5 files in billing-webhooks")
+    # The same data once more changes nothing, so the plan is still there and can be confirmed.
+    app.key("f5")
+    app.expect("plans", app.said("prepare:"), 4)
+    app.sees("Uncommitted changes in 5 files in billing-webhooks")
+    app.shot("the-plan-is-the-same")
     app.expect("runs", app.said("run:"), 0)
 
 
@@ -549,6 +553,24 @@ def trouble(app):
     app.shot("no-plan")
 
 
+def long_run(app):
+    """A removal with more steps than there is room for. The list goes along with them."""
+    app.open("lantern, 187 GB")
+    app.click("Select all")
+    app.click("Remove everything selected")
+    app.click("Remove everything selected", role="button", rest=0)
+
+    def is_at_the_end():
+        seen = {e["label"] for e in app.all() if e["visible"] and e["label"]}
+        return "Working" in seen and any(label.startswith("Step 16, ") for label in seen)
+
+    app.until("the list doesn't go along with the steps", is_at_the_end, seconds=8)
+    app.shot("near-the-end", moves=True)
+    app.find("Back to lantern", seconds=8)
+    app.sees("Done")
+    app.shot("result")
+
+
 def full_disk(app):
     """A disk without any space left, where not even the recovery file fits."""
     app.sees("0 B free of 491 GB")
@@ -557,7 +579,7 @@ def full_disk(app):
     app.click("Delete 7 branches")
     app.click("Delete 7 branches", role="button")
     app.find("Nothing was removed", seconds=8)
-    app.sees("Step 1, Write the recovery file", "0 B freed. You now have 0 B free.")
+    app.sees("Step 1, Write the recovery file", "0 B freed. You now have 0 B free.", "The recovery file comes first")
     app.shot("no-space-for-a-recovery-file")
     app.click("Back to lantern")
     app.sees("dark-mode-covers")
@@ -631,6 +653,7 @@ PARTS = {
     "folders": (folders, ["folders", "--light"]),
     "trouble": (trouble, ["trouble", "--light"]),
     "crowd": (crowd, ["crowd", "--light"]),
+    "long-run": (long_run, ["big", "--light"]),
     "full-disk": (full_disk, ["no-space", "--light"]),
     **{f"hard-light-{disk}": (hard, [disk, "--light"]) for disk in DISKS},
     **{f"hard-dark-wide-{disk}": (hard_and_wide, [disk, "--dark"]) for disk in DISKS},

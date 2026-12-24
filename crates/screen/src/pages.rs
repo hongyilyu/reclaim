@@ -230,7 +230,7 @@ pub(crate) fn dialog_rows(shown: &Shown, state: &State) -> Vec<Row> {
 }
 
 fn plan_rows(shown: &Shown, confirmed: &Confirmed) -> Vec<Row> {
-    let Confirmed { plan, write_recovery, .. } = confirmed;
+    let Confirmed { request, plan, write_recovery } = confirmed;
     let free = shown.disk.free;
     let after = text::free_after(free, plan.frees);
     let about = format!("freed. Free space goes from {} to {after}.", text::size(free));
@@ -246,7 +246,11 @@ fn plan_rows(shown: &Shown, confirmed: &Confirmed) -> Vec<Row> {
 
     rows.push(Row::Heading("What can't be undone".into()));
     let losses: Vec<_> = plan.losses.iter().filter(|loss| !(loss.recoverable && *write_recovery)).collect();
-    if losses.is_empty() {
+    // Only a large folder is removed as a whole.
+    if request.selection.parts.is_empty() {
+        let all_of_it = "The folder and everything in it. There is no recovery file for a large folder.";
+        rows.push(Row::Bullet(all_of_it.into()));
+    } else if losses.is_empty() {
         let nothing = if *write_recovery {
             "Nothing. The recovery file can bring all of it back."
         } else {
@@ -286,7 +290,12 @@ fn steps(confirmed: &Confirmed, run: &Run) -> Vec<Row> {
 fn result_rows(shown: &Shown, confirmed: &Confirmed, run: &Run, result: &RunResult) -> Vec<Row> {
     let free = text::size(result.free);
     let mut rows = vec![Row::Frees(result.freed, format!("freed. You now have {free} free.").into())];
-    if undone(run) > 0 {
+    if matches!(run.recovery, Some(Progress::Failed(_))) {
+        let what_helps = "The recovery file comes first, so no step was started. If there is no space for it, remove \
+                          something first that needs none, such as build output. Or turn the recovery file off for \
+                          this removal.";
+        rows.push(Row::Note(what_helps.into()));
+    } else if undone(run) > 0 {
         rows.push(Row::Note("What was left out is still there. You can try it again.".into()));
     }
     if let Some(file) = confirmed.plan.recovery.as_ref().filter(|_| run.recovery == Some(Progress::Done)) {

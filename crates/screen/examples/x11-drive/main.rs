@@ -9,8 +9,8 @@
 //! shot NAME | still NAME
 //! ```
 //!
-//! Positions are pixels inside the window. Positive notches scroll down. `shift-tab` holds Shift. `shot` saves a picture
-//! as FOLDER/NAME.png, and `still` waits until two pictures in a row are the same.
+//! Positions are pixels inside the window. Positive notches scroll down. `shift-tab` holds Shift. `shot` saves a
+//! picture as FOLDER/NAME.png, and `still` waits until two pictures in a row are the same.
 
 #[cfg(not(target_os = "linux"))]
 fn main() {

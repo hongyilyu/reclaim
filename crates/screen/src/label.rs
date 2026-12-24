@@ -7,6 +7,8 @@ use unicode_segmentation::UnicodeSegmentation as _;
 pub(crate) struct Label {
     /// The size of the letters in the name, in pixels.
     pub font_size: f32,
+    /// The height of a line of the name, for letters of size 1.
+    line_height: f32,
     pub name: Vec<String>,
     /// Smaller lines below the name.
     pub below: Vec<String>,
@@ -36,6 +38,7 @@ impl Label {
             23.0.. => 2,
             _ => 1,
         };
+        let line_height = line_height(name);
         let name = Name::new(name, measure);
         let third = third.filter(|_| radius >= 62.);
         let mut choices = vec![(vec![size], 0.72), (vec![], 0.5)];
@@ -49,7 +52,7 @@ impl Label {
             while font_size >= least {
                 if let Some(name) = name.fit(radius, font_size, lines, &below, measure) {
                     let below = below.iter().map(|(line, _)| (*line).to_owned()).collect();
-                    return Some(Self { font_size, name, below });
+                    return Some(Self { font_size, line_height, name, below });
                 }
                 font_size -= 0.5;
             }
@@ -59,7 +62,7 @@ impl Label {
 
     /// The height of a line of the name.
     pub(crate) fn line(&self) -> f32 {
-        self.font_size * 1.02
+        self.font_size * self.line_height
     }
 
     /// The size of the letters below the name.
@@ -109,7 +112,7 @@ impl<'a> Name<'a> {
         if shown < self.name.graphemes(true).count().min(6) {
             return None;
         }
-        let (line, below_size) = (font_size * 1.02, below_size(font_size));
+        let (line, below_size) = (font_size * line_height(self.name), below_size(font_size));
         let rows = name.iter().map(|row| (measure.bold(row) * font_size, line));
         let rows = rows.chain(below.iter().map(|(_, width)| (width * below_size, below_size * 1.12)));
         let rows: Vec<_> = rows.collect();
@@ -174,9 +177,23 @@ fn split(text: &str) -> impl Iterator<Item = &str> {
     })
 }
 
+/// The height of a line of a name, for letters of size 1. The letters of Sofia Sans and those of Chinese, Japanese and
+/// Korean fit closely. Other scripts, such as Arabic, reach higher and lower.
+fn line_height(name: &str) -> f32 {
+    let is_low =
+        |c: char| c < '\u{530}' || ('\u{2000}'..'\u{2100}').contains(&c) || breaks_anywhere(c.encode_utf8(&mut [0; 4]));
+    if name.chars().all(is_low) { 1.02 } else { 1.3 }
+}
+
 /// Chinese, Japanese and Korean.
 fn breaks_anywhere(grapheme: &str) -> bool {
-    grapheme.chars().next().is_some_and(|c| matches!(c, '\u{2e80}'..='\u{9fff}' | '\u{ac00}'..='\u{d7af}' | '\u{f900}'..='\u{faff}' | '\u{20000}'..='\u{3ffff}'))
+    let is_one = |c| {
+        matches!(
+            c,
+            '\u{2e80}'..='\u{9fff}' | '\u{ac00}'..='\u{d7af}' | '\u{f900}'..='\u{faff}' | '\u{20000}'..='\u{3ffff}'
+        )
+    };
+    grapheme.chars().next().is_some_and(is_one)
 }
 
 #[cfg(test)]

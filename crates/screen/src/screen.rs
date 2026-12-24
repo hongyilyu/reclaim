@@ -12,7 +12,7 @@ use gpui_kit::{
 };
 
 use crate::{
-    data::{Action, Answers, Disk, Event, Freed, Plan, Progress, RequestId, Run, Selection, UnitId, View},
+    data::{Action, Answers, Disk, Event, Freed, Plan, RequestId, Run, Selection, UnitId, View},
     pages::{self, Page, Row, Stop},
     panel::Which,
     ring::{Camera, Glide, Hit, Level, MOVE, Ring},
@@ -82,8 +82,8 @@ pub(crate) struct Offered {
     pub frees: Freed,
     pub actions: Vec<(Action, FocusHandle)>,
     pub scroll: ScrollHandle,
-    /// The action that the keyboard is on.
-    focused: Option<usize>,
+    /// The action that had the keyboard in the last frame.
+    had_focus: Option<usize>,
     /// How far the actions were scrolled, and their space, when they were laid out last.
     pub place: Option<(Pixels, Size<Pixels>)>,
 }
@@ -192,17 +192,14 @@ impl Screen {
     /// Shows how far a confirmed plan is. Once it has a result, the user can go back to the unit.
     pub fn show_run(&mut self, run: Run, window: &mut Window, cx: &mut Context<Self>) {
         let finished = run.result.is_some();
-        // The list follows the steps, unless the user looks at something else in it.
-        let has_started = |row: &Row| matches!(row, Row::Step(_, _, progress) if *progress != Progress::Waiting);
-        let follows = self.dialog.shows_last(has_started);
         if !self.state.ran(run) {
             return;
         }
         self.refresh(cx);
         if finished {
             self.enter(window, cx);
-        } else if follows {
-            self.dialog.want(|row| matches!(row, Row::Step(_, _, Progress::Now)));
+        } else {
+            self.dialog.follow_steps();
         }
     }
 
@@ -281,7 +278,7 @@ impl Screen {
         self.state.toggle(part);
         self.page.choose(&Stop::Part(part.clone()));
         self.refresh(cx);
-        // It can be out of view after a click on the ring, or because what can be done with it takes space from the list.
+        // It can be out of view after a click on the ring, or because the actions take space from the list.
         self.page.want(|row| matches!(row, Row::Part(key, _) if key == part));
     }
 
@@ -394,10 +391,10 @@ impl Screen {
     pub(crate) fn reveal_action(&mut self, window: &Window) {
         let Some(offered) = &mut self.offered else { return };
         let focused = offered.focused(window);
-        if let Some(at) = focused.filter(|_| focused != offered.focused && window.last_input_was_keyboard()) {
+        if let Some(at) = focused.filter(|_| focused != offered.had_focus && window.last_input_was_keyboard()) {
             offered.scroll.scroll_to_item(at);
         }
-        offered.focused = focused;
+        offered.had_focus = focused;
     }
 
     /// Follows a layout that moved the actions. One that the user scrolled out of view gives the keyboard to the list,
@@ -407,10 +404,9 @@ impl Screen {
         let place = Offered::place_of(&offered.scroll);
         let is_resized = offered.place.replace(place).is_some_and(|before| before.1 != place.1);
         let Some(at) = offered.focused(window) else { return };
-        let (view, edge) = (offered.scroll.bounds(), px(8.));
         // GPUI has the place of an action as if nothing was scrolled.
         let action = offered.scroll.bounds_for_item(at).map(|action| action + point(px(0.), place.0));
-        if action.is_none_or(|action| action.bottom() > view.top() + edge && action.top() < view.bottom() - edge) {
+        if action.is_none_or(|action| rows::is_in_view(action, offered.scroll.bounds())) {
             return;
         }
         if is_resized {
@@ -441,19 +437,20 @@ impl Screen {
         if self.offered.as_ref().map(|offered| &offered.asked) == asked.as_ref() {
             return;
         }
-        let old = self.offered.take().map_or_else(Vec::new, |offered| offered.actions);
+        let old = self.offered.take();
         self.offered = asked.map(|asked| {
+            // What is still there keeps the keyboard and its place.
+            let (scroll, place, old) = old.map_or_else(Default::default, |old| (old.scroll, old.place, old.actions));
             let actions = self.answers.actions(&asked.1).into_iter().map(|action| {
-                // The keyboard stays on an action that is still there.
                 let focus = old.iter().find(|(old, _)| old.key == action.key).map(|(_, focus)| focus.clone());
                 (action, focus.unwrap_or_else(|| cx.focus_handle().tab_stop(true)))
             });
             Offered {
                 frees: self.answers.frees(&asked.1),
                 actions: actions.collect(),
-                scroll: ScrollHandle::new(),
-                focused: None,
-                place: None,
+                scroll,
+                had_focus: None,
+                place,
                 asked,
             }
         });

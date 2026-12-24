@@ -65,7 +65,7 @@ fn newer_data_does_not_move_the_list(cx: &mut TestAppContext) {
     let row = test.focused().unwrap();
     let name = row.split(',').next().unwrap().to_owned() + ",";
     let before = test.starting(&name).bounds().top();
-    // The second project is gone and comes back under another name at the end.
+    // The second project is gone.
     test.later();
     assert_eq!(test.starting(&name).bounds().top(), before);
     assert!(test.focused().unwrap().starts_with(&name));
@@ -293,4 +293,43 @@ fn a_long_plan_can_be_entered_again_wherever_it_was_scrolled(cx: &mut TestAppCon
     assert!(!end.contains(&"Save a recovery file first".to_owned()), "{end:#?}");
     // What the plan covers is never a stop.
     assert!(top.iter().chain(&end).all(|name| name != "Contents"));
+}
+
+#[gpui_kit::test]
+fn every_key_moves_around_on_the_ring(cx: &mut TestAppContext) {
+    let mut test = Test::open(cx, "big", View::Bubbles);
+    test.press(&["right"]);
+    let mut go = |keys: &[&str]| {
+        test.press(keys);
+        let name = test.focused().unwrap();
+        name.split(',').next().unwrap().to_owned()
+    };
+    assert_eq!(go(&["home"]), "lantern");
+    let second = go(&["right"]);
+    assert_ne!(second, "lantern");
+    assert_eq!(go(&["left"]), "lantern");
+    assert_eq!(go(&["down"]), second);
+    assert_eq!(go(&["up"]), "lantern");
+    // It goes around at both ends.
+    assert_eq!(go(&["left"]), "Couldn't be read");
+    assert_eq!(go(&["right"]), "lantern");
+    assert_eq!(go(&["end"]), "Couldn't be read");
+    // From kind to kind.
+    assert_eq!(go(&["home", "pagedown"]), "Phone Simulator");
+    assert_eq!(go(&["pagedown"]), "Node");
+    assert_eq!(go(&["right", "pageup"]), "Phone Simulator");
+    assert_eq!(go(&["pageup"]), "lantern");
+}
+
+#[gpui_kit::test]
+fn newer_data_leaves_the_actions_where_they_are(cx: &mut TestAppContext) {
+    let smallest = (f32::from(SMALLEST.width), f32::from(SMALLEST.height));
+    let mut test = Test::open_with(cx, "big", View::Bubbles, smallest);
+    test.click("lantern, 187 GB");
+    test.click("Select all");
+    let over = test.starting("Remove everything selected").bounds().center();
+    test.wheel(over, -2_000.);
+    let before = test.starting("Delete 7 branches").bounds();
+    test.show((*test.sample).clone());
+    assert_eq!(test.starting("Delete 7 branches").bounds(), before);
 }

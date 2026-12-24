@@ -44,7 +44,8 @@ What the main screen shows and how it behaves. **Owner** means the project's own
 | Large single files can only be viewed. | Owner |
 | Turning off the recovery file counts for that one removal. The next one starts with it on again. | Owner |
 | With the recovery file turned off, the list of what can't be undone names each commit, uncommitted change and `.env` file that would be lost. Ignored files that the recovery file doesn't hold are always named. | Owner |
-| The result says what became of each step: done, left out, didn't work, or not started. It also has the free space from after the last step. | Default |
+| The result says what became of each step: done, left out, didn't work, or not started. It also has the free space from after the last step. If the recovery file couldn't be written, it says what helps, because on a full disk trying again doesn't. | Default |
+| While something is being removed, the list goes along with the steps, until the user scrolls away from the current one. | Default |
 | The second click of a double click does nothing, whatever is there by then. It was meant for what was there before. A double click on a part selects it once. | Default |
 | A click counts if the button goes down and up on the same thing. What that is, is decided when it goes down, because the ring can move in between. | Default |
 | When newer data arrives, what is open and selected stays. A plan on the screen is made again, and nothing can be confirmed until that is done. The plan stays only if it comes out the same in everything. Otherwise it is dropped, and the user has to look again. | Default |

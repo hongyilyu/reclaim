@@ -95,8 +95,8 @@ pub(crate) fn name(name: &str) -> SharedString {
 }
 
 /// A path as people write it, with `~` for the home folder. Two paths look the same only if they differ in what emoji
-/// and some scripts need. Bytes that aren't text are written as `\xFF`. A backslash is written as its number, and so are
-/// spaces at the ends of a name.
+/// and some scripts need. Bytes that aren't text are written as `\xFF`. Backslashes are written as their number, and so
+/// are spaces at the ends of a name.
 pub(crate) fn path(path: &Path, home: &Path) -> SharedString {
     // The top folder is nobody's home.
     let (start, inside) = match path.strip_prefix(home) {

@@ -20,7 +20,7 @@ fn a_unit_that_disappears_says_so(cx: &mut TestAppContext) {
         test.click("platform-services-monorepo");
         test.later();
         test.starting("platform-services-monorepo-with-legacy-billing-and-reporting isn't on the disk anymore.");
-        // The 45.6 GB of build output in the biggest project grew by 5%.
+        // Its build output grew by 1.8 GB.
         test.starting("lantern, 189 GB, 71.8 GB suggested");
         test.click("There is something to know about this scan");
         assert!(test.labels().iter().all(|label| !label.contains("isn't on the disk anymore")));

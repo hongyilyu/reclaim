@@ -6,16 +6,18 @@
 //!
 //! # Limits
 //!
-//! - Keys aren't empty, and don't contain the character with the number 0.
-//! - No size is bigger than [`BIGGEST`], and there is at least one step in a plan. The screen checks both where the data
-//!   comes in, so that a mistake somewhere else can't stop it.
+//! - Keys are unique: no two sections have the same, no two units of a section, and no two parts of a unit. They don't
+//!   contain the character with the number 0.
+//! - No size is bigger than [`BIGGEST`], a plan has at least one step, and a run has one progress for each of them. The
+//!   screen checks this where the data comes in, so that a mistake somewhere else can't stop it.
 
 use std::path::PathBuf;
 
 use gpui_kit::SharedString;
 
-/// The biggest size there can be, in bytes. It is about a million GB, more than any disk has. The screen cuts bigger ones
-/// down to this, and then says that the files add up to more than the disk.
+/// The biggest size there can be, in bytes. It is about a million GB, more than anybody's own disk has. The screen cuts
+/// bigger ones down to this. Some network file systems say that they are bigger, and then their free space isn't true
+/// either.
 pub const BIGGEST: u64 = 1 << 50;
 
 /// What takes the space on a disk.
@@ -36,7 +38,7 @@ pub struct Disk {
     /// Folders the scan couldn't read.
     pub unreadable: Vec<Unreadable>,
     /// What else the user should know about the scan. The screen adds one itself if the files and the free space add up
-    /// to more than the disk.
+    /// to more than the disk, unless the size of the disk is above [`BIGGEST`].
     pub warnings: Vec<Warning>,
     /// The user's home folder, which paths show as `~`.
     pub home: PathBuf,
@@ -99,6 +101,9 @@ pub struct Unit {
     pub key: SharedString,
     /// The name to show. It can hold any character. The screen writes those that would hide or reorder text as their
     /// number. A name that isn't text has to be turned into text so that no other name looks the same.
+    ///
+    /// For a large file or folder with a place, the screen makes a name out of the place instead, because others often
+    /// have the same name.
     pub name: SharedString,
     /// Where the user would go to look at it, if that is a single place.
     pub place: Option<PathBuf>,
@@ -291,7 +296,8 @@ pub struct Plan {
     pub steps: Vec<Step>,
     /// The recovery file, if this action offers one. It is on until the user turns it off.
     pub recovery: Option<Recovery>,
-    /// What can't be undone.
+    /// The user's own work that can't be brought back, and what else goes for good. With an empty list, the screen says
+    /// that nothing here is work that exists only on this disk, so it has to be complete.
     pub losses: Vec<Loss>,
 }
 
@@ -351,7 +357,7 @@ pub struct Confirmed {
 /// How far a confirmed plan has come. [`Confirmed::start`] makes the first one.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Run {
-    /// The request it belongs to. The screen ignores a run for any other.
+    /// The request it belongs to. The screen ignores a run for any other, and one with too few or too many steps.
     pub request: RequestId,
     /// What became of writing the recovery file, if it was asked for. It is written before the first step.
     pub recovery: Option<Progress>,

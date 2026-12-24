@@ -1,7 +1,7 @@
 //! Draws the lists: all units, an opened unit next to the ring or alone, and the last look before a removal.
 
 use gpui_kit::{
-    AnyElement, Context, FontWeight, IntoElement, Role, SharedString, Window,
+    AnyElement, App, Context, FontWeight, IntoElement, Role, SharedString, Window,
     base::{Scrollbar, ScrollbarHandle, ScrollbarMode},
     canvas, div, list,
     prelude::*,
@@ -213,7 +213,6 @@ impl Screen {
         let is_covered = which == Which::Page && self.has_dialog();
         let ink = theme.ink;
         let (state, known) = (rows.list.clone(), rows.known_place());
-        let screen = cx.weak_entity();
         widgets::told(id, self.role(which, Role::List), name)
             .track_focus(&rows.focus.clone().tab_stop(!rows.leads_to_row() && !is_covered))
             .on_key_down(cx.listener(Self::on_page_key))
@@ -225,17 +224,13 @@ impl Screen {
             .min_h_0()
             .child(list(rows.list.clone(), draw).size_full())
             .child(scrollbar(format!("{id} scrollbar"), &rows.list, theme))
-            // By now the list is laid out, so it is known where each row is.
-            .child(canvas(
-                move |_, window, cx| {
-                    let place = Place::of(&state);
-                    if known != Some(place) {
-                        window.defer(cx, move |window, cx| {
-                            let _ = screen.update(cx, |screen, cx| screen.laid_out(which, place, window, cx));
-                        });
-                    }
+            .child(after_layout(
+                known,
+                move || Place::of(&state),
+                move |screen, place, window, cx| {
+                    screen.laid_out(which, place, window, cx);
                 },
-                |_, (), _, _| (),
+                cx,
             ))
             .into_any_element()
     }
@@ -342,17 +337,10 @@ impl Screen {
         let actions = actions.child(scrollbar("actions scrollbar".to_owned(), &offered.scroll, theme));
         // The same as for rows: what has the keyboard can always be seen.
         let (scroll, known) = (offered.scroll.clone(), offered.place);
-        let screen = cx.weak_entity();
-        let actions = actions.child(canvas(
-            move |_, window, cx| {
-                if known != Some(Offered::place_of(&scroll)) {
-                    window.defer(cx, move |window, cx| {
-                        let _ = screen.update(cx, |screen, cx| screen.actions_laid_out(window, cx));
-                    });
-                }
-            },
-            |_, (), _, _| (),
-        ));
+        let place = move || Offered::place_of(&scroll);
+        let follow =
+            |screen: &mut Self, _, window: &mut Window, cx: &mut Context<Self>| screen.actions_laid_out(window, cx);
+        let actions = actions.child(after_layout(known, place, follow, cx));
         let offers = div().flex().flex_col().flex_none().max_h(relative(0.5)).border_t_1().border_color(theme.line);
         let tally = tally.map(|tally| div().flex_none().px(px(12. + inset)).child(tally));
         Some(offers.pt(px(10.)).pb(px(12.)).children(tally).child(actions).into_any_element())
@@ -440,6 +428,25 @@ impl Screen {
         let link = widgets::link("scan note", name, theme).text_color(theme.ink2);
         Some(link.on_press(cx, move |screen, window, cx| screen.go_to_item(&unread, window, cx)))
     }
+}
+
+/// Runs something once everything drawn before it is laid out, if its place isn't the known one anymore.
+fn after_layout<P: PartialEq + 'static>(
+    known: Option<P>,
+    place: impl Fn() -> P + 'static,
+    run: impl FnOnce(&mut Screen, P, &mut Window, &mut Context<Screen>) + 'static,
+    cx: &Context<Screen>,
+) -> AnyElement {
+    let screen = cx.weak_entity();
+    let look = move |_, window: &mut Window, cx: &mut App| {
+        let place = place();
+        if known.as_ref() != Some(&place) {
+            window.defer(cx, move |window, cx| {
+                let _ = screen.update(cx, |screen, cx| run(screen, place, window, cx));
+            });
+        }
+    };
+    canvas(look, |_, (), _, _| ()).into_any_element()
 }
 
 /// A scrollbar on the right side of what it is for. It is only there if there is more than can be seen.

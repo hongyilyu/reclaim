@@ -82,12 +82,13 @@ const UNREAD: &str = "\0unread";
 
 impl Shown {
     pub(crate) fn new(mut disk: Disk) -> Self {
+        let has_true_size = disk.size <= BIGGEST;
         limit(&mut disk);
         let sections = std::mem::take(&mut disk.sections);
         let known: u64 = sections.iter().flat_map(|section| &section.units).map(Unit::size).sum();
         let unread = disk.size.saturating_sub(disk.free).saturating_sub(known);
         let total = known + unread + disk.free;
-        if total > disk.size {
+        if total > disk.size && has_true_size {
             let message = "The files and the free space add up to more than the size of the disk. Percentages are \
                            still shares of the disk, but the slices of the ring are a bit too small."
                 .into();
@@ -383,6 +384,14 @@ pub(crate) mod tests {
         let shown = Shown::new(disk(1_000, u64::MAX, &[&[u64::MAX, u64::MAX, 1]]));
         assert_eq!((shown.used(), shown.total), (2 * BIGGEST + 1, 3 * BIGGEST + 1));
         assert_eq!(shown.disk.warnings.len(), 1);
+    }
+
+    #[test]
+    fn a_network_disk_without_a_true_size_is_not_too_full() {
+        // Some say that they have this much, and that all of it is free.
+        let shown = Shown::new(disk(1 << 63, 1 << 63, &[&[5_000]]));
+        assert!(shown.disk.warnings.is_empty() && shown.unread().is_none());
+        assert_eq!(shown.disk.free, BIGGEST);
     }
 
     #[test]
