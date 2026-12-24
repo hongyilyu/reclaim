@@ -67,6 +67,7 @@ Unchecked, because it needs a Mac or a real display:
 - Everything on macOS. GPUI and a cryptography library only build there with Apple's tools, so the app isn't even type-checked for it. Look at whether closing the window saves the last scan, and where the data goes.
 - A real graphics card. Everything here ran with a software driver, on X11 and once on Wayland.
 - Emoji, because no font here has them. Other scripts look right.
+- A real screen reader. The names, the places and what has the keyboard are tested in what GPUI tells it. GPUI has no way to announce a change, so nobody hears that a scan ended or failed.
 
 ## 4. Applications
 

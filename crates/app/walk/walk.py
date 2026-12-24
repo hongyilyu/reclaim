@@ -86,6 +86,24 @@ class Fixture:
         self.git(name, "add", "package.json")
         self.git(name, "commit", "--quiet", "-m", "Start")
 
+    def busy_project(self, name):
+        """A project with work that is merged, work that isn't, and build output."""
+        self.path(name).mkdir()
+        self.path(f"{name}/package.json").write_text("{}")
+        self.path(f"{name}/.gitignore").write_text("node_modules\n")
+        self.git(name, "init", "--quiet")
+        self.git(name, "add", "--all")
+        self.git(name, "commit", "--quiet", "-m", "Start")
+        self.fill(f"{name}/node_modules/library/index.js", 20)
+        for branch, is_merged in [("dark-mode", True), ("try-something", False)]:
+            worktree = f"{name}-{branch}"
+            self.git(name, "worktree", "add", "--quiet", "-b", branch, f"../{worktree}")
+            self.path(f"{worktree}/{branch}.txt").write_text(f"This is about {branch}.\nIt works.\n")
+            self.git(worktree, "add", "--all")
+            self.git(worktree, "commit", "--quiet", "-m", f"Add {branch}")
+            if is_merged:
+                self.git(name, "merge", "--quiet", "--no-ff", "-m", f"Merge {branch}", branch)
+
     def small_project(self, name):
         """Looks like a project, and is made without Git because there are many."""
         folder = self.path(name)
@@ -318,10 +336,12 @@ def is_same(what, before, after):
 def mouse(walk):
     """The first start with nothing saved, then everything with the mouse, then closing and opening again."""
     fixture = walk.fixture().usual()
+    fixture.busy_project("harbor")
     before = fixture.state()
     app = walk.start(fixture).open()
     app.shot("first-start")
     app.scanned()
+    app.news(" are free.")
     app.shot("list")
     sizes = [row["label"].split(", ")[1].split(".")[0] for row in app.rows()[:4]]
     if sizes != ["1", "1", "77", "42"]:
@@ -334,6 +354,18 @@ def mouse(walk):
     app.wheel(40)
     app.sees("The rest, 12.", "Main checkout, 12.")
     app.shot("end-of-the-project")
+    app.click("Back to the list")
+    app.click("harbor, ")
+    app.sees("harbor-dark-mode, ", "Branch dark-mode. ", "Build output, 20.0 MB", "Your call, ")
+    groups = [app.find(start) for start in ("Suggested, ", "Build output, ", "Your call, ")]
+    if [group["y"] for group in groups] != sorted(group["y"] for group in groups):
+        raise Wrong("the groups are in another order")
+    if "1 worktree and 1 branch. Already merged, with nothing left behind." not in groups[0]["label"]:
+        raise Wrong(f"the finished work isn't what is suggested: {groups[0]['label']}")
+    app.shot("suggested-and-build-output")
+    app.wheel(40)
+    app.sees("harbor-try-something, ", "The rest, ")
+    app.shot("build-output-and-your-call")
     app.click("Back to the list")
     app.click("sketch, ")
     app.sees("Caches, 14.0 MB", "Data, named like the program, 25.0 MB", "Program, 3.0 MB")
@@ -400,6 +432,20 @@ def keyboard(walk):
     fixture.fill(".npm/more", 100)
     app.keys("space")
     app.sees("Node, 140.0 MB")
+
+    # The last row that fits has the keyboard, and then there is less room.
+    app.scanned().tab_to("What takes the space")
+    app.keys("home", "down*9")
+    last = app.rows()[9]["label"]
+
+    def is_in_view(seen):
+        area = next(element for element in seen if element["label"] == "What takes the space")
+        row = next((element for element in seen if element["label"] == last), None)
+        return row and row["y"] >= area["y"] and row["y"] + row["height"] <= area["y"] + area["height"]
+
+    app.window.resize(560, 600)
+    app.until(is_in_view, f"{last!r} has the keyboard and isn't in view")
+    app.shot("smaller-window")
     app.close()
 
 

@@ -13,8 +13,8 @@ use std::{
 };
 
 use gpui_kit::{
-    Context, EventEmitter, IntoElement, Render, Role, TestAppContext, TestSupportExt as _, Window, base::Button, div,
-    prelude::*,
+    Context, EventEmitter, Global, IntoElement, Render, Role, TestAppContext, TestSupportExt as _, Window,
+    base::Button, div, prelude::*,
 };
 use reclaim_app::{
     Checked, Event, Now, Setup, Shown, View,
@@ -33,8 +33,19 @@ struct Plain(Shown);
 
 impl EventEmitter<Event> for Plain {}
 
+/// Says that a view was prepared, as fonts would be.
+struct Prepared;
+
+impl Global for Prepared {}
+
 impl View for Plain {
-    fn new(shown: Shown, _: &mut Window, _: &mut Context<Self>) -> Self {
+    fn init(cx: &mut gpui_kit::App) -> anyhow::Result<()> {
+        cx.set_global(Prepared);
+        Ok(())
+    }
+
+    fn new(shown: Shown, _: &mut Window, cx: &mut Context<Self>) -> Self {
+        assert!(cx.has_global::<Prepared>());
         Self(shown)
     }
 
@@ -169,18 +180,42 @@ fn a_scan_that_fails_or_finds_nothing_keeps_the_last_good_one(cx: &mut TestAppCo
     test.see("now: finished");
 }
 
-/// Without a last scan there is nothing to lose, and a folder with small files is worth showing.
+/// Without a last scan, a folder with small files is worth showing. It is never saved, because another copy of the app
+/// can have found something since.
 #[gpui_kit::test]
-fn a_folder_without_anything_known_is_shown_if_nothing_was_there_before(cx: &mut TestAppContext) {
+fn a_scan_that_finds_nothing_is_shown_if_nothing_better_is_known_and_never_saved(cx: &mut TestAppContext) {
     let fixture = Fixture::new();
-    fixture.fill("home/notes/file", 1);
-    let setup = Setup { folder: Some(fixture.path("home/notes")), ..fixture.setup() };
-    let mut test = Test::open::<Plain>(cx, setup.clone());
+    fs::rename(fixture.path("home"), fixture.path("away")).unwrap();
+    fixture.fill("home/notes", 1);
+    let mut test = Test::open::<Plain>(cx, fixture.setup());
     test.see("last: [] frees 0");
+    assert_eq!(saved(&fixture.setup()), None);
+
+    let better = Checked::new(crate::fixture::scan()).unwrap();
+    save(&fixture.setup(), &better).unwrap();
     test.click("Scan");
+    test.see("now: Scanning. ");
     test.see("now: finished");
     test.close();
-    assert!(saved(&setup).is_some());
+    assert_eq!(saved(&fixture.setup()), Some(better));
+}
+
+/// As if another copy was stopped in the middle of its work.
+#[gpui_kit::test]
+fn a_last_scan_that_can_not_be_read_is_not_replaced_by_one_with_nothing(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let better = Checked::new(crate::fixture::scan()).unwrap();
+    save(&fixture.setup(), &better).unwrap();
+    fs::rename(fixture.path("home"), fixture.path("away")).unwrap();
+    fixture.fill("home/notes", 1);
+    let lock = File::open(fixture.path("data/lock")).unwrap();
+    lock.lock().unwrap();
+    let mut test = Test::open::<Plain>(cx, fixture.setup());
+    test.see("last: [] frees 0");
+    test.see("trouble: Some(\"The last scan can't be shown, because another copy of reclaim has had ");
+    drop(lock);
+    test.close();
+    assert_eq!(saved(&fixture.setup()), Some(better));
 }
 
 /// A scan can end before the database could be read, and may only replace what is known.
@@ -235,6 +270,36 @@ fn a_damaged_scan_is_told_until_the_next_one_is_saved(cx: &mut TestAppContext) {
     let mut test = Test::open::<Plain>(cx, fixture.setup());
     test.see(FOUND);
     test.see("trouble: None");
+}
+
+/// Finds nothing, and can't say what the units in a saved scan are called.
+struct Speechless;
+
+impl Kind for Speechless {
+    fn name(&self) -> &'static str {
+        "Package caches"
+    }
+
+    fn words(&self) -> Words {
+        panic!("this is part of the test")
+    }
+
+    fn find(&self, _: &Disk) -> Vec<Unit> {
+        Vec::new()
+    }
+}
+
+#[gpui_kit::test]
+fn a_mistake_while_the_last_scan_is_read_is_told_and_new_ones_are_shown(cx: &mut TestAppContext) {
+    static KINDS: [&dyn Kind; 1] = [&Speechless];
+    let fixture = Fixture::new();
+    let better = Checked::new(crate::fixture::scan()).unwrap();
+    save(&fixture.setup(), &better).unwrap();
+    let mut test = Test::open::<Plain>(cx, fixture.setup_with(&KINDS));
+    test.see("last: [] frees 0");
+    test.see("trouble: Some(\"Scans aren't saved anymore, because something went wrong in the app\")");
+    test.close();
+    assert_eq!(saved(&fixture.setup()), Some(better));
 }
 
 /// Fails the first time, as if there was a mistake in a kind.

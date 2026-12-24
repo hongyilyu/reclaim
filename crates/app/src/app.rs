@@ -100,7 +100,11 @@ impl<V: View> App<V> {
                 Now::Failed(format!("{what}. Check that every drive is connected, and that you can read the folders"))
             }
             Ok(scan) => {
-                self.store.save(scan.clone());
+                // The database can have a better one that this window doesn't know. Another copy can have saved it,
+                // or it couldn't be read.
+                if scan.has_something() {
+                    self.store.save(scan.clone());
+                }
                 self.shown.last = Some(scan);
                 Now::Finished
             }
@@ -115,8 +119,13 @@ impl<V: View> App<V> {
             while let Ok(done) = results.recv().await {
                 app.update_in(cx, |app, window, cx| app.stored(done, window, cx))?;
             }
-            // Something went wrong in there. Scans can be shown all the same.
-            app.update(cx, |app, _| app.has_read = true)
+            // Only a mistake ends the thread before the window is gone. Scans can be shown all the same.
+            app.update_in(cx, |app, window, cx| {
+                app.has_read = true;
+                app.shown.trouble =
+                    Some("Scans aren't saved anymore, because something went wrong in the app".to_owned());
+                app.show(window, cx);
+            })
         })
         .detach();
     }

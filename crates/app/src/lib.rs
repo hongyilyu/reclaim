@@ -18,8 +18,8 @@ use std::{
 use anyhow::Context as _;
 use clap::Parser;
 use gpui_kit::{
-    AnyWindowHandle, AppContext as _, Application, AsyncApp, Bounds, GraphicalEnvironment, Pixels, Size, WindowBounds,
-    WindowOptions, WindowingRequest, base::Root, px, size,
+    AnyWindowHandle, AppContext as _, Application, AsyncApp, Bounds, GraphicalEnvironment, Pixels, Size, Task,
+    WindowBounds, WindowHandle, WindowOptions, WindowingRequest, base::Root, px, size,
 };
 #[cfg(target_os = "linux")]
 use gpui_kit::{WindowingModes, platform};
@@ -104,41 +104,53 @@ pub fn run(setup: Setup, opened: impl FnOnce(AnyWindowHandle, &mut AsyncApp) + '
     application().run(move |cx| {
         gpui_kit::init(cx);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
-        cx.spawn(async move |cx| match open(setup, display, cx).await {
-            Ok(window) => opened(window, cx),
-            Err(error) => {
-                eprintln!("{NAME} can't open its window: {error:#}");
-                std::process::exit(1);
+        cx.spawn(async move |cx| {
+            let window = async {
+                connect(display, cx).await?;
+                cx.update(|cx| open::<Chosen>(setup, cx))?.await
+            };
+            match window.await {
+                Ok(window) => opened(window.into(), cx),
+                Err(error) => {
+                    eprintln!("{NAME} can't open its window: {error:#}");
+                    std::process::exit(1);
+                }
             }
         })
         .detach();
     });
 }
 
-async fn open(setup: Setup, display: GraphicalEnvironment, cx: &mut AsyncApp) -> anyhow::Result<AnyWindowHandle> {
+async fn connect(display: GraphicalEnvironment, cx: &mut AsyncApp) -> anyhow::Result<()> {
     #[cfg(target_os = "linux")]
-    {
-        if display.guess_compositor() == "headless" {
-            anyhow::bail!("there is no display. Neither DISPLAY nor WAYLAND_DISPLAY says where one is");
-        }
+    if display.guess_compositor() == "headless" {
+        anyhow::bail!("there is no display. Neither DISPLAY nor WAYLAND_DISPLAY says where one is");
+    }
+    if cfg!(target_os = "linux") {
         let connected = cx.update(|cx| cx.request_windowing(WindowingRequest::Windowed(display)));
         connected.await.context("the display doesn't work")?;
     }
-    cx.update(Chosen::init)?;
-    let window = cx.update(|cx| {
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(900.), px(680.)), cx))),
-            window_min_size: Some(SMALLEST),
-            app_id: Some(NAME.to_owned()),
-            ..WindowOptions::default()
-        };
-        cx.open_window(options, |window, cx| {
-            window.set_window_title(NAME);
-            let app = cx.new(|cx| App::<Chosen>::new(setup, window, cx));
-            cx.new(|cx| Root::new(app, window, cx))
-        })
-    });
-    Ok(window.await?.into())
+    Ok(())
+}
+
+/// Opens the window with this view, once there is a display.
+///
+/// # Errors
+///
+/// Fails if the view can't be prepared. The task fails if the window can't open.
+pub fn open<V: View>(setup: Setup, cx: &mut gpui_kit::App) -> anyhow::Result<Task<anyhow::Result<WindowHandle<Root>>>> {
+    V::init(cx)?;
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(900.), px(680.)), cx))),
+        window_min_size: Some(SMALLEST),
+        app_id: Some(NAME.to_owned()),
+        ..WindowOptions::default()
+    };
+    Ok(cx.open_window(options, |window, cx| {
+        window.set_window_title(NAME);
+        let app = cx.new(|cx| App::<V>::new(setup, window, cx));
+        cx.new(|cx| Root::new(app, window, cx))
+    }))
 }
 
 /// Starts without a display on Linux, because GPUI would do that by itself if there is none, and show nothing. When it

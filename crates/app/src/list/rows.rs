@@ -250,7 +250,9 @@ mod tests {
             }],
             large_files: vec![LargeFile { path: "/film".into(), holder: 7 }],
             held: [(0, 10), (1, 20), (3, 30), (4, 40), (6, 2_000), (7, 1_500)].map(|(at, size)| held(at, size)).into(),
-            unreadable: vec![Unreadable { path: "/root".into(), reason: "permission denied".to_owned() }],
+            unreadable: ["/root", "/lost"]
+                .map(|path| Unreadable { path: path.into(), reason: "permission denied".to_owned() })
+                .into(),
             unasked: Unasked { files: 1, bytes: 1_010_000 },
             warnings: vec![Warning { path: Some("/a".into()), message: "Look at this".to_owned() }],
         }
@@ -275,6 +277,7 @@ mod tests {
              twice, and what couldn't be read may be larger than shown by up to as much",
             "Couldn't be read",
             "/root | permission denied",
+            "/lost | permission denied",
             "Warnings",
             "Look at this | /a",
         ];

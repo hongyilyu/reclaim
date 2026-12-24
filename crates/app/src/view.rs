@@ -4,9 +4,9 @@
 //! Everything else, such as scanning and saving, stays the same whichever view there is.
 //!
 //! To use another view, write a file with a type that implements [`View`], declare it in `lib.rs`, and make it the
-//! [`Chosen`](crate::Chosen) one there. If it can ask for something new, add that to [`Event`], and do it in
-//! `App::on_event`. What a kind can do with a part comes from the kind itself, which is in `reclaim_kinds::ALL` under
-//! the name that the unit has.
+//! [`Chosen`](crate::Chosen) one there. A crate that it needs goes into `Cargo.toml`. If it can ask for something new,
+//! add that to [`Event`], and do it in `App::on_event`. What a kind can do with a part comes from the kind itself,
+//! which is in `reclaim_kinds::ALL` under the name that the unit has.
 
 use std::{sync::Arc, time::SystemTime};
 

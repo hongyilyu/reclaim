@@ -2,7 +2,7 @@
 
 use std::{fs, os::unix::fs::PermissionsExt};
 
-use gpui_kit::{ScrollDelta, TestAppContext, point, px, test::TestWindowExt as _};
+use gpui_kit::{ScrollDelta, TestAppContext, point, px, size, test::TestWindowExt as _};
 use reclaim_app::List;
 use reclaim_core::Kind;
 
@@ -79,9 +79,7 @@ fn when_the_open_unit_is_gone_the_list_has_the_keyboard(cx: &mut TestAppContext)
     fs::remove_dir_all(fixture.path("home/.npm")).unwrap();
     test.click("Scan again");
     test.see("Stop");
-    while test.see("Back to the list").focused() != Some(true) {
-        test.press("tab");
-    }
+    test.tab_to("Back to the list");
     test.see("app, ");
     test.misses("Back to the list");
     test.press("down enter");
@@ -149,6 +147,62 @@ fn a_new_scan_moves_neither_the_list_nor_the_way_back(cx: &mut TestAppContext) {
     test.see(&format!("{name}, 50.0 MB"));
 }
 
+/// Keys go on from what took the place of a row that is gone.
+#[gpui_kit::test]
+fn the_keyboard_goes_on_from_the_same_place_when_its_row_is_gone(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    (0..40).for_each(|number| fixture.project(&format!("project-{number:03}"), 0));
+    let mut test = Test::open::<List>(cx, fixture.setup());
+    test.see("app, ");
+    test.press("home pagedown pagedown down");
+    let place = |test: &mut Test| test.spoken().split(", ").next().unwrap().to_owned();
+    let gone = place(&mut test);
+    test.press("down");
+    let next = place(&mut test);
+    test.press("up");
+    fs::remove_dir_all(fixture.path("home").join(&gone)).unwrap();
+    test.tab_to("Scan again");
+    test.press("space");
+    test.see("Stop");
+    test.tab_to("What takes the space");
+    test.see("Scan again");
+    assert_eq!(place(&mut test), next);
+}
+
+#[gpui_kit::test]
+fn a_button_that_is_still_there_keeps_the_keyboard(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let mut test = Test::open::<List>(cx, fixture.setup());
+    test.click("Node, ");
+    test.see("npm cache, ");
+    fs::remove_dir_all(fixture.path("home/.npm")).unwrap();
+    test.tab_to("Scan again");
+    test.press("space");
+    test.see("app, ");
+    assert_eq!(test.see("Scan again").focused(), Some(true));
+}
+
+/// Rows can get higher in a smaller window, and there is less room for them.
+#[gpui_kit::test]
+fn the_row_with_the_keyboard_stays_in_view_in_a_smaller_window(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    (0..40).for_each(|number| fixture.project(&format!("project-{number:03}"), 0));
+    let mut test = Test::open::<List>(cx, fixture.setup());
+    test.see("app, ");
+    test.press("home down down down down down down down down down");
+    let row = test.spoken();
+    let is_in_view = |test: &mut Test| {
+        let (row, list) = (test.see(&row).bounds(), test.see("What takes the space").bounds());
+        row.top() >= list.top() && row.bottom() <= list.bottom()
+    };
+    assert!(is_in_view(&mut test));
+    for (width, height) in [(560., 600.), (900., 680.), (560., 600.)] {
+        test.cx.simulate_window_resize(test.window, size(px(width), px(height)));
+        test.cx.run_until_parked();
+        assert!(is_in_view(&mut test), "{width} by {height}");
+    }
+}
+
 /// Two kinds can have units with the same key.
 #[gpui_kit::test]
 fn a_click_opens_the_unit_of_the_right_kind(cx: &mut TestAppContext) {
@@ -173,6 +227,11 @@ fn warnings_are_told_at_the_top_and_listed_at_the_end(cx: &mut TestAppContext) {
     let news = test.see("This is ").label().unwrap().to_owned();
     fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
     assert!(news.contains("The end of the list has 1 folder that couldn't be read."), "{news}");
+    assert!(news.contains(" are free. "), "{news}");
     test.press("end");
     test.see(&closed.display().to_string());
+    // An opened unit has another end.
+    test.press("home enter");
+    test.see("Main checkout, ");
+    assert!(!test.see("This is ").label().unwrap().contains("The end of the list"));
 }

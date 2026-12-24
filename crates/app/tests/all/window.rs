@@ -7,11 +7,9 @@ use std::{
 
 use gpui_kit::{
     AnyWindowHandle, AppContext as _, Modifiers, TestAppContext, VisualTestContext, Window,
-    base::Root,
-    px, size,
     test::{ElementSnapshot, TestQueryExt as _, TestWindowExt as _},
 };
-use reclaim_app::{App, Setup, View};
+use reclaim_app::{Setup, View, open};
 
 pub struct Test<'a> {
     pub cx: &'a mut TestAppContext,
@@ -23,11 +21,9 @@ impl<'a> Test<'a> {
         // The scan and the database have threads of their own, which GPUI's made-up clock doesn't know.
         cx.executor().allow_parking();
         cx.update(gpui_kit::init);
-        let window = cx.open_window(size(px(700.), px(600.)), |window, cx| {
-            let app = cx.new(|cx| App::<V>::new(setup, window, cx));
-            Root::new(app, window, cx)
-        });
-        let mut test = Self { cx, window: window.into() };
+        let window = cx.update(|cx| open::<V>(setup, cx)).unwrap();
+        let window = cx.foreground_executor().block_test(window).unwrap().into();
+        let mut test = Self { cx, window };
         test.within(|window, _| window.activate_window());
         test
     }
@@ -87,6 +83,18 @@ impl<'a> Test<'a> {
         for key in keys.split(' ') {
             self.within(|window, cx| window.press(key, cx));
         }
+    }
+
+    /// Presses the Tab key until this has the keyboard.
+    #[track_caller]
+    pub fn tab_to(&mut self, start: &str) {
+        for _ in 0..5 {
+            if self.see(start).focused() == Some(true) {
+                return;
+            }
+            self.press("tab");
+        }
+        panic!("the Tab key doesn't lead to {start:?}");
     }
 
     /// What screen readers are told has the keyboard.

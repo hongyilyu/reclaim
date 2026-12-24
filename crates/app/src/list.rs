@@ -3,9 +3,10 @@
 mod rows;
 
 use gpui_kit::{
-    AnyElement, Context, Div, EventEmitter, FocusHandle, IntoElement, KeyDownEvent, ListAlignment, ListOffset,
-    ListState, Render, Role, SharedString, Stateful, TestSupportExt as _, Window,
+    AnyElement, App, Context, Div, EventEmitter, FocusHandle, IntoElement, KeyDownEvent, ListAlignment, ListOffset,
+    ListState, Pixels, Render, Role, SharedString, Size, Stateful, TestSupportExt as _, Window,
     base::{Button, ObservedElement, Scrollbar},
+    canvas,
     colors::Colors,
     div, list,
     prelude::*,
@@ -24,10 +25,12 @@ pub struct List {
     rows: Vec<Row>,
     /// The row that keys start from.
     current: Option<Key>,
-    /// Where the list of the disk was when a unit was opened, unless it has changed since.
-    left_at: Option<ListOffset>,
     list: ListState,
     focus: FocusHandle,
+    /// Of the button that goes back.
+    back: FocusHandle,
+    /// How much space the list had when it was laid out last.
+    room: Size<Pixels>,
 }
 
 impl EventEmitter<Event> for List {}
@@ -37,7 +40,8 @@ impl View for List {
         let focus = cx.focus_handle().tab_stop(true);
         focus.focus(window, cx);
         let list = ListState::new(0, ListAlignment::Top, px(200.));
-        let mut view = Self { shown, open: None, rows: Vec::new(), current: None, left_at: None, list, focus };
+        let (back, room) = (cx.focus_handle(), Size::default());
+        let mut view = Self { shown, open: None, rows: Vec::new(), current: None, list, focus, back, room };
         view.fill();
         view
     }
@@ -49,16 +53,23 @@ impl View for List {
         if is_newer {
             let top = self.list.logical_scroll_top();
             let first = self.rows.get(top.item_ix).filter(|_| top.item_ix > 0).map(|row| row.key.clone());
+            let current = self.current_at();
             let was_open = self.open.is_some();
-            self.left_at = None;
             self.fill();
             // The same row stays at the top, unless that is the start of the list.
             if let Some(at) = first.and_then(|first| self.find(&first)) {
                 self.list.scroll_to(ListOffset { item_ix: at, ..top });
             }
-            // What had the keyboard can be gone with the unit.
             if was_open && self.open.is_none() {
-                self.focus.focus(window, cx);
+                self.current = None;
+                // The button is gone with the unit.
+                if self.back.is_focused(window) {
+                    self.focus.focus(window, cx);
+                }
+            } else if self.current_at().is_none() {
+                // Keys go on from what took the place of a row that is gone.
+                let at = current.map(|at| at.min(self.rows.len().saturating_sub(1)));
+                self.current = at.and_then(|at| self.rows.get(at)).map(|row| row.key.clone());
             }
         }
         cx.notify();
@@ -89,8 +100,30 @@ impl List {
         self.rows.iter().position(|row| row.key == *key)
     }
 
+    fn current_at(&self) -> Option<usize> {
+        self.current.as_ref().and_then(|key| self.find(key))
+    }
+
+    /// Scrolls to the row that keys start from, if it can't be seen as a whole.
+    fn reveal(&self) {
+        let Some(at) = self.current_at() else { return };
+        match self.list.bounds_for_item(at) {
+            Some(_) => self.list.scroll_to_reveal_item(at),
+            // Its height isn't known yet, and those of the rows before it neither.
+            None => self.list.scroll_to(ListOffset { item_ix: at, offset_in_item: px(0.) }),
+        }
+    }
+
+    /// After a layout with more or less space for the list, where rows can have another height too.
+    fn resized(&mut self, room: Size<Pixels>, window: &Window, cx: &mut Context<Self>) {
+        self.room = room;
+        if self.focus.is_focused(window) {
+            self.reveal();
+            cx.notify();
+        }
+    }
+
     fn open(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) {
-        self.left_at = Some(self.list.logical_scroll_top());
         (self.open, self.current) = (Some(key), None);
         self.fill();
         self.focus.focus(window, cx);
@@ -100,10 +133,9 @@ impl List {
     fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(key) = self.open.take() {
             self.fill();
-            let row = self.find(&key).map(|at| ListOffset { item_ix: at, offset_in_item: px(0.) });
-            if let Some(place) = self.left_at.or(row) {
-                self.list.scroll_to(place);
-            }
+            // With some of what is above, so that it doesn't look like the start.
+            let at = self.find(&key).unwrap_or(0).saturating_sub(2);
+            self.list.scroll_to(ListOffset { item_ix: at, offset_in_item: px(0.) });
             self.current = Some(key);
             self.focus.focus(window, cx);
             cx.notify();
@@ -113,7 +145,7 @@ impl List {
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         const PAGE: usize = 10;
         let last = self.rows.len().saturating_sub(1);
-        let now = self.current.as_ref().and_then(|key| self.find(key));
+        let now = self.current_at();
         let next = match event.keystroke.key.as_str() {
             "down" => now.map_or(0, |now| now + 1),
             "up" => now.map_or(0, |now| now.saturating_sub(1)),
@@ -129,13 +161,8 @@ impl List {
             }
             _ => return,
         };
-        let next = next.min(last);
-        self.current = self.rows.get(next).map(|row| row.key.clone());
-        match self.list.bounds_for_item(next) {
-            Some(_) => self.list.scroll_to_reveal_item(next),
-            // Its height isn't known yet, and those of the rows before it neither.
-            None => self.list.scroll_to(ListOffset { item_ix: next, offset_in_item: px(0.) }),
-        }
+        self.current = self.rows.get(next.min(last)).map(|row| row.key.clone());
+        self.reveal();
         cx.notify();
     }
 
@@ -183,19 +210,21 @@ impl List {
             .into_any_element()
     }
 
-    /// What is going on, and what is said at the end of a list that can be long (trap 19).
+    /// What is going on, and what is said at the end of a list that can be long.
     fn news(&self) -> Vec<String> {
         let mut news = self.shown.news();
-        if let Some(scan) = &self.shown.last {
-            let warnings = (scan.warnings.len(), Noun::new("warning", "warnings"));
-            let unreadable = (scan.unreadable.len(), Noun::new("folder", "folders"));
-            let counts = [(warnings, ""), (unreadable, " that couldn't be read")];
-            let counts = counts.into_iter().filter(|((count, _), _)| *count > 0);
-            let counts: Vec<_> =
-                counts.map(|((count, noun), more)| format!("{}{more}", noun.count(count as u64))).collect();
-            if !counts.is_empty() {
-                news.push(format!("The end of the list has {}.", counts.join(" and ")));
-            }
+        let Some(scan) = &self.shown.last else { return news };
+        let size = |bytes| amount(bytes, Round::Nearest);
+        news.insert(1, format!("{} of {} are free.", size(scan.space.free), size(scan.space.size)));
+        // Trap 19. An opened unit has another end.
+        let ends = [
+            (scan.warnings.len(), Noun::new("warning", "warnings")),
+            (scan.unreadable.len(), Noun::new("folder that couldn't be read", "folders that couldn't be read")),
+        ];
+        let ends: Vec<_> =
+            ends.iter().filter(|(count, _)| *count > 0).map(|(count, noun)| noun.count(*count as u64)).collect();
+        if !ends.is_empty() && self.open.is_none() {
+            news.push(format!("The end of the list has {}.", ends.join(" and ")));
         }
         news
     }
@@ -229,8 +258,20 @@ impl Render for List {
         };
         let scan = button("scan", label).on_click(cx.listener(move |_, _, _, cx| cx.emit(event.clone())));
         let back = self.opened().map(|_| {
-            button("back", "Back to the list").on_click(cx.listener(|view, _, window, cx| view.go_back(window, cx)))
+            button("back", "Back to the list")
+                .track_focus(&self.back)
+                .on_click(cx.listener(|view, _, window, cx| view.go_back(window, cx)))
         });
+        let (state, before, view) = (self.list.clone(), self.room, cx.weak_entity());
+        let after_layout = move |_, window: &mut Window, cx: &mut App| {
+            let room = state.viewport_bounds().size;
+            if room != before {
+                window.defer(cx, move |window, cx| {
+                    // The view can be gone by then.
+                    _ = view.update(cx, |view, cx| view.resized(room, window, cx));
+                });
+            }
+        };
         let news = self.news();
         let news = said("news", Role::Status, news.join(" ")).flex_1().min_w_0().children(news);
         let head = div().flex().items_start().gap(px(12.)).p(px(16.)).border_b_1().border_color(colors.separator);
@@ -261,6 +302,7 @@ impl Render for List {
                         list(self.list.clone(), cx.processor(|view, at, window, cx| view.row(at, window, cx)))
                             .size_full(),
                     )
+                    .child(canvas(after_layout, |_, (), _, _| ()))
                     .child(Scrollbar::vertical(&self.list)),
             )
     }
