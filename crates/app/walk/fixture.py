@@ -30,7 +30,7 @@ class Fixture:
         for name in ("nobody", "temporary"):
             (self.root / name).mkdir()
         # Stands in for the file manager, and writes down what it was asked to show.
-        self.programs, self.shown = self.root / "programs", self.root / "shown"
+        self.programs, self.shown, self.bus = self.root / "programs", self.root / "shown", self.root / "bus"
         self.programs.mkdir()
         (self.programs / "xdg-open").write_text(f'#!/bin/sh\nprintf %s "$1" >"{self.shown}"\n')
         # Nothing here asks anybody on the network.
@@ -207,6 +207,7 @@ def environment(fixture):
     # Mesa, the graphics driver, would keep a folder in the home folder. That isn't something the app writes.
     folders = {"HOME": "nobody", "TMPDIR": "temporary", "MESA_SHADER_CACHE_DIR": "driver"}
     changed = {name: str(fixture.root / folder) for name, folder in folders.items()}
-    # The file manager of this computer has nothing to do with this.
-    changed |= {"PATH": f"{fixture.programs}:{os.environ['PATH']}", "DBUS_SESSION_BUS_ADDRESS": "unix:path=/nowhere"}
+    # The file manager and the settings of this computer have nothing to do with this. The bus is only there if a part
+    # has a desktop.
+    changed |= {"PATH": f"{fixture.programs}:{os.environ['PATH']}", "DBUS_SESSION_BUS_ADDRESS": f"unix:path={fixture.bus}"}
     return {name: value for name, value in os.environ.items() if name != "XDG_DATA_HOME"} | changed

@@ -35,6 +35,7 @@ from pathlib import Path
 # These would leave compiled files in the repository.
 sys.dont_write_bytecode = True
 from compare import compare
+from desktop import Desktop
 from fixture import BINARIES, RELEASE, ROOT, Fixture, Wrong, command, environment
 
 # Both walks use the same one.
@@ -193,6 +194,12 @@ class App:
         self.window.click(*at)
         self.clicked = at, time.monotonic()
 
+    def point(self, start, *says):
+        """Moves the pointer to this, and sees that the note next to it says all of this."""
+        it = self.reach(start)
+        self.window.move(int(it["x"] + it["width"] / 2), int(it["y"] + it["height"] / 2))
+        self.until(lambda seen: any(it["role"] == "tooltip" and it["label"] in says for it in seen), f"no note says {says}")
+
     def list(self):
         """Switches to the list, and gives it the keyboard."""
         self.view("List")
@@ -262,7 +269,7 @@ class Walk:
     """One part, with its pictures and everything it started."""
 
     def __init__(self, out):
-        self.out, self.shots, self.running, self.fixtures, self.mounts = out, 0, [], [], []
+        self.out, self.shots, self.running, self.fixtures, self.mounts, self.desktops = out, 0, [], [], [], []
         out.mkdir(parents=True)
         self.log = open(out / "log.txt", "w")
 
@@ -273,6 +280,10 @@ class Walk:
     def start(self, fixture, **options):
         return App(self, fixture, **options)
 
+    def desktop(self, fixture, color):
+        self.desktops.append(Desktop(fixture.bus, color))
+        return self.desktops[-1]
+
     def note(self, text):
         print(text, file=self.log, flush=True)
         print(f"  {self.out.name}: {text}", flush=True)
@@ -282,6 +293,8 @@ class Walk:
             if process.poll() is None:
                 process.kill()
             process.wait()
+        for desktop in self.desktops:
+            desktop.close()
         for mount in self.mounts:
             subprocess.run(["umount", mount], check=True)
         for fixture in self.fixtures:
@@ -324,6 +337,8 @@ def mouse(walk):
     app.news("Scanned on ")
     app.shot("ring")
     app.sees("Git projects, ", "Package caches, ", "Applications, 42 MB", "Everything else, 2.6 GB")
+    app.point("harbor, ", "harbor, 20 MB, 16 kB suggested, project at ~/harbor")
+    app.shot("note-next-to-the-pointer")
     app.click("Git projects, ")
     app.settle()
     app.shot("inside-projects")
@@ -448,6 +463,55 @@ def changes(walk):
     app.scanned().click("Scan again")
     app.sees("lantern isn't on the disk anymore.", "scratch, 2.4 GB")
     app.shot("open-project-is-gone")
+    app.close()
+
+
+def colors(walk):
+    """Light and dark come from the desktop, also when that changes while the window is open."""
+
+    def is_dark(app):
+        """What color the corner at the top right has. Nothing else is ever there."""
+        width, _, pixels = app.window.picture()
+        return max(pixels[(width - 2) * 4:(width - 2) * 4 + 3]) < 100
+
+    def becomes(app, dark):
+        app.until(lambda _: is_dark(app) == dark, f"it isn't {'dark' if dark else 'light'}")
+
+    fixture = walk.fixture().everything(small_projects=12)
+    desktop = walk.desktop(fixture, "dark")
+    # Without the folder, the page for the first start stays, and nothing draws it again by itself.
+    away = fixture.root / "away"
+    fixture.home.rename(away)
+    app = walk.start(fixture).open()
+    app.news("There is nothing to show yet. The scan didn't work: ")
+    becomes(app, dark=True)
+    app.shot("first-page-dark")
+    if not desktop.ready.wait(10):
+        raise Wrong("the app doesn't listen to changes")
+    desktop.turn("light")
+    becomes(app, dark=False)
+    app.shot("first-page-light")
+    desktop.turn("dark")
+    becomes(app, dark=True)
+    away.rename(fixture.home)
+    app.click("Scan again")
+    app.sees("Git projects, ")
+    app.scanned().settle()
+    app.shot("ring-dark")
+    app.point("render, ", "render, 1.5 GB, large folder at ~/scratch/render")
+    app.shot("note-dark")
+    app.opens("lantern, ", "Your call, 5.0 MB")
+    app.shot("open-project-dark")
+    desktop.turn("light")
+    becomes(app, dark=False)
+    app.shot("open-project-light")
+    app.list()
+    desktop.turn("dark")
+    becomes(app, dark=True)
+    app.shot("project-in-the-list-dark")
+    app.keys("escape")
+    app.sees("Everything else, ")
+    app.shot("list-dark")
     app.close()
 
 
@@ -657,11 +721,12 @@ def names(walk):
     app.sees("two\\u{a}lines, 15 MB", "caf\\xE9-\\xFF\\xFE, 16 MB", "gnp\\u{202e}exe.png, 17 MB")
     app.shot("names")
     for number, name in enumerate(["caf\\xE9-\\xFF\\xFE", "long-name-", "xxx", "\u0645\u0634", "\u6211"]):
-        app.keys("home")
+        app.first_row()
         app.click(name)
         app.sees("Main checkout, ")
         app.shot(f"open-{number}")
         app.keys("escape")
+        app.sees("Everything else, ")
     app.close()
     is_same("the scanned folder", before, fixture.state())
     app = walk.start(fixture).open()
@@ -818,7 +883,7 @@ def real_disk(walk):
     app.close()
 
 
-PARTS = [interrupted, database, mouse, whole_disk, numbers, keyboard, changes, failures, names, display]
+PARTS = [interrupted, database, mouse, whole_disk, numbers, keyboard, colors, changes, failures, names, display]
 ALONE = [pauses]
 
 
