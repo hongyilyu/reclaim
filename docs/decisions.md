@@ -15,12 +15,12 @@ Made in the design discussion of 2026-12-24. **Owner** means the project's owner
 
 | # | Decision | By |
 |---|---|---|
-| 5 | The main screen is bubbles. The computer is the big one, kinds and units are inside it, and size shows what takes the space and how much is left. Clicking a bubble opens smaller bubbles, or the detail view of a unit. | Owner |
-| 6 | The first implementation uses a simple list view instead. The bubble screen is designed separately, so the list must be replaceable without touching the rest. | Owner |
+| 5 | The main screen is a ring with bubbles in it. The ring shows each share of the disk, and the size of a bubble shows what takes the space. Clicking a bubble opens it. [ui.md](ui.md) has every choice about this screen. | Owner |
+| 6 | The app starts with a simple list. The ring screen is a crate of its own, `crates/screen`, that takes plain data and reports what the user wants, so it replaces the list without touching the rest. | Owner |
 | 7 | The app stops at units and large folders. It never lists source files. Large single files, such as videos, are shown normally. | Owner |
 | 8 | A unit's detail view lists its parts. For a Git project these are worktrees, branches and build output. | Owner |
 | 9 | Bubbles are sized accurately at the level you are on. What is inside them is only hinted at, because packed circles always look bigger than their contents. | Default |
-| 10 | Free space gets its own bubble with its number. Small scattered files share one "everything else" bubble. | Default |
+| 10 | Free space is the empty part of the ring, with its number written there. It has no bubble. Small scattered files share one bubble. | Owner |
 | 34 | The scan covers the whole disk that holds the home folder. Space the app can't read, or that the file system uses itself, is shown as its own row, so the parts still add up. | Default |
 | 35 | A large single file is one of 1 GB or more. A large folder has 1 GB or more that nothing else owns, without counting large files. A large file in it counts for the folder and has no row of its own. If the folder also holds a unit's part, it can't be removed as a whole (48), so there the large files keep their rows. | Default |
 
@@ -106,7 +106,7 @@ A scan walks the disk twice. The first walk finds the names that kinds look for,
 | 23 | Nothing is preselected. Shortcuts such as "select everything merged" are fine. | Default |
 | 24 | The user always confirms last, after seeing exactly what will be removed, how much it frees and what can't be undone. | Owner |
 | 25 | An action never changes anything itself. It returns steps, and the shared part of the app shows them, waits for confirmation and runs them. No kind can skip the confirmation. | Default |
-| 26 | A recovery file is an option on actions that remove worktrees or branches. It is on by default and can be turned off. | Default |
+| 26 | A recovery file is an option on actions that remove worktrees or branches. It is on by default and can be turned off. Turning it off counts for that one removal. The confirmation then names each commit, uncommitted change and `.env` file that would be lost. | Owner |
 | 27 | Caches count toward the space you can reclaim, with a note that they grow back on the next install. | Owner |
 | 46 | Applications have no actions in this version. They can only be viewed. | Owner |
 | 47 | The app can remove a large folder. It always asks first, and no setting turns that off. A large folder is never suggested or preselected. | Owner |
@@ -119,7 +119,3 @@ A scan walks the disk twice. The first walk finds the names that kinds look for,
 |---|---|---|
 | 28 | One main thread runs the implementation, with a subthread per milestone. All of it follows hongyi-mode, with a review loop of up to 5 rounds. | Owner |
 | 29 | The code is public on GitHub, in `hongyilyu/reclaim` with the default branch `master`. It changes only through a pull request with reviewed and verified work. Nothing about a real disk goes in: no real paths, project names or scan output. | Owner |
-
-## Still open
-
-- How the bubble screen looks and moves. A separate thread is mocking it up with the owner.
