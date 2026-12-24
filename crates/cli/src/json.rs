@@ -55,10 +55,12 @@ pub(crate) fn of(scan: &Scan, selection: Option<Freed>) -> Value {
         "large_files": scan.large_files_by_size(&sizes).into_iter().map(large_file).collect::<Vec<_>>(),
         "everything_else": scan.everything_else(),
         "remainder": scan.remainder(),
+        "excess": scan.excess(),
         "selection": selection.map(freed),
         "unreadable": scan.unreadable.iter()
             .map(|folder| json!({ "path": text(&folder.path), "reason": folder.reason }))
             .collect::<Vec<_>>(),
+        "unasked": { "files": scan.unasked.files, "size": scan.unasked.bytes },
         "warnings": scan.warnings.iter().map(warning).collect::<Vec<_>>(),
     })
 }

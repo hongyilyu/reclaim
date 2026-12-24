@@ -14,7 +14,7 @@ use std::{
 use dua_core::{Entry, Metadata, Options};
 
 use crate::{
-    Error, Progress,
+    Error, Progress, Unasked,
     folders::{FolderBytes, Folders, Rule},
     ledger::{FileId, Frees, Held, Holder, Ledger, Place, Table},
     sharing::Sharing,
@@ -53,8 +53,7 @@ pub(crate) struct Measured {
     /// Those that don't count for a large folder, numbered from the last large folder on.
     pub(crate) large_files: Vec<PathBuf>,
     pub(crate) unreadable: BTreeMap<PathBuf, io::ErrorKind>,
-    /// How many files couldn't be asked what they share.
-    pub(crate) unasked: u64,
+    pub(crate) unasked: Unasked,
 }
 
 struct Meter {
@@ -69,7 +68,7 @@ struct Meter {
     entered: Mutex<HashSet<FileId>>,
     large_files: Mutex<HashMap<FileId, LargeFile>>,
     unreadable: Mutex<BTreeMap<PathBuf, io::ErrorKind>>,
-    unasked: AtomicU64,
+    unasked: Mutex<Unasked>,
 }
 
 /// A file of 1 GB or more that no part claims.
@@ -83,17 +82,17 @@ struct LargeFile {
 pub(crate) fn measure(tree: &Arc<Tree>, plan: Plan, progress: &Arc<Progress>) -> Result<Measured, Error> {
     let threads = plan.threads;
     let meter = Arc::new(Meter {
+        sharing: Sharing::new(&tree.root),
         tree: Arc::clone(tree),
         unshared: (0..plan.parts).map(|_| AtomicU64::new(0)).collect(),
         plan,
         progress: Arc::clone(progress),
-        sharing: Sharing::new(),
         ledger: Ledger::new(),
         folders: Mutex::default(),
         entered: Mutex::default(),
         large_files: Mutex::default(),
         unreadable: Mutex::default(),
-        unasked: AtomicU64::new(0),
+        unasked: Mutex::default(),
     });
     #[cfg_attr(not(target_os = "macos"), expect(unused_mut))]
     let mut options = Options::default();
@@ -165,7 +164,9 @@ impl Meter {
         }
         let shared = if entry.file_type.is_file() { self.sharing.of(&path, metadata) } else { Some(Vec::new()) };
         if shared.is_none() {
-            self.unasked.fetch_add(1, Relaxed);
+            let mut unasked = lock(&self.unasked);
+            unasked.files += 1;
+            unasked.bytes += allocated;
         }
         if links == 1 {
             if place == around && shared.as_ref().is_some_and(Vec::is_empty) {
@@ -281,7 +282,7 @@ impl Meter {
             large_files: large_files.into_iter().filter_map(first_name).collect(),
             large_folders: rows.into_iter().map(|row| (row.path, row.parts_inside)).collect(),
             unreadable: into_inner(self.unreadable),
-            unasked: self.unasked.into_inner(),
+            unasked: into_inner(self.unasked),
         }
     }
 }

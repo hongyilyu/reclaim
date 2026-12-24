@@ -7,12 +7,18 @@ use dua_core::Metadata;
 use crate::ledger::Range;
 
 #[cfg(target_os = "linux")]
-pub(crate) struct Sharing;
+pub(crate) struct Sharing {
+    is_possible: bool,
+}
 
 #[cfg(target_os = "linux")]
 impl Sharing {
-    pub(crate) fn new() -> Self {
-        Self
+    /// For files on the disk that holds this folder.
+    pub(crate) fn new(root: &Path) -> Self {
+        // ext2 to ext4, and tmpfs. Each file there has its bytes for itself.
+        let never_share = [0xef53, 0x0102_1994];
+        let is_possible = rustix::fs::statfs(root).map_or(true, |disk| !never_share.contains(&disk.f_type));
+        Self { is_possible }
     }
 
     /// `None` if the file can't be opened, or its file system can't answer.
@@ -22,6 +28,9 @@ impl Sharing {
         use fiemap::{Fiemap, FiemapExtentFlags};
         use rustix::fs::OFlags;
 
+        if !self.is_possible {
+            return Some(Vec::new());
+        }
         // The path may lead to a link or a pipe by now, and opening those must not follow or wait.
         let flags = OFlags::NOFOLLOW | OFlags::NONBLOCK;
         let file = OpenOptions::new().read(true).custom_flags(flags.bits() as i32).open(path).ok()?;
@@ -49,7 +58,7 @@ struct Addresses {
 
 #[cfg(target_os = "macos")]
 impl Sharing {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(_: &Path) -> Self {
         Self { addresses: std::sync::Mutex::default() }
     }
 

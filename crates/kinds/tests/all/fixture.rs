@@ -97,6 +97,12 @@ impl Fixture {
         self.git(folder, &["commit", "--quiet", "--message=first"]);
     }
 
+    /// The same, as a program downloads it. An edit makes it the user's project, wherever it is.
+    pub fn downloaded_repository(&self, folder: &str) {
+        self.repository(folder, STRANGER);
+        self.git(folder, &["remote", "add", "origin", "https://example.com/one.git"]);
+    }
+
     /// Makes what Cargo leaves in a target folder.
     pub fn cargo_target(&self, folder: &str, mib: u64) {
         let tag =

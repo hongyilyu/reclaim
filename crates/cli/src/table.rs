@@ -50,6 +50,10 @@ pub(crate) fn write(output: &mut String, scan: &Scan, with_parts: bool, selectio
         "Outside this folder, couldn't be read, or used by the file system"
     };
     output.push_str(&row(scan.remainder(), "", remainder));
+    if scan.excess() > 0 {
+        let excess = format!("-{}", bytes(scan.excess()));
+        writeln!(output, "{excess:>10}  {:>24}  Too much, because something was counted twice or changed", "")?;
+    }
     output.push_str(&row(scan.space.size, "", "Size of the disk"));
     writeln!(output, "\n\"{FREES}\" is less than the size where something else holds the same files.")?;
 
@@ -61,6 +65,12 @@ pub(crate) fn write(output: &mut String, scan: &Scan, with_parts: bool, selectio
         for folder in &scan.unreadable {
             writeln!(output, "  {}  ({})", text(&folder.path), folder.reason)?;
         }
+    }
+    if scan.unasked.files > 0 {
+        let (files, amount) = (scan.unasked.files, bytes(scan.unasked.bytes));
+        writeln!(output, "\nCouldn't be opened to see whether they share space with other files: {files} files.")?;
+        writeln!(output, "They are counted in full. Up to {amount} may be counted twice, and then the space that")?;
+        writeln!(output, "couldn't be read is larger than shown by as much.")?;
     }
     if !scan.warnings.is_empty() {
         writeln!(output, "\nWarnings:")?;
@@ -123,7 +133,9 @@ fn bytes(bytes: u64) -> String {
 mod tests {
     use std::path::PathBuf;
 
-    use reclaim_core::{FoundUnit, Frees, Held, LargeFile, LargeFolder, Rank, Space, Unit, Unreadable, Warning};
+    use reclaim_core::{
+        FoundUnit, Frees, Held, LargeFile, LargeFolder, Rank, Space, Unasked, Unit, Unreadable, Warning,
+    };
 
     use super::*;
 
@@ -178,6 +190,7 @@ mod tests {
                 held(&[], Frees::Never, 700),
             ],
             unreadable: vec![Unreadable { path: "/root".into(), reason: "permission denied".to_owned() }],
+            unasked: Unasked { files: 3, bytes: 2_400_000 },
             warnings: vec![Warning { path: None, message: "Something to know".to_owned() }],
         }
     }
@@ -213,10 +226,31 @@ Clearing the selection frees 650.0 MB.
 Couldn't be read:
   /root  (permission denied)
 
+Couldn't be opened to see whether they share space with other files: 3 files.
+They are counted in full. Up to 2.4 MB may be counted twice, and then the space that
+couldn't be read is larger than shown by as much.
+
 Warnings:
   Something to know
 ";
         assert_eq!(table, expected, "\n{table}");
+    }
+
+    #[test]
+    fn rows_that_add_up_to_too_much_say_so() {
+        let mut scan = scan();
+        scan.space.free = 10_000_000_000;
+        let mut table = String::new();
+        write(&mut table, &scan, false, None).unwrap_or_default();
+        let expected = "   10.0 GB                            Free space
+       0 B                            Couldn't be read, on another volume, or used by the file system
+   -1.4 GB                            Too much, because something was counted twice or changed
+   20.0 GB                            Size of the disk
+";
+        assert!(table.contains(expected), "{table}");
+        let json = crate::json::of(&scan, None);
+        assert_eq!((&json["remainder"], &json["excess"]), (&0.into(), &1_450_000_000.into()));
+        assert_eq!(json["unasked"], serde_json::json!({ "files": 3, "size": 2_400_000 }));
     }
 
     #[test]

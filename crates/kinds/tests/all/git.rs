@@ -1,6 +1,6 @@
 //! Which repositories are projects, and what belongs to them.
 
-use std::fs;
+use std::{fs, path::Path};
 
 use crate::fixture::{Fixture, MIB, OWNER, STRANGER};
 
@@ -245,28 +245,114 @@ fn an_edit_in_any_checkout_counts() {
 /// Git says nothing about changes to files with these marks (trap 4).
 #[test]
 fn an_edit_that_git_was_told_to_ignore_counts() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let executable = |path: &Path| fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    let link = |path: &Path, target: &str| {
+        fs::remove_file(path).unwrap();
+        symlink(target, path).unwrap();
+    };
+    // What is committed as `tracked`, and what happens to it after it is marked.
+    type Step<'a> = &'a dyn Fn(&Path);
+    let cases: [(&str, Step, Step); 8] = [
+        ("same", &|_| {}, &|_| {}),
+        ("same-link", &|path| link(path, "first"), &|_| {}),
+        ("edited", &|_| {}, &|path| fs::write(path, "changed\n").unwrap()),
+        ("executable", &|_| {}, &|path| executable(path)),
+        ("link", &|path| link(path, "first"), &|path| link(path, "second")),
+        ("link-as-file", &|path| link(path, "first"), &|path| {
+            fs::remove_file(path).unwrap();
+            fs::write(path, "first").unwrap();
+        }),
+        ("removed", &|_| {}, &|path| fs::remove_file(path).unwrap()),
+        // As on a file system that has no such permission.
+        ("mode-does-not-count", &|_| {}, &|path| executable(path)),
+    ];
     for mark in ["--assume-unchanged", "--skip-worktree"] {
         let fixture = Fixture::new();
-        for name in ["edited", "same", "left-out", "link"] {
+        for (name, before, after) in &cases {
             let folder = format!("home/.data/{name}");
-            fixture.repository(&folder, STRANGER);
-            fixture.git(&folder, &["remote", "add", "origin", "https://example.com/one.git"]);
+            fixture.downloaded_repository(&folder);
+            before(&fixture.path(&folder).join("tracked"));
+            fixture.git(&folder, &["commit", "--quiet", "--all", "--allow-empty", "--message=second"]);
+            fixture.git(&folder, &["update-index", mark, "tracked"]);
+            after(&fixture.path(&folder).join("tracked"));
         }
-        fixture.git("home/.data/link", &["config", "core.symlinks", "true"]);
-        fs::remove_file(fixture.path("home/.data/link/tracked")).unwrap();
-        std::os::unix::fs::symlink(".git/HEAD", fixture.path("home/.data/link/tracked")).unwrap();
-        fixture.git("home/.data/link", &["commit", "--quiet", "--all", "--message=link"]);
-        for name in ["edited", "same", "left-out", "link"] {
-            fixture.git(&format!("home/.data/{name}"), &["update-index", mark, "tracked"]);
-        }
-        fixture.write("home/.data/edited/tracked", "changed by the user\n");
-        fs::remove_file(fixture.path("home/.data/left-out/tracked")).unwrap();
+        fixture.git("home/.data/mode-does-not-count", &["config", "core.fileMode", "no"]);
 
         let found = fixture.scan();
-        assert_eq!(found.projects(), ["home/.data/edited"], "{mark}");
-        let warnings: Vec<_> = found.scan.warnings.iter().filter_map(|warning| warning.path.as_deref()).collect();
-        assert_eq!(warnings, [fixture.path("home/.data/link")], "{mark}");
+        let mut edited = vec!["edited", "executable", "link", "link-as-file"];
+        // A sparse checkout leaves out what it skips.
+        edited.extend((mark == "--assume-unchanged").then_some("removed"));
+        assert_eq!(found.projects(), edited.iter().map(|name| format!("home/.data/{name}")).collect::<Vec<_>>());
+        assert_eq!(found.scan.warnings, [], "{mark}");
     }
+}
+
+/// What can't be compared is no proof, and doesn't hide the proof beside it.
+#[test]
+fn an_edit_counts_beside_marked_files_that_can_not_be_compared() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let close = |path: &Path| fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
+    let fixture = Fixture::new();
+    let names = ["filtered", "unreadable", "closed", "submodule"];
+    for name in names {
+        for is_edited in [false, true] {
+            let folder = format!("home/.data/{name}-{is_edited}");
+            fixture.downloaded_repository(&folder);
+            fixture.write(&format!("{folder}/unclear/file"), "first\n");
+            fixture.write(&format!("{folder}/z-other"), "first\n");
+            if name == "submodule" {
+                fs::remove_dir_all(fixture.path(&format!("{folder}/unclear"))).unwrap();
+                fixture.repository(&format!("{folder}/unclear"), STRANGER);
+            }
+            if name == "filtered" {
+                fixture.write(&format!("{folder}/.git/info/attributes"), "unclear/* filter=somewhere-else\n");
+            }
+            fixture.git(&folder, &["add", "--all"]);
+            fixture.git(&folder, &["commit", "--quiet", "--message=second"]);
+            let unclear = if name == "submodule" { "unclear" } else { "unclear/file" };
+            fixture.git(&folder, &["update-index", "--assume-unchanged", unclear, "tracked", "z-other"]);
+            match name {
+                "filtered" => fixture.write(&format!("{folder}/unclear/file"), "what a filter makes of it\n"),
+                "unreadable" => close(&fixture.path(&format!("{folder}/unclear/file"))),
+                "closed" => close(&fixture.path(&format!("{folder}/unclear"))),
+                _ => {}
+            }
+            if is_edited {
+                fixture.write(&format!("{folder}/z-other"), "changed by the user\n");
+            }
+        }
+    }
+    let found = fixture.scan();
+    for is_edited in [false, true] {
+        let folder = fixture.path(&format!("home/.data/closed-{is_edited}/unclear"));
+        fs::set_permissions(folder, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let places = |is_edited: bool| {
+        let mut places = names.map(|name| format!("home/.data/{name}-{is_edited}"));
+        places.sort();
+        places
+    };
+    assert_eq!(found.projects(), places(true));
+    let about = |warning: &reclaim_core::Warning| warning.path.as_ref().map(|path| path.starts_with(&fixture.home));
+    let warned = found.scan.warnings.iter().filter(|warning| about(warning) == Some(true));
+    let mut warned: Vec<_> = warned.filter_map(|warning| warning.path.clone()).collect();
+    warned.sort();
+    assert_eq!(warned, places(false).map(|place| fixture.path(&place)));
+}
+
+/// A program can clone a repository and leave it like that.
+#[test]
+fn a_checkout_without_files_has_no_edits() {
+    let fixture = Fixture::new();
+    fixture.downloaded_repository("home/.data/app");
+    fs::remove_file(fixture.path("home/.data/app/tracked")).unwrap();
+    fs::remove_file(fixture.path("home/.data/app/.git/index")).unwrap();
+    let found = fixture.scan();
+    assert_eq!((found.projects(), found.scan.warnings), (vec![], vec![]));
 }
 
 #[test]
@@ -313,14 +399,8 @@ fn an_index_that_is_no_longer_split_is_read() {
     let names = files.map(|file| file.unwrap().file_name().into_string().unwrap());
     assert_eq!(names.filter(|name| name.starts_with("sharedindex.")).count(), 1);
 
-    // Without an index every file looks removed.
-    fixture.repository("home/.data/no-index", STRANGER);
-    fixture.git("home/.data/no-index", &["remote", "add", "origin", "https://example.com/one.git"]);
-    fixture.git("home/.data/no-index", &["update-index", "--split-index"]);
-    fs::remove_file(fixture.path("home/.data/no-index/.git/index")).unwrap();
-
     let found = fixture.scan();
-    assert_eq!(found.projects(), ["home/.data/no-index", "home/.data/not-split-anymore"]);
+    assert_eq!(found.projects(), ["home/.data/not-split-anymore"]);
     let warnings: Vec<_> = found.scan.warnings.iter().filter_map(|warning| warning.path.as_deref()).collect();
     assert_eq!(warnings, [fixture.path("home/.data/split")]);
 }
@@ -395,21 +475,68 @@ fn what_a_program_or_a_build_left_is_a_large_folder() {
     );
 }
 
+/// Git keeps the history of a submodule in the project around it, unless it was cloned before it was
+/// added.
 #[test]
 fn a_submodule_is_part_of_the_checkout_around_it() {
-    let fixture = Fixture::new();
-    fixture.repository("library", OWNER);
-    fixture.repository("app", OWNER);
-    let library = fixture.path("library").display().to_string();
-    let add = ["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", &library, "inner"];
-    fixture.git("app", &add);
-    fixture.fill("app/inner/file", 1);
-    fixture.fill("app/.git/modules/inner/objects/pack/pack", 2);
-    fixture.cargo_target("app/inner/target", 4);
+    for has_own_history in [false, true] {
+        let fixture = Fixture::new();
+        fixture.repository("app", OWNER);
+        fixture.repository("app/inner", OWNER);
+        // Not a submodule, only a project in the same place.
+        fixture.repository("app/separate", OWNER);
+        fixture.git("app", &["-c", "advice.addEmbeddedRepo=false", "add", "inner"]);
+        let mut history = "app/inner/.git";
+        if !has_own_history {
+            fixture.write("app/.gitmodules", "[submodule \"inner\"]\n\tpath = inner\n\turl = ../inner\n");
+            fixture.git("app", &["submodule", "--quiet", "absorbgitdirs", "inner"]);
+            history = "app/.git/modules/inner";
+        }
+        fixture.repository("app/inner/innermost", OWNER);
+        fixture.git("app/inner", &["-c", "advice.addEmbeddedRepo=false", "add", "innermost"]);
+        fixture.fill("app/inner/file", 1);
+        fixture.fill(&format!("{history}/objects/pack/pack"), 2);
+        fixture.cargo_target("app/inner/target", 4);
+        fixture.fill("app/inner/innermost/file", 8);
 
+        let found = fixture.scan();
+        assert_eq!(found.projects(), ["app", "app/separate"], "{has_own_history}");
+        let sizes = found.sizes("app");
+        if has_own_history {
+            assert_eq!(sizes, ["worktree:app: 11", "build:Rust:app: 4"]);
+        } else {
+            assert_eq!(sizes, ["history: 2", "worktree:app: 9", "build:Rust:app: 4"]);
+        }
+        assert_eq!(found.scan.warnings, []);
+    }
+}
+
+#[test]
+fn a_repository_is_shown_on_its_own_when_git_can_not_say_whether_it_is_a_submodule() {
+    let fixture = Fixture::new();
+    fixture.repository("app", OWNER);
+    fixture.repository("app/inner", OWNER);
+    fixture.git("app", &["update-index", "--split-index"]);
+    let before = fixture.state();
     let found = fixture.scan();
-    assert_eq!(found.projects(), ["app", "library"]);
-    assert_eq!(found.sizes("app"), ["history: 2", "worktree:app: 1", "build:Rust:app: 4"]);
+    assert_eq!(found.projects(), ["app", "app/inner"]);
+    assert_eq!(found.scan.warnings.len(), 1);
+    assert_eq!(found.scan.warnings[0].path, Some(fixture.path("app/inner")));
+    assert_eq!(fixture.state(), before);
+}
+
+/// The copy says that it belongs to a repository, which knows only the original.
+#[test]
+fn build_output_in_a_copy_of_a_worktree_is_not_the_projects() {
+    let fixture = Fixture::new();
+    fixture.repository("app", OWNER);
+    fixture.git("app", &["worktree", "add", "--quiet", "-b", "side", "../side"]);
+    let link = fs::read_to_string(fixture.path("side/.git")).unwrap();
+    fixture.write("app/copy/.git", &link);
+    fixture.fill("app/copy/file", 1);
+    fixture.cargo_target("app/copy/target", 2);
+    fixture.cargo_target("app/target", 4);
+    assert_eq!(fixture.scan().sizes("app"), ["worktree:app: 3", "build:Rust:app: 4"]);
 }
 
 #[test]
@@ -443,6 +570,21 @@ fn a_repository_inside_a_package_cache_belongs_to_the_cache() {
     let found = fixture.scan();
     assert_eq!(found.projects(), [""; 0]);
     assert_eq!(found.sizes("Rust"), ["cache:Cargo: 2"]);
+}
+
+/// Someone moved the cache to where there was space.
+#[test]
+fn a_package_cache_inside_build_output_keeps_its_repositories() {
+    let fixture = Fixture::new();
+    fixture.repository("app", OWNER);
+    fixture.cargo_target("app/target", 1);
+    fixture.repository("app/target/moved/checkouts/library", STRANGER);
+    fixture.fill("app/target/moved/checkouts/library/file", 2);
+    fixture.write("home/.cargo/config", "");
+    std::os::unix::fs::symlink(fixture.path("app/target/moved"), fixture.path("home/.cargo/git")).unwrap();
+    let found = fixture.scan();
+    assert_eq!(found.sizes("Rust"), ["cache:Cargo: 2"]);
+    assert_eq!(found.sizes("app"), ["build:Rust:app: 1"]);
 }
 
 /// Trap 1. Clearing the output would take them along.
@@ -501,6 +643,10 @@ fn scanning_changes_nothing_and_runs_nothing() {
     fixture.git("app", &["worktree", "add", "--quiet", "-b", "side", "../home/.data/side"]);
     fixture.cargo_target("app/target", 1);
     fixture.repository("home/.data/plugin", STRANGER);
+    fixture.write("home/.data/plugin/marked", "first\n");
+    fixture.git("home/.data/plugin", &["add", "marked"]);
+    fixture.git("home/.data/plugin", &["commit", "--quiet", "--message=second"]);
+    fixture.git("home/.data/plugin", &["update-index", "--assume-unchanged", "marked"]);
     fixture.write("home/.data/plugin/.gitattributes", "* filter=loud\n");
     let run = |what: &str| format!("touch {} && cat", fixture.path(what).display());
     for (setting, value) in [

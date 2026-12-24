@@ -138,8 +138,7 @@ fn without_git_the_scan_works_and_says_so_once() {
     let names: Vec<_> = scan["units"].as_array().unwrap().iter().map(|unit| unit["name"].as_str().unwrap()).collect();
     assert!(names.contains(&"visible") && names.len() == 3, "{names:?}");
     let warnings: Vec<_> = scan["warnings"].as_array().unwrap().iter().map(|warning| &warning["message"]).collect();
-    let about_git = |message: &&&Value| !message.as_str().unwrap().starts_with("Files that couldn't be asked");
-    assert_eq!(warnings.iter().filter(about_git).count(), 1, "{warnings:?}");
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
 }
 
 /// Trap 19. macOS doesn't accept such names.

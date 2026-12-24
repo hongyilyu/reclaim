@@ -2,10 +2,12 @@
 //! merged.
 
 mod command;
+mod edits;
 mod repository;
 
 use std::{
     collections::{BTreeMap, HashMap},
+    iter,
     path::{Path, PathBuf},
 };
 
@@ -13,8 +15,9 @@ use rayon::prelude::*;
 use reclaim_core::{Disk, Finding, Kind, Part, Rank, Unit, text};
 
 use crate::language::{TOOL_SIGNS, cache_folders, find_build_output, find_tool_folders, is_tagged_as_cache, signs};
-use command::{GitError, check_git, has_commit_by, has_edits, identities, remotes};
-use repository::{Repository, find_repositories};
+use command::{GitError, any, check_git, has_commit_by, has_submodule, identities, remotes};
+use edits::has_edits;
+use repository::{Repository, checkout_around, find_repositories};
 
 pub(crate) struct GitProjects;
 
@@ -40,17 +43,35 @@ impl Kind for GitProjects {
         // Cargo keeps repositories in its cache, and they can hold commits by the user.
         let caches = cache_folders(disk);
         let is_cached = |repository: &Repository| caches.iter().any(|cache| repository.git_folder.starts_with(cache));
-        let (mut projects, others): (Vec<_>, Vec<_>) =
-            find_repositories(disk).into_par_iter().partition(|repository| {
-                !disk.is_cancelled() && !is_cached(repository) && is_project(repository, identities.as_deref(), disk)
-            });
+        let (found, mut submodules) = find_repositories(disk);
+        let (added, repositories): (Vec<_>, Vec<_>) = found
+            .into_par_iter()
+            .partition(|repository| identities.is_some() && !disk.is_cancelled() && is_submodule(repository, disk));
+        submodules
+            .extend(added.iter().flat_map(|repository| &repository.checkouts).map(|checkout| checkout.path.clone()));
+        let (mut projects, others): (Vec<_>, Vec<_>) = repositories.into_par_iter().partition(|repository| {
+            !disk.is_cancelled() && !is_cached(repository) && is_project(repository, identities.as_deref(), disk)
+        });
 
-        divide_checkouts(&mut projects, &others, disk);
+        divide_checkouts(&mut projects, &others, submodules, disk);
         // What is in no project can be a large folder, and its name is the one from outside.
         let repositories = others.iter().flat_map(Repository::folders);
         repositories.chain(find_tool_folders(disk)).for_each(|folder| disk.keep_whole(folder.to_path_buf()));
         projects.into_iter().map(unit).collect()
     }
+}
+
+/// Whether the checkout around a repository has it as a submodule. Those that Git cloned itself keep
+/// their history in the project around them, and are found without asking.
+fn is_submodule(repository: &Repository, disk: &Disk) -> bool {
+    let Some((around, path)) = checkout_around(repository, disk) else { return false };
+    has_submodule(&around, path).unwrap_or_else(|error| {
+        disk.warn(
+            Some(path),
+            &format!("Git can't say whether this is a submodule, so it counts as a repository of its own: {error}"),
+        );
+        false
+    })
 }
 
 /// Decision 31. A repository in a hidden folder or in a cache is most likely a program's own. Without
@@ -69,13 +90,8 @@ fn is_project(repository: &Repository, identities: Option<&[String]>, disk: &Dis
         if !remotes.is_empty() && !on_a_network {
             return Ok(false);
         }
-        // One proof is enough, and what Git can't say about the other doesn't change that.
-        let committed = has_commit_by(repository, identities);
-        if matches!(committed, Ok(true)) || !on_a_network {
-            return committed;
-        }
-        let edited = has_edits(repository);
-        if matches!(edited, Ok(true)) { edited } else { committed.and(edited) }
+        let committed = iter::once_with(|| has_commit_by(repository, identities));
+        any(committed.chain(iter::once_with(|| Ok(on_a_network && has_edits(repository)?))))
     };
     holds_own_work().unwrap_or_else(|error: GitError| {
         disk.warn(
@@ -93,19 +109,20 @@ fn is_on_this_disk(url: &str) -> bool {
 
 /// Decides what the projects' checkouts own, and what of that is build output. A repository that is no
 /// project claims nothing, so it belongs to the checkout around it (40). Build output is a part of its
-/// own, but nothing with a `.git` entry is, because clearing the output would take it along.
+/// own, but nothing with a `.git` entry is, because clearing the output would take it along. A submodule
+/// is like any other folder of its checkout, so it can have build output.
 ///
 /// If such repositories should be nobody's instead, as 31 alone would have it, this is the place: set
 /// apart what is [`Place::Foreign`] with a checkout around it.
-fn divide_checkouts(projects: &mut [Repository], others: &[Repository], disk: &Disk) {
+fn divide_checkouts(projects: &mut [Repository], others: &[Repository], submodules: Vec<PathBuf>, disk: &Disk) {
     enum Place {
         BuildOutput(&'static str),
-        /// A submodule, or a worktree whose repository is gone or in a cache.
-        DotGit,
-        /// A repository that is no project.
+        /// A repository that is no project, a copy of a worktree, or a worktree whose repository is gone.
         Foreign,
+        Submodule,
         /// Of a project.
         GitFolder,
+        Cache,
         /// By the numbers of the project and the checkout.
         Checkout(usize, usize),
     }
@@ -113,9 +130,11 @@ fn divide_checkouts(projects: &mut [Repository], others: &[Repository], disk: &D
     let mut places: BTreeMap<PathBuf, Place> = BTreeMap::new();
     places.extend(find_build_output(disk).into_iter().map(|(folder, language)| (folder, Place::BuildOutput(language))));
     let dot_gits = disk.named(".git").iter().filter_map(|dot_git| dot_git.parent());
-    places.extend(dot_gits.map(|folder| (folder.to_path_buf(), Place::DotGit)));
-    places.extend(others.iter().flat_map(Repository::folders).map(|folder| (folder.to_path_buf(), Place::Foreign)));
+    let foreign = dot_gits.chain(others.iter().flat_map(Repository::folders));
+    places.extend(foreign.map(|folder| (folder.to_path_buf(), Place::Foreign)));
+    places.extend(submodules.into_iter().map(|folder| (folder, Place::Submodule)));
     places.extend(projects.iter().map(|project| (project.git_folder.clone(), Place::GitFolder)));
+    places.extend(cache_folders(disk).into_iter().map(|folder| (folder, Place::Cache)));
     for (project_at, project) in projects.iter().enumerate() {
         for (checkout_at, checkout) in project.checkouts.iter().enumerate() {
             places.insert(checkout.path.clone(), Place::Checkout(project_at, checkout_at));
@@ -127,7 +146,7 @@ fn divide_checkouts(projects: &mut [Repository], others: &[Repository], disk: &D
         Checkout(usize, usize),
         /// Of this checkout.
         BuildOutput(usize, usize),
-        /// Build output in here isn't the project's.
+        /// Nothing in here is the project's build output, or needs a claim of its own.
         Boundary,
     }
     let mut known: HashMap<PathBuf, Around> = HashMap::new();
@@ -136,17 +155,17 @@ fn divide_checkouts(projects: &mut [Repository], others: &[Repository], disk: &D
         let around = folder.ancestors().skip(1).find_map(|folder| known.get(folder)).copied();
         let place = match (place, around) {
             (Place::Checkout(project, checkout), _) => Around::Checkout(project, checkout),
-            (Place::Foreign | Place::DotGit, Some(Around::BuildOutput(project, checkout))) => {
+            (Place::Foreign | Place::Submodule, Some(Around::BuildOutput(project, checkout))) => {
                 projects[project].checkouts[checkout].inside_build_output.push(folder.clone());
                 Around::Boundary
             }
-            (Place::GitFolder | Place::Foreign, _) => Around::Boundary,
+            (Place::Foreign | Place::GitFolder | Place::Cache, _) => Around::Boundary,
             (Place::BuildOutput(language), Some(Around::Checkout(project, checkout))) => {
                 let build_output = &mut projects[project].checkouts[checkout].build_output;
                 build_output.entry(language).or_default().push(folder.clone());
                 Around::BuildOutput(project, checkout)
             }
-            (Place::BuildOutput(_) | Place::DotGit, _) => continue,
+            (Place::BuildOutput(_) | Place::Submodule, _) => continue,
         };
         known.insert(folder, place);
     }

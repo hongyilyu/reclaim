@@ -45,7 +45,9 @@ pub struct Scan {
     pub held: Vec<Held>,
     /// What couldn't be read, so its size is unknown.
     pub unreadable: Vec<Unreadable>,
-    /// What else the user should know.
+    /// Files that may share bytes with others, and nothing can tell. They count in full.
+    pub unasked: Unasked,
+    /// What the kinds couldn't find out.
     pub warnings: Vec<Warning>,
 }
 
@@ -116,6 +118,16 @@ pub struct Unreadable {
     pub reason: String,
 }
 
+/// Files the scan couldn't open to ask which bytes they share.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Unasked {
+    /// How many there are.
+    pub files: u64,
+    /// What they take together. At most this much is counted twice, and then [`Scan::remainder`] is too
+    /// small by the same amount.
+    pub bytes: u64,
+}
+
 /// What clearing a selection frees.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Freed {
@@ -160,7 +172,14 @@ impl Scan {
     /// is outside the scanned folder.
     #[must_use]
     pub fn remainder(&self) -> u64 {
-        self.space.size.saturating_sub(self.space.free).saturating_sub(self.counted())
+        self.used().saturating_sub(self.counted())
+    }
+
+    /// How much more the rows add up to than the disk has. It is nothing unless bytes were counted
+    /// twice, or files changed during the scan.
+    #[must_use]
+    pub fn excess(&self) -> u64 {
+        self.counted().saturating_sub(self.used())
     }
 
     /// What clearing all of these together frees. This is not the sum of clearing each alone.
@@ -179,6 +198,10 @@ impl Scan {
             }
         }
         freed
+    }
+
+    fn used(&self) -> u64 {
+        self.space.size.saturating_sub(self.space.free)
     }
 
     fn counted(&self) -> u64 {
@@ -235,7 +258,7 @@ pub fn scan(kinds: &[&dyn Kind], options: &Options, progress: &Arc<Progress>) ->
     let large_folders: Vec<_> = measured.large_folders.into_iter().enumerate().map(large_folder).collect();
     let first_file = parts + large_folders.len();
     let large_file = |(at, path)| LargeFile { path, holder: first_file + at };
-    let mut scan = Scan {
+    Ok(Scan {
         root: tree.root.clone(),
         is_whole_disk: options.folder.is_none(),
         space: space_of(&tree.root)?,
@@ -248,21 +271,9 @@ pub fn scan(kinds: &[&dyn Kind], options: &Options, progress: &Arc<Progress>) ->
             .into_iter()
             .map(|(path, reason)| Unreadable { path, reason: reason.to_string() })
             .collect(),
+        unasked: measured.unasked,
         warnings: disk.warnings.into_inner().unwrap_or_else(PoisonError::into_inner),
-    };
-    if measured.unasked > 0 {
-        let files = measured.unasked;
-        let message =
-            format!("Files that couldn't be asked which space they share: {files}. They are counted in full.");
-        scan.warnings.push(Warning { path: None, message });
-    }
-    let used = scan.space.size.saturating_sub(scan.space.free);
-    if scan.counted() > used {
-        let message = "The files add up to more than the disk says is used, so the rows add up to more than its size. \
-                       Files changed during the scan, or some of them share space in a way the scan can't see.";
-        scan.warnings.push(Warning { path: None, message: message.to_owned() });
-    }
-    Ok(scan)
+    })
 }
 
 /// Settles who gets each folder and numbers the parts. When several parts claim the same folder, the

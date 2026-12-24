@@ -175,7 +175,24 @@ fn a_third_copy_that_can_not_be_opened_is_never_ignored() {
     let without_the_third = frees(&scan, &["a", "b"]);
     assert_eq!((without_the_third.at_least / MIB, without_the_third.at_most / MIB), (0, 4));
     assert_eq!(frees(&scan, &["c"]).at_least / MIB, 0);
-    assert!(scan.warnings.iter().any(|warning| warning.message.contains("share: 1.")));
+
+    // It may as well hold bytes of its own, so it counts in full, and the scan says how far it can be off.
+    let bytes = fs::symlink_metadata(root.join("c/file")).unwrap().blocks() * 512;
+    assert_eq!((size(&scan, "a") / MIB, size(&scan, "b"), size(&scan, "c")), (4, 0, bytes));
+    assert_eq!(scan.unasked, reclaim_core::Unasked { files: 1, bytes });
+}
+
+/// No file shares bytes in memory, so nothing has to be asked.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_disk_that_can_not_share_bytes_leaves_no_doubt() {
+    let root = tempfile::tempdir_in("/dev/shm").unwrap();
+    let root = root.path();
+    write(&root.join("a/file"), MIB);
+    fs::set_permissions(root.join("a/file"), fs::Permissions::from_mode(0o000)).unwrap();
+    let scan = scan_with(root, vec![("a", Rank::Project, vec![root.join("a")])]);
+    assert_eq!(frees(&scan, &["a"]), exactly(size(&scan, "a")));
+    assert_eq!(scan.unasked, reclaim_core::Unasked::default());
 }
 
 /// macOS doesn't say whether a clone still has a partner, so there the first answer is "up to".
