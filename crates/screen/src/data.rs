@@ -8,8 +8,9 @@
 //!
 //! - Keys are unique: no two sections have the same, no two units of a section, and no two parts of a unit. They don't
 //!   contain the character with the number 0.
-//! - No size is bigger than [`BIGGEST`], a plan has at least one step, and a run has one progress for each of them. The
-//!   screen checks this where the data comes in, so that a mistake somewhere else can't stop it.
+//! - No size is bigger than [`BIGGEST`], and all sizes of a disk together fit into 64 bits. A plan has at least one
+//!   step, and a run has one progress for each of them. The screen checks this where the data comes in, so that a
+//!   mistake somewhere else can't stop it.
 //! - A selection without parts is for a whole large folder. There is no recovery file for one, so the screen drops one
 //!   that comes with its plan.
 

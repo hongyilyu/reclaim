@@ -216,14 +216,18 @@ impl Shown {
     }
 }
 
-/// Makes sizes that can't be true small enough to add up, see [`crate::data`].
+/// Makes sizes that can't be true small enough to add up, see [`crate::data`]. After this, no sum of them is too big.
 fn limit(disk: &mut Disk) {
-    let cut = |size: &mut u64| *size = BIGGEST.min(*size);
+    let mut left = u64::MAX;
+    let mut cut = |size: &mut u64| {
+        *size = (*size).min(BIGGEST).min(left);
+        left -= *size;
+    };
     cut(&mut disk.size);
     cut(&mut disk.free);
     for unit in disk.sections.iter_mut().flat_map(|section| &mut section.units) {
         match &mut unit.contents {
-            Contents::Parts(parts) => parts.iter_mut().filter_map(|part| part.size.as_mut()).for_each(cut),
+            Contents::Parts(parts) => parts.iter_mut().filter_map(|part| part.size.as_mut()).for_each(&mut cut),
             Contents::File { size, .. } | Contents::Folder { size, .. } | Contents::SmallFiles { size } => cut(size),
         }
     }
@@ -384,6 +388,18 @@ pub(crate) mod tests {
         let shown = Shown::new(disk(1_000, u64::MAX, &[&[u64::MAX, u64::MAX, 1]]));
         assert_eq!((shown.used(), shown.total), (2 * BIGGEST + 1, 3 * BIGGEST + 1));
         assert_eq!(shown.disk.warnings.len(), 1);
+    }
+
+    #[test]
+    fn no_sum_is_too_big_however_many_sizes_there_are() {
+        // Each size is allowed, and together they need 65 bits.
+        let units = [BIGGEST; 1 << 14];
+        let shown = Shown::new(disk(BIGGEST, 0, &[&units]));
+        assert_eq!((shown.used(), shown.total), (u64::MAX - BIGGEST, u64::MAX - BIGGEST));
+        assert_eq!(shown.disk.warnings.len(), 1);
+        let mut parts = disk(BIGGEST, 0, &[&[0]]);
+        parts.sections[0].units[0].contents = Contents::Parts(vec![part("", BIGGEST, None); units.len()]);
+        assert_eq!(Shown::new(parts).used(), u64::MAX - BIGGEST);
     }
 
     #[test]
