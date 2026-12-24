@@ -10,6 +10,8 @@ Each milestone ends with something the owner can run. The main thread may split 
 | 4 | Applications | 1 | done |
 | 5 | Cleaning up | 2, 3 | not started |
 
+The order is 1, then 2 and 4, then 3, then the ring screen, then 5. Milestones 2 and 4 can be built beside each other, because they are separate kinds. The ring screen was built on its own, and it replaces the plain list.
+
 Decision numbers refer to [decisions.md](decisions.md), and trap numbers to [known-traps.md](known-traps.md).
 
 ## 1. Sizes and ownership
