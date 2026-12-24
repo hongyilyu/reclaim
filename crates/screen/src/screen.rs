@@ -41,6 +41,8 @@ pub struct Screen {
     pub(crate) state: State,
     pub(crate) view: View,
     news: News,
+    /// Of the button that starts and stops a scan.
+    scan_focus: FocusHandle,
     appearance: Appearance,
 
     pub(crate) ring: Ring,
@@ -128,6 +130,7 @@ impl Screen {
             state: State::new(),
             view,
             news,
+            scan_focus: cx.focus_handle().tab_stop(true),
             appearance: Appearance::default(),
             ring: Ring::new(now),
             labels: Labels::default(),
@@ -714,6 +717,7 @@ impl Render for Screen {
         let panel = self.panel(&theme, window, cx);
         let title = self.title(&theme, window, cx);
         let tip = self.tip(&theme, window, cx);
+        let bar = self.bar_height(window);
         div()
             .id("screen")
             .track_focus(&self.focus)
@@ -734,13 +738,13 @@ impl Render for Screen {
                     .top_0()
                     .left_0()
                     .right_0()
-                    .bottom(px(self.bar_height(window)))
+                    .bottom(px(bar))
                     .overflow_hidden()
                     .child(title)
                     .children(stage)
                     .children(panel),
             )
-            .child(news::bar(&self.news, &theme, cx))
+            .child(news::bar(&self.news, bar, &self.scan_focus, &theme, cx))
             .children(tip)
     }
 }

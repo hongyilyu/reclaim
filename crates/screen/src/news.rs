@@ -1,8 +1,8 @@
 //! What the app says about its scans: a bar at the bottom of the screen, and the whole window until there is a disk.
 
 use gpui_kit::{
-    Context, EventEmitter, FontWeight, IntoElement, Render, Role, SharedString, TextRun, Window, div, prelude::*, px,
-    relative,
+    App, Context, EventEmitter, FocusHandle, FontWeight, IntoElement, Render, Role, SharedString, TextRun, Window, div,
+    prelude::*, px, relative,
 };
 
 use crate::{
@@ -43,8 +43,14 @@ pub(crate) fn height(news: &News, width: f32, window: &Window) -> f32 {
     BAR + if problems > 0 { problems as f32 * LINE + BELOW } else { 0. }
 }
 
-/// The bar. Its first line says which scan this is and how far a new one is, and the others what went wrong.
-pub(crate) fn bar<V: EventEmitter<Event>>(news: &News, theme: &Theme, cx: &Context<V>) -> impl IntoElement + use<V> {
+/// The bar, with the height that [`height`] says. Its first line says which scan this is and how far a new one is, and the others what went wrong.
+pub(crate) fn bar<V: EventEmitter<Event>>(
+    news: &News,
+    height: f32,
+    focus: &FocusHandle,
+    theme: &Theme,
+    cx: &Context<V>,
+) -> impl IntoElement + use<V> {
     let about = text::message(&news.about);
     let scanning = news.scanning.as_ref().map(|scanning| text::message(scanning));
     let first = div()
@@ -56,16 +62,27 @@ pub(crate) fn bar<V: EventEmitter<Event>>(news: &News, theme: &Theme, cx: &Conte
         .child(
             div().flex_1().min_w_0().flex().justify_end().children(scanning.map(|text| div().truncate().child(text))),
         )
-        .child(scan_button(news, theme, cx).rounded(px(4.)).child(widgets::underlined(name_of_button(news).into())));
-    div().absolute().left_0().right_0().bottom_0().bg(theme.ground).border_t_1().border_color(theme.line).child(
-        widgets::told("news", Role::Status, says(news))
-            .px(px(BESIDE))
-            .text_size(px(FONT_SIZE))
-            .line_height(px(LINE))
-            .text_color(theme.ink2)
-            .child(first)
-            .children(problems(news, theme)),
-    )
+        .child(
+            scan_button(news, focus, theme, cx).rounded(px(4.)).child(widgets::underlined(name_of_button(news).into())),
+        );
+    div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .bottom_0()
+        .h(px(height))
+        .bg(theme.ground)
+        .border_t_1()
+        .border_color(theme.line)
+        .child(
+            widgets::told("news", Role::Status, says(news))
+                .px(px(BESIDE))
+                .text_size(px(FONT_SIZE))
+                .line_height(px(LINE))
+                .text_color(theme.ink2)
+                .child(first)
+                .children(problems(news, theme)),
+        )
 }
 
 /// Everything there is to say, for screen readers.
@@ -87,15 +104,18 @@ fn name_of_button(news: &News) -> &'static str {
 }
 
 /// The button that starts a scan, or stops the one that runs. It is the same one, so it keeps the keyboard.
-fn scan_button<V: EventEmitter<Event>>(news: &News, theme: &Theme, cx: &Context<V>) -> Control {
+fn scan_button<V: EventEmitter<Event>>(news: &News, focus: &FocusHandle, theme: &Theme, cx: &Context<V>) -> Control {
     let is_running = news.scanning.is_some();
-    let button = widgets::button("scan", name_of_button(news), theme).flex_none().text_color(theme.ink);
+    let button = widgets::control("scan", Role::Button, name_of_button(news), theme).track_focus(focus);
+    let button = button.flex_none().text_color(theme.ink);
     button.on_press(cx, move |_, _, cx| cx.emit(if is_running { Event::Stop } else { Event::Scan }))
 }
 
 /// What the window shows until there is a disk: how far the first scan is, or why there is nothing to show.
 pub struct Start {
     news: Option<News>,
+    /// Of the button.
+    focus: FocusHandle,
 }
 
 impl EventEmitter<Event> for Start {}
@@ -103,8 +123,8 @@ impl EventEmitter<Event> for Start {}
 impl Start {
     /// Without news the window stays empty, for the moment in which the app looks for an older scan.
     #[must_use]
-    pub fn new(news: Option<News>) -> Self {
-        Self { news }
+    pub fn new(news: Option<News>, cx: &App) -> Self {
+        Self { news, focus: cx.focus_handle().tab_stop(true) }
     }
 
     /// Shows something newer.
@@ -119,7 +139,7 @@ impl Start {
         let is_running = news.scanning.is_some();
         let promise = "The first scan takes the longest, up to a few minutes. It only reads, and changes nothing on the \
                        disk.";
-        let button = scan_button(news, theme, cx).px(px(14.)).py(px(7.)).rounded(px(9.)).bg(theme.hover);
+        let button = scan_button(news, &self.focus, theme, cx).px(px(14.)).py(px(7.)).rounded(px(9.)).bg(theme.hover);
         let about = text::message(&news.about);
         let small = || div().text_size(px(FONT_SIZE)).text_color(theme.ink2);
         div()

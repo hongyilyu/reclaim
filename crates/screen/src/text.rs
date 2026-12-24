@@ -6,11 +6,13 @@ use gpui_kit::SharedString;
 
 use crate::data::{Freed, Noun};
 
-/// A size such as "187 GB". Units are powers of 1,000, because that is how disks are sold and how both systems count.
-pub(crate) fn size(bytes: u64) -> String {
+/// A size such as "187 GB", as it is written everywhere on the screen. Units are powers of 1,000, because that is how
+/// disks are sold and how both systems count.
+#[must_use]
+pub fn size(bytes: u64) -> String {
     let mut value = bytes as f64;
     let mut unit = "B";
-    for next in ["KB", "MB", "GB", "TB", "PB"] {
+    for next in ["kB", "MB", "GB", "TB", "PB"] {
         // What rounds to 1,000 of one unit is written as 1.0 of the next.
         if value < 999.5 {
             break;
@@ -19,7 +21,7 @@ pub(crate) fn size(bytes: u64) -> String {
         unit = next;
     }
     let decimals = match unit {
-        "B" | "KB" => 0,
+        "B" | "kB" => 0,
         "MB" => usize::from(value < 9.5),
         _ => usize::from(value < 99.5),
     };
@@ -124,7 +126,14 @@ pub(crate) fn path(path: &Path, home: &Path) -> SharedString {
         }
         shown
     });
-    format!("{start}{}", names.collect::<Vec<_>>().join("/")).into()
+    let path = format!("{start}{}", names.collect::<Vec<_>>().join("/"));
+    // Text goes in the direction of its first letter, and a path always starts at the left.
+    if path.chars().any(is_from_the_right) { format!("\u{200e}{path}").into() } else { path.into() }
+}
+
+/// Whether a character is from a script that goes from right to left.
+fn is_from_the_right(c: char) -> bool {
+    matches!(c, '\u{590}'..='\u{8ff}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{feff}' | '\u{10800}'..='\u{10fff}' | '\u{1e800}'..='\u{1efff}')
 }
 
 /// Adds a character, or its number if it would do something else than show itself.
@@ -158,7 +167,7 @@ mod tests {
         let cases = [
             (0, "0 B"),
             (999, "999 B"),
-            (1_000, "1 KB"),
+            (1_000, "1 kB"),
             (9_400_000, "9.4 MB"),
             (31_400_000, "31 MB"),
             (999_600_000, "1.0 GB"),
@@ -221,6 +230,16 @@ mod tests {
         assert_eq!(shown(b"/tmp/a\xffb"), r"/tmp/a\xFFb");
         assert_eq!(shown(b"/tmp/a\xfeb"), r"/tmp/a\xFEb");
         assert_eq!(shown(br"/tmp/a\xFFb"), r"/tmp/a\u{5c}xFFb");
+    }
+
+    #[test]
+    fn a_path_starts_at_the_left_in_every_script() {
+        let shown = |of: &str| path(Path::new(of), Path::new("/home/me"));
+        assert_eq!(shown("/home/me/مشروع/.git"), "\u{200e}~/مشروع/.git");
+        assert_eq!(shown("/home/me/שלום"), "\u{200e}~/שלום");
+        assert_eq!(shown("/home/me/项目"), "~/项目");
+        // This mark in a name is still written as its number.
+        assert_eq!(shown("/home/me/\u{200e}a"), "~/\\u{200e}a");
     }
 
     #[test]

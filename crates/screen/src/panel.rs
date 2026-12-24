@@ -171,14 +171,14 @@ impl Screen {
                     .text_ellipsis()
                     .child(name),
             )
-            .child(
+            .children((!about.is_empty()).then(|| {
                 widgets::told("about", self.role(Which::Page, Role::Note), about.clone())
                     .mt(px(5.))
                     .text_color(theme.ink2)
                     .line_clamp(lines)
                     .text_ellipsis()
-                    .child(about),
-            )
+                    .child(about)
+            }))
             .children(self.notice(theme).map(|notice| notice.line_clamp(lines).text_ellipsis()))
             .into_any_element()
     }

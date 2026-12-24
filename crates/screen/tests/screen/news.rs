@@ -8,7 +8,7 @@ fn running(how_far: &str) -> News {
     News { about: "Scanned yesterday".into(), scanning: Some(how_far.to_owned().into()), problems: Vec::new() }
 }
 
-/// A path that takes three lines in the smallest window.
+/// A path that takes four lines in the smallest window.
 fn problem() -> String {
     format!("The scan didn't work: /{}: No such file or directory.", "very-long/".repeat(20))
 }
@@ -40,9 +40,10 @@ fn a_problem_covers_nothing_however_long_it_is(cx: &mut TestAppContext) {
         let before = test.see(main).bounds();
         test.tell(News { problems: vec![problem().into(), "This scan isn't saved.".into()], ..News::default() });
         let (news, after) = (test.starting("The scan didn't work: /very-long/").bounds(), test.see(main).bounds());
-        // One line for the button, three and one for the problems.
-        assert!(after.bottom() <= news.top() && news.size.height >= px(33. + 4. * 19.), "{after:?} and {news:?}");
-        assert!(news.bottom() <= px(600.) && after.bottom() < before.bottom());
+        // One line for the button, four and one for the problems, and nothing between the bar and what is above it.
+        assert_eq!(news.size.height, px(33. + 5. * 19.));
+        assert!(after.bottom() + px(1.) == news.top() && news.bottom() < px(600.), "{after:?} and {news:?}");
+        assert!(after.bottom() < before.bottom());
         // With an opened unit it stays the same.
         test.click("lantern, 187 GB");
         let list = test.see("Contents").bounds();
@@ -63,7 +64,7 @@ fn the_window_says_what_happens_before_there_is_a_disk(cx: &mut TestAppContext) 
     let events = Rc::new(RefCell::new(Vec::new()));
     let mut opened = None;
     let window = cx.open_window(SMALLEST, |window, cx| {
-        let start = cx.new(|_| Start::new(None));
+        let start = cx.new(|cx| Start::new(None, cx));
         let seen = events.clone();
         cx.subscribe(&start, move |_: &mut Root, _, event: &Event, _| seen.borrow_mut().push(event.clone())).detach();
         opened = Some(start.clone());
