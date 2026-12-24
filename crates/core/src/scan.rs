@@ -6,6 +6,8 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 
+use serde::{Deserialize, Serialize};
+
 use crate::{
     Disk, Error, Frees, Held, Holder, Kind, Progress, Rank, Unit, Warning, Words,
     measure::{Claim, Claims, Plan, measure},
@@ -25,10 +27,11 @@ pub struct Options {
 }
 
 /// What takes the space on a disk. It is plain data, and everything it can answer comes from its
-/// fields, so a saved scan answers the same questions.
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// fields, so a saved scan answers the same questions. After reading one, use [`Scan::find_kinds`].
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Scan {
     /// The folder that was scanned, without symbolic links in its path.
+    #[serde(with = "crate::saved")]
     pub root: PathBuf,
     /// Whether that was a whole disk.
     pub is_whole_disk: bool,
@@ -52,13 +55,15 @@ pub struct Scan {
 }
 
 /// A unit, the kind that found it, and the numbers of its parts.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct FoundUnit {
     /// [`Kind::name`] of the kind that found it.
     pub kind: String,
-    /// [`Kind::words`] of that kind.
+    /// [`Kind::words`] of that kind. They belong to the program and aren't saved, like the next one.
+    #[serde(skip)]
     pub words: Words,
     /// [`Kind::can_be_cleared`] of that kind.
+    #[serde(skip)]
     pub can_be_cleared: bool,
     /// The unit as its kind described it, without parts that claim nothing on the scanned disk.
     pub unit: Unit,
@@ -67,13 +72,6 @@ pub struct FoundUnit {
 }
 
 impl FoundUnit {
-    /// A unit that this kind found, whose first part has the number `first`.
-    #[must_use]
-    pub fn new(kind: &dyn Kind, unit: Unit, first: Holder) -> Self {
-        let (words, can_be_cleared) = (kind.words(), kind.can_be_cleared());
-        Self { kind: kind.name().to_owned(), words, can_be_cleared, unit, first }
-    }
-
     /// The numbers of its parts, in order.
     #[must_use]
     pub fn holders(&self) -> Range<Holder> {
@@ -89,11 +87,12 @@ impl FoundUnit {
 
 /// A folder that no part claims and that is large. It owns everything in it that nothing else does. A
 /// project inside it isn't part of it, and with one inside, large files aren't either.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct LargeFolder {
     /// Identifies it, and stays the same between scans.
     pub key: String,
     /// Where it is.
+    #[serde(with = "crate::saved")]
     pub path: PathBuf,
     /// Its number.
     pub holder: Holder,
@@ -103,9 +102,10 @@ pub struct LargeFolder {
 }
 
 /// A large single file, such as a video.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct LargeFile {
     /// Where it is. A file with several names has the first by path here.
+    #[serde(with = "crate::saved")]
     pub path: PathBuf,
     /// Its number.
     pub holder: Holder,
@@ -115,7 +115,7 @@ pub struct LargeFile {
 pub const BIGGEST: u64 = 1 << 50;
 
 /// The size of a disk. Neither number is bigger than [`BIGGEST`].
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Space {
     /// All of it.
     pub size: u64,
@@ -134,16 +134,17 @@ impl Space {
 }
 
 /// A folder the scan couldn't read, or couldn't read all of.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Unreadable {
     /// The folder.
+    #[serde(with = "crate::saved")]
     pub path: PathBuf,
     /// Why not.
     pub reason: String,
 }
 
 /// Files the scan couldn't check for bytes they share, mostly because it couldn't open them.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Unasked {
     /// How many there are.
     pub files: u64,
@@ -224,6 +225,19 @@ impl Scan {
         freed
     }
 
+    /// Gives each unit the words of its kind again, which aren't saved with a scan.
+    ///
+    /// # Errors
+    ///
+    /// Fails with the name of a kind that isn't in `kinds`.
+    pub fn find_kinds(mut self, kinds: &[&dyn Kind]) -> Result<Self, String> {
+        for found in &mut self.units {
+            let kind = kinds.iter().find(|kind| kind.name() == found.kind).ok_or_else(|| found.kind.clone())?;
+            (found.words, found.can_be_cleared) = (kind.words(), kind.can_be_cleared());
+        }
+        Ok(self)
+    }
+
     fn used(&self) -> u64 {
         self.space.size.saturating_sub(self.space.free)
     }
@@ -262,7 +276,13 @@ pub fn scan(kinds: &[&dyn Kind], options: &Options, progress: &Arc<Progress>) ->
         progress.check()?;
         let mut units = disk.doing(&format!("Looking at: {}", kind.name()), || kind.find(&disk));
         units.sort_by(|a, b| a.key.cmp(&b.key));
-        found.extend(units.into_iter().map(|unit| FoundUnit::new(*kind, unit, 0)));
+        found.extend(units.into_iter().map(|unit| FoundUnit {
+            kind: kind.name().to_owned(),
+            words: kind.words(),
+            can_be_cleared: kind.can_be_cleared(),
+            unit,
+            first: 0,
+        }));
     }
     progress.check()?;
 

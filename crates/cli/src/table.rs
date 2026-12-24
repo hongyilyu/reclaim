@@ -4,7 +4,7 @@ use std::{
     time::SystemTime,
 };
 
-use reclaim_core::{Finding, FoundUnit, Freed, Holder, Part, Scan, text};
+use reclaim_core::{Finding, FoundUnit, Freed, Holder, Part, Round, Scan, amount, text};
 
 pub(crate) fn write(output: &mut String, scan: &Scan, with_parts: bool, selection: Option<Freed>) -> fmt::Result {
     let sizes = scan.sizes();
@@ -13,8 +13,8 @@ pub(crate) fn write(output: &mut String, scan: &Scan, with_parts: bool, selectio
     for found in &scan.units {
         let size = found.size(&sizes);
         let frees = |holders: &[Holder]| if found.can_be_cleared { frees(holders) } else { String::new() };
-        let place = found.unit.place.as_deref().map(|place| format!("  {}", text(place))).unwrap_or_default();
-        let name = format!("{}  {}{place}", capitalized(&found.words.unit.one), found.unit.name);
+        let place = found.unit.place.as_deref().map_or_else(|| found.kind.clone(), text);
+        let name = format!("{}  {place}", found.unit.name);
         let mut lines = row(size, &frees(&found.holders().collect::<Vec<_>>()), &name);
         if with_parts {
             for (holder, part) in found.holders().zip(&found.unit.parts) {
@@ -78,9 +78,9 @@ pub(crate) fn write(output: &mut String, scan: &Scan, with_parts: bool, selectio
         }
     }
     if scan.unasked.files > 0 {
-        let (files, amount) = (scan.unasked.files, at_most(scan.unasked.bytes));
+        let (files, bytes) = (scan.unasked.files, at_most(scan.unasked.bytes));
         writeln!(output, "\nFiles that couldn't be checked for space they share with others: {files}")?;
-        writeln!(output, "They are counted in full. Up to {amount} may be counted twice, and the space that")?;
+        writeln!(output, "They are counted in full. Up to {bytes} may be counted twice, and the space that")?;
         writeln!(output, "couldn't be read may be larger than shown by up to as much.")?;
     }
     if !scan.warnings.is_empty() {
@@ -132,18 +132,13 @@ fn meanings(units: &[FoundUnit]) -> String {
                 Finding::YourCall(_) => found.words.your_call,
                 Finding::GrowsBack => found.words.grows_back_when,
             };
-            let line = format!("{}, {}: {meaning}\n", capitalized(&found.words.unit.many), label(finding));
+            let line = format!("{}, {}: {meaning}\n", found.kind, label(finding));
             if !lines.contains(&line) {
                 lines.push(line);
             }
         }
     }
     format!("\n{}", lines.concat())
-}
-
-fn capitalized(word: &str) -> String {
-    let mut characters = word.chars();
-    characters.next().map(|first| first.to_uppercase().chain(characters).collect()).unwrap_or_default()
 }
 
 /// How long ago something was. A clock that is wrong can put it in the future, and that counts as today.
@@ -161,32 +156,17 @@ fn freed(freed: Freed) -> String {
     } else if freed.at_least == 0 {
         format!("up to {}", at_most(freed.at_most))
     } else {
-        // Rounded down, because this is a promise.
-        format!("{}, up to {}", rounded(freed.at_least, |bytes, step| bytes / step), at_most(freed.at_most))
+        format!("{}, up to {}", amount(freed.at_least, Round::Down), at_most(freed.at_most))
     }
 }
 
 fn bytes(bytes: u64) -> String {
-    rounded(bytes, |bytes, step| (bytes + step / 2) / step)
+    amount(bytes, Round::Nearest)
 }
 
 /// Rounded up, because this is a limit.
 fn at_most(bytes: u64) -> String {
-    rounded(bytes, u64::div_ceil)
-}
-
-/// In powers of 1000, as disks are sold and as macOS shows them. Stops at GB, so the rows visibly add
-/// up to the size of the disk. `round` says how many steps, which are tenths of the unit, the bytes are.
-fn rounded(bytes: u64, round: impl Fn(u64, u64) -> u64) -> String {
-    if bytes < 1000 {
-        return format!("{bytes} B");
-    }
-    let tenths = |step| round(bytes, step);
-    let (tenths, unit) = [(tenths(100), "kB"), (tenths(100_000), "MB")]
-        .into_iter()
-        .find(|(tenths, _)| *tenths < 10_000)
-        .unwrap_or((tenths(100_000_000), "GB"));
-    format!("{}.{} {unit}", tenths / 10, tenths % 10)
+    amount(bytes, Round::Up)
 }
 
 #[cfg(test)]
@@ -279,10 +259,10 @@ mod tests {
     4.9 GB                            Large file  /home/ada/video
     4.0 GB      2.0 GB, up to 3.0 GB  Large folder  /home/ada/scratch  (inside: app)
     1.1 GB                            Large file  /home/ada/film
-  450.0 MB                   50.0 MB  Language  Node
+  450.0 MB                   50.0 MB  Node  Caches
   450.0 MB                   50.0 MB      cache  (grows back)
                                             /home/ada/.npm
-  300.0 MB                  300.0 MB  Project  app  /home/ada/app
+  300.0 MB                  300.0 MB  app  /home/ada/app
   100.0 MB                  100.0 MB      checkout
                                             /home/ada/app
   200.0 MB                  200.0 MB      build  (grows back)
@@ -297,8 +277,8 @@ mod tests {
 \"Clearing it frees\" is less than the size where something else holds the same files.
 An amount after \"up to\" is rounded up.
 
-Projects, grows back: Made again.
-Languages, grows back: Made again.
+Git, grows back: Made again.
+Caches, grows back: Made again.
 
 Clearing the selection frees 650.0 MB.
 
@@ -324,11 +304,11 @@ Warnings:
         let mut table = String::new();
         write(&mut table, &scan, true, None).unwrap_or_default();
         let expected = "
-  450.0 MB                            Language  Node
+  450.0 MB                            Node  Caches
   450.0 MB                                cache, named like the tool  (grows back)
 ";
         assert!(table.contains(expected), "{table}");
-        assert!(table.contains("  300.0 MB                  300.0 MB  Project  app"), "{table}");
+        assert!(table.contains("  300.0 MB                  300.0 MB  app"), "{table}");
     }
 
     #[test]

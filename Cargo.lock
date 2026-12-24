@@ -5823,6 +5823,8 @@ dependencies = [
  "dua-core",
  "fiemap",
  "rustix",
+ "serde",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.24",
 ]

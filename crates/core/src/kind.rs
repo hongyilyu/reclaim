@@ -6,6 +6,8 @@ use std::{
     time::SystemTime,
 };
 
+use serde::{Deserialize, Serialize};
+
 use crate::{Progress, changes_terminal};
 
 /// A type of unit, such as Git projects. Each kind is one file and one entry in the list of kinds.
@@ -49,7 +51,7 @@ pub trait Kind: Sync {
 
 /// How to talk about the units of a kind. A kind brings these itself, so that what shows them doesn't have
 /// to know any kind.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Words {
     /// One unit and several, such as "project" and "projects".
     pub unit: Noun,
@@ -66,7 +68,7 @@ pub struct Words {
 }
 
 /// A word for one thing and for several.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[expect(missing_docs, reason = "the names say it")]
 pub struct Noun {
     pub one: Cow<'static, str>,
@@ -88,20 +90,21 @@ impl Noun {
 }
 
 /// The smallest thing a user should have to care about, such as one Git project.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Unit {
     /// Identifies the unit within its kind, and stays the same between scans.
     pub key: String,
     /// The name to show.
     pub name: String,
     /// Where the user would go to look at it, if that is a single place.
+    #[serde(with = "crate::saved")]
     pub place: Option<PathBuf>,
     /// Everything the unit is made of. A unit that claims nothing on the scanned disk is left out.
     pub parts: Vec<Part>,
 }
 
 /// Something inside a unit that is listed in its detail view, such as a worktree.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Part {
     /// Identifies the part within its unit, and stays the same between scans.
     pub key: String,
@@ -115,10 +118,12 @@ pub struct Part {
     pub rank: Rank,
     /// The folders this part claims, or single files, such as a program. Anything inside them that
     /// another part claims belongs to that part. A branch claims nothing, so this can be empty.
+    #[serde(with = "crate::saved")]
     pub paths: Vec<PathBuf>,
     /// When someone last worked with it, such as the last commit or the last edit. Each kind says what it
     /// takes this from. `None` means that it isn't known, and never that nobody used it. It can be in the
     /// future or before 1970, because a clock can be wrong, and age proves nothing about the finding.
+    #[serde(with = "crate::saved")]
     pub last_used: Option<SystemTime>,
     /// What is known about clearing it.
     pub finding: Option<Finding>,
@@ -135,7 +140,7 @@ impl Part {
 
 /// The order in which parts get bytes that several of them hold. A kind that fits none of these adds
 /// its own here.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 pub enum Rank {
     /// A package cache.
     Cache,
@@ -146,7 +151,7 @@ pub enum Rank {
 }
 
 /// What is known about clearing a part.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum Finding {
     /// The app has proof that the work is finished. The reasons say which.
     Suggested(Vec<String>),
@@ -175,9 +180,10 @@ pub enum Step {
 }
 
 /// Something the user should know about a scan that did finish.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Warning {
     /// What it is about, if that is a single place.
+    #[serde(with = "crate::saved")]
     pub path: Option<PathBuf>,
     /// What happened, and what it means for the result.
     pub message: String,
