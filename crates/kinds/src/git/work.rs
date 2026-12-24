@@ -38,9 +38,9 @@ pub(crate) struct Known {
 }
 
 impl Tools {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(disk: &Disk) -> Self {
         let problem = |error| format!("The app needs a temporary folder to compare files, and can't have one: {error}");
-        Self { scratch: Scratch::new().map_err(problem), github: GitHub::new() }
+        Self { scratch: Scratch::new(disk).map_err(problem), github: GitHub::new() }
     }
 
     fn judge<'a>(&self, repository: &Repository, refs: &'a Refs, disk: &'a Disk) -> Result<Judge<'a>, String> {

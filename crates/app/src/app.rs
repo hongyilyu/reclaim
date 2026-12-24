@@ -17,7 +17,7 @@ use crate::{
 
 /// How often the view is drawn while a scan runs, and how soon its result is noticed.
 const TICK: Duration = Duration::from_millis(100);
-/// How long closing the window can take because of a scan. A program that it has asked something can need longer.
+/// How long closing the window can take because of a scan.
 const PATIENCE: Duration = Duration::from_secs(2);
 
 /// The content of the window, with this view in it.
@@ -144,7 +144,7 @@ impl<V: View> App<V> {
 
 /// Comes when the window closes, and also when the app ends with the window open, as on macOS.
 impl<V> Drop for App<V> {
-    /// Stops the scan, so that it removes its temporary files, and waits for what isn't saved yet.
+    /// Stops the scan, and waits for what isn't saved yet.
     fn drop(&mut self) {
         if let Now::Running(progress) = &self.shown.now {
             progress.cancel();
@@ -152,6 +152,10 @@ impl<V> Drop for App<V> {
         let until = Instant::now() + PATIENCE;
         while !self.scanning.is_finished() && Instant::now() < until {
             thread::sleep(Duration::from_millis(5));
+        }
+        // A program that the scan asked something can take longer, and nobody would remove its files after this.
+        if let Now::Running(progress) = &self.shown.now {
+            progress.abandon();
         }
         self.store.finish();
     }

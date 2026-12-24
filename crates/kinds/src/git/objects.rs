@@ -9,7 +9,6 @@ use std::{
 };
 
 use reclaim_core::Disk;
-use tempfile::TempDir;
 
 use super::command::{GitError, answer, go_on, prepare};
 
@@ -18,7 +17,7 @@ use super::command::{GitError, answer, go_on, prepare};
 /// writes objects may run here, because it would change times in the real one.
 ///
 /// Repositories with SHA-256 checksums are rare and can't be read from here, so their work is your call.
-pub(crate) struct Scratch(TempDir);
+pub(crate) struct Scratch(PathBuf);
 
 /// The objects of one real repository.
 pub(crate) struct Objects<'a> {
@@ -28,19 +27,19 @@ pub(crate) struct Objects<'a> {
 }
 
 impl Scratch {
-    pub(crate) fn new() -> io::Result<Self> {
-        let folder = tempfile::Builder::new().prefix("reclaim-").tempdir()?;
+    pub(crate) fn new(disk: &Disk) -> io::Result<Self> {
+        let folder = disk.temporary_folder()?;
         for name in ["objects", "refs"] {
-            fs::create_dir(folder.path().join(name))?;
+            fs::create_dir(folder.join(name))?;
         }
-        fs::write(folder.path().join("HEAD"), "ref: refs/heads/none\n")?;
-        fs::write(folder.path().join("config"), "[core]\n\trepositoryformatversion = 0\n\tbare = true\n")?;
+        fs::write(folder.join("HEAD"), "ref: refs/heads/none\n")?;
+        fs::write(folder.join("config"), "[core]\n\trepositoryformatversion = 0\n\tbare = true\n")?;
         Ok(Self(folder))
     }
 
     pub(crate) fn objects<'a>(&self, git_folder: &Path, disk: &'a Disk) -> Objects<'a> {
         let borrowed = OsString::from_vec(quoted(git_folder.join("objects").as_os_str().as_bytes()));
-        Objects { folder: self.0.path().to_path_buf(), borrowed, disk }
+        Objects { folder: self.0.clone(), borrowed, disk }
     }
 }
 

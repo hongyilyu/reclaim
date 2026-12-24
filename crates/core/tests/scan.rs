@@ -686,6 +686,51 @@ fn a_cancelled_scan_stops_and_has_no_result() {
     assert!(progress.found() < folders, "the walk went on");
 }
 
+/// Writes into its temporary folder, and maybe learns while it works that nobody waits for it.
+struct Writer {
+    progress: Arc<Progress>,
+    is_abandoned: bool,
+    folder: Mutex<PathBuf>,
+}
+
+impl Kind for Writer {
+    fn name(&self) -> &'static str {
+        "Writer"
+    }
+
+    fn words(&self) -> Words {
+        WORDS
+    }
+
+    fn find(&self, disk: &Disk) -> Vec<Unit> {
+        let folder = disk.temporary_folder().unwrap();
+        fs::create_dir(folder.join("inside")).unwrap();
+        fs::write(folder.join("inside/file"), "text").unwrap();
+        assert_eq!(disk.temporary_folder().unwrap(), folder);
+        if self.is_abandoned {
+            self.progress.abandon();
+            assert!(!folder.exists());
+            assert!(disk.temporary_folder().is_err());
+        }
+        *self.folder.lock().unwrap() = folder;
+        Vec::new()
+    }
+}
+
+#[test]
+fn temporary_files_go_with_the_kind_or_when_nobody_waits_for_it() {
+    let root = folder();
+    write(&root.path().join("file"), MIB);
+    let options = Options { folder: Some(root.path().to_path_buf()), home: root.path().to_path_buf(), threads: 1 };
+    for is_abandoned in [false, true] {
+        let writer = Writer { progress: Arc::default(), is_abandoned, folder: Mutex::default() };
+        let scan = scan(&[&writer], &options, &writer.progress);
+        assert_eq!(scan.is_ok(), !is_abandoned);
+        let folder = writer.folder.into_inner().unwrap();
+        assert!(folder.is_absolute() && !folder.exists(), "{}", folder.display());
+    }
+}
+
 /// Notes what a scan says it is doing, before, during and after it waits for something.
 struct Waiter {
     progress: Arc<Progress>,

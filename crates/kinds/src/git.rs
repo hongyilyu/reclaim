@@ -31,7 +31,7 @@ use rayon::{ThreadPoolBuilder, prelude::*};
 use reclaim_core::{Disk, Finding, Kind, Noun, Part, Rank, Unit, Words, text};
 
 use crate::language::{TOOL_SIGNS, cache_folders, find_build_output, find_tool_folders, is_tagged_as_cache, signs};
-use command::{GitError, any, check_git, has_commit_by, has_submodule, identities, remotes, resolve};
+use command::{GitError, any, check_git, go_on, has_commit_by, has_submodule, identities, remotes, resolve};
 use edits::has_edits;
 pub(crate) use repository::checkout_around;
 use repository::{Repository, find_repositories};
@@ -104,7 +104,7 @@ impl GitProjects {
         repositories.chain(find_tool_folders(disk)).for_each(|folder| disk.keep_whole(folder.to_path_buf()));
         let owned: Vec<_> =
             projects.iter().flat_map(Repository::folders).map(Path::to_path_buf).chain(caches).collect();
-        let tools = Tools::new();
+        let tools = Tools::new(disk);
         let not_cancelled = projects.into_par_iter().filter(|_| !disk.is_cancelled());
         let units = not_cancelled.map(|project| unit(project, &tools, disk));
         units.collect::<Vec<_>>().into_iter().chain(lone_worktrees(disk, &owned)).collect()
@@ -253,6 +253,9 @@ fn unit(project: Repository, tools: &Tools, disk: &Disk) -> Unit {
         finding,
     };
 
+    // This reads thousands of entries for each, and there can be one in every worktree.
+    let changed = |folder: &PathBuf| go_on(disk).ok().and_then(|()| last_change(folder));
+
     let mut parts = Vec::new();
     for (checkout, finding) in project.checkouts.into_iter().zip(known.checkouts) {
         let last_used = last_use(&checkout);
@@ -265,7 +268,7 @@ fn unit(project: Repository, tools: &Tools, disk: &Disk) -> Unit {
         parts.push(part(format!("worktree:{path}"), title.clone(), what, paths, last_used, finding));
         parts.extend(checkout.build_output.into_iter().map(|(language, folders)| {
             let title = format!("{language} build output in {title}");
-            let last_used = folders.iter().filter_map(|folder| last_change(folder)).max();
+            let last_used = folders.iter().filter_map(changed).max();
             let what = Noun::new("build output", "build outputs");
             part(format!("build:{language}:{path}"), title, what, folders, last_used, Some(Finding::GrowsBack))
         }));

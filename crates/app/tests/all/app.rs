@@ -6,8 +6,9 @@
 use std::{
     fs::{self, File},
     os::unix::fs::PermissionsExt,
+    path::PathBuf,
     sync::{
-        LazyLock,
+        LazyLock, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
     },
     thread,
@@ -110,7 +111,8 @@ fn first_saved(setup: &Setup) -> Checked {
             return scan;
         }
         assert!(Instant::now() < until, "nothing was saved");
-        thread::sleep(Duration::from_millis(5));
+        // Longer than the app waits before it tries again, or it might never get the database.
+        thread::sleep(Duration::from_millis(50));
     }
 }
 
@@ -289,6 +291,7 @@ fn quitting_with_the_window_open_stops_the_scan_and_waits_for_the_last_one_to_be
     test.see("last: [\"language  0");
     let lock = File::open(fixture.path("data/lock")).unwrap();
     lock.lock().unwrap();
+    // The app waits 3 seconds for the lock from here on, and gets it 0.3 seconds after it has to quit.
     WAITS.may_go_on.store(true, Relaxed);
     test.see(FOUND);
     WAITS.may_go_on.store(false, Relaxed);
@@ -309,8 +312,13 @@ fn quitting_with_the_window_open_stops_the_scan_and_waits_for_the_last_one_to_be
     assert_ne!(saved(&fixture.setup()), Some(old));
 }
 
-/// Goes on for a while after the scan was stopped, like a program that a kind waits for. Counts how often it started.
-struct Slow(AtomicUsize);
+/// Goes on for a while after the scan was stopped, like a program that a kind waits for.
+struct Slow {
+    /// How often it started.
+    started: AtomicUsize,
+    has_ended: AtomicBool,
+    folder: Mutex<PathBuf>,
+}
 
 impl Kind for Slow {
     fn name(&self) -> &'static str {
@@ -321,24 +329,32 @@ impl Kind for Slow {
         Words::default()
     }
 
-    fn find(&self, _: &Disk) -> Vec<Unit> {
-        self.0.fetch_add(1, Relaxed);
-        thread::sleep(Duration::from_secs(6));
+    fn find(&self, disk: &Disk) -> Vec<Unit> {
+        let folder = disk.temporary_folder().unwrap();
+        fs::write(folder.join("file"), "text").unwrap();
+        *self.folder.lock().unwrap() = folder;
+        self.started.fetch_add(1, Relaxed);
+        thread::sleep(Duration::from_secs(10));
+        self.has_ended.store(true, Relaxed);
         Vec::new()
     }
 }
 
 /// No other one starts meanwhile, or its result could be taken for that of the new one. Quitting doesn't wait for it
-/// longer than decision 88 says.
+/// longer than decision 88 says, and its temporary files don't stay.
 #[gpui_kit::test]
 fn a_stopped_scan_that_does_not_end_yet_is_still_the_only_one(cx: &mut TestAppContext) {
-    static SLOW: Slow = Slow(AtomicUsize::new(0));
+    static SLOW: Slow =
+        Slow { started: AtomicUsize::new(0), has_ended: AtomicBool::new(false), folder: Mutex::new(PathBuf::new()) };
     static KINDS: [&dyn Kind; 1] = [&SLOW];
     let fixture = Fixture::new();
     // Making a database can take a while on a busy disk, and quitting would wait for that too.
     assert_eq!(saved(&fixture.setup()), None);
     let mut test = Test::open::<Plain>(cx, fixture.setup_with(&KINDS));
     test.see("now: Scanning. 12 files and folders found. Looking at: Slow");
+    while SLOW.started.load(Relaxed) == 0 {
+        thread::sleep(Duration::from_millis(1));
+    }
     test.click("Stop");
     test.click("Scan");
     test.see("now: Stopping the scan");
@@ -346,7 +362,10 @@ fn a_stopped_scan_that_does_not_end_yet_is_still_the_only_one(cx: &mut TestAppCo
     test.quit();
     let took = asked.elapsed();
     assert!((2..4).contains(&took.as_secs()), "{took:?}");
-    assert_eq!(SLOW.0.load(Relaxed), 1);
+    assert_eq!(SLOW.started.load(Relaxed), 1);
+    let folder = SLOW.folder.lock().unwrap().clone();
+    assert!(folder.is_absolute() && !folder.exists(), "{}", folder.display());
+    assert!(!SLOW.has_ended.load(Relaxed), "this has to be while it still works");
 }
 
 /// A database of another program stays, and the app works without one.

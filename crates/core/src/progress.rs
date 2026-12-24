@@ -1,7 +1,13 @@
-use std::sync::{
-    Mutex, MutexGuard, PoisonError,
-    atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
+use std::{
+    io,
+    path::PathBuf,
+    sync::{
+        Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
+    },
 };
+
+use tempfile::TempDir;
 
 use crate::Error;
 
@@ -12,12 +18,21 @@ pub struct Progress {
     found: AtomicU64,
     measured: AtomicU64,
     doing: Mutex<Vec<String>>,
+    /// Here and not with the scan, so that it can go while the scan still works.
+    temporary: Mutex<Option<TempDir>>,
 }
 
 impl Progress {
     /// Asks the scan to stop. It returns [`Error::Cancelled`] shortly after.
     pub fn cancel(&self) {
         self.cancelled.store(true, Relaxed);
+    }
+
+    /// Stops the scan too, and removes its temporary files at once. This is for whoever doesn't wait until it has ended,
+    /// because a program that it asked something can take a while.
+    pub fn abandon(&self) {
+        self.cancel();
+        self.remove_temporary_folder();
     }
 
     /// Whether someone asked the scan to stop.
@@ -65,6 +80,23 @@ impl Progress {
             doing.remove(at);
         }
         done
+    }
+
+    /// There is no new one after a stop, because nobody may be there anymore to remove it.
+    pub(crate) fn temporary_folder(&self) -> io::Result<PathBuf> {
+        let mut temporary = self.temporary.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.is_cancelled() {
+            return Err(io::Error::other("the scan was stopped"));
+        }
+        let folder = match temporary.take() {
+            Some(folder) => folder,
+            None => tempfile::Builder::new().prefix("reclaim-").tempdir()?,
+        };
+        Ok(temporary.insert(folder).path().to_path_buf())
+    }
+
+    pub(crate) fn remove_temporary_folder(&self) {
+        *self.temporary.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 
     fn all_doing(&self) -> MutexGuard<'_, Vec<String>> {

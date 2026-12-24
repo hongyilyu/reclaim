@@ -292,6 +292,7 @@ pub fn scan(kinds: &[&dyn Kind], options: &Options, progress: &Arc<Progress>) ->
     for kind in kinds {
         progress.check()?;
         let mut units = disk.doing(&format!("Looking at: {}", kind.name()), || kind.find(&disk));
+        progress.remove_temporary_folder();
         units.sort_by(|a, b| a.key.cmp(&b.key));
         found.extend(units.into_iter().map(|unit| FoundUnit {
             kind: kind.name().to_owned(),

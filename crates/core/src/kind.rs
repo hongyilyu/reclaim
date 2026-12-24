@@ -1,6 +1,7 @@
 use std::{
     borrow::Cow,
     collections::HashMap,
+    io,
     path::{Path, PathBuf},
     sync::{Mutex, PoisonError},
     time::SystemTime,
@@ -242,6 +243,16 @@ impl Disk<'_> {
     /// something that can take long for a reason of its own, such as asking another computer.
     pub fn doing<T>(&self, what: &str, work: impl FnOnce() -> T) -> T {
         self.progress.during(what, work)
+    }
+
+    /// A folder for temporary files, the same each time. It goes when the kind is done, or before if nobody waits for a
+    /// stopped scan. Then whatever still works in there fails.
+    ///
+    /// # Errors
+    ///
+    /// Fails if there can't be one, and after a stop.
+    pub fn temporary_folder(&self) -> io::Result<PathBuf> {
+        self.progress.temporary_folder()
     }
 
     /// How many threads the scan has. A kind with threads of its own should have no more.
