@@ -38,6 +38,12 @@ Made in the design discussion of 2026-12-24. **Owner** means the project's owner
 | 31 | A repository is a project unless it is inside a hidden folder or a folder tagged as a cache. There it needs a commit by one of the user's own Git identities, or edits to tracked files and a remote on a network. A copy of another repository on this disk isn't a project there. Files a tool left untracked don't count. This is how the app applies 13. | Default |
 | 32 | Build output that is in no project belongs to its language's unit, listed as build output outside a project. | Default |
 | 33 | A project's Git folder is a part of its own, called history. A branch has no size, because deleting one frees nothing until Git cleans up. | Default |
+| 38 | Bytes in a clone are always freed "up to" and never promised. The system says that a clone has other copies, but not how many, and a scan can't open every file on a disk. | Default |
+| 39 | A repository inside a package cache belongs to the cache, even with the user's commits in it. Cargo keeps such copies. | Default |
+| 40 | A repository inside build output isn't part of that output. If it is no project under 31, it counts as everything else. | Default |
+| 41 | If the home folder is itself a Git checkout, that project owns only its history. | Default |
+| 42 | Build output needs proof besides its name: Cargo's own cache tag, a `package.json` next to `node_modules`, or a file next to a Python environment that lists what to install. | Default |
+| 43 | Package caches are looked for where the tools put them by default. A cache that a setting moved counts as everything else. | Default |
 
 ## Extending it
 
@@ -46,22 +52,40 @@ Made in the design discussion of 2026-12-24. **Owner** means the project's owner
 | 17 | A new kind is written in code and the app is recompiled. There are no user-defined kinds, configuration files or in-app editor for them. | Owner |
 | 18 | The interface for kinds must make that easy. Scanning, sizes, display, history and running actions are shared, and none of them know what Git is. | Owner |
 
-This is the shape that was discussed. Milestone 1 settles the details.
+### The interface
+
+Milestone 1 settled it. `crates/core` walks the disk and owns ownership, sizes and freed space. `crates/kinds` has one file per kind. The core doesn't depend on it, so it can't know what Git is.
 
 ```rust
-trait Kind {
-    /// Find every unit of this kind. A unit can own several folders.
+trait Kind: Sync {
+    fn name(&self) -> &'static str;
+
+    /// Names of files and folders to look for on the whole disk, such as `.git`.
+    fn looks_for(&self) -> Vec<&'static str>;
+
+    /// Every unit of this kind, with its parts.
     fn find(&self, disk: &Disk) -> Vec<Unit>;
 
-    /// The parts to list in the detail view, such as worktrees or caches.
-    fn parts(&self, unit: &Unit) -> Vec<Part>;
-
-    /// What the user can do with the selected parts.
+    /// What the user can do with the selected parts. Doesn't look at the disk.
     fn actions(&self, selected: &[Part]) -> Vec<Action>;
+
+    /// The exact changes, worked out from the disk as it is now.
+    fn steps(&self, action: &Action, selected: &[Part]) -> Vec<Step>;
 }
 ```
 
-Git projects and applications are deliberately both in the first version. A project is found by its folder, and an application's data is spread over several places. An interface that fits both is probably right.
+`looks_for`, `actions` and `steps` return nothing unless a kind says otherwise. To add a kind, write its file, declare it in `crates/kinds/src/lib.rs`, and add one line to `ALL` there.
+
+1. **A kind claims folders and never reports a size.** A `Part` lists the folders it claims. It can also claim a single file, such as a program, or nothing, as a branch does.
+2. **The deepest claim around a file wins.** This is how a worktree inside another program's folder counts under its project.
+3. **When two parts claim the same folder, the first by `Rank` gets it** and the other is left out. `Rank` is the order in decision 30. Package caches claim all build output with the lowest rank, so what no project claims stays with them (32).
+4. **A kind can set a folder apart.** What is around it no longer owns it. If no part claims it, it counts as everything else.
+5. **Sizes come from one table.** It says which parts hold which bytes together. The first of them by `Rank` owns those bytes, and a part's size is what it owns. Milestone 3 has to save this table, because freed space can't be worked out from sizes.
+6. **Clearing a selection frees the bytes that only the selection holds.** It is always asked for the whole selection, and it has two numbers, what is certain and what is possible (38).
+7. **Keys stay the same between scans.** A unit's key is unique in its kind, and a part's key in its unit.
+8. **A kind changes nothing.** `find` and `steps` read the disk. A step is data for the shared runner, which milestone 5 builds.
+
+A scan walks the disk twice. The first walk finds the names that kinds look for, and the second measures what they claimed.
 
 ## Cleaning up
 

@@ -1,0 +1,267 @@
+//! Which repositories are projects, and what belongs to them.
+
+use std::fs;
+
+use crate::fixture::{Fixture, MIB, OWNER, STRANGER};
+
+#[test]
+fn a_worktree_counts_under_its_project_wherever_it_is() {
+    let fixture = Fixture::new();
+    fixture.repository("home/dev/app", OWNER);
+    fixture.write("home/.program/other", "");
+    fixture.git("home/dev/app", &["worktree", "add", "--quiet", "-b", "side", "../../.program/app/side"]);
+    fixture.fill("home/dev/app/file", 1);
+    fixture.fill("home/dev/app/.git/objects/pack/pack", 2);
+    fixture.fill("home/.program/app/side/file", 4);
+    fixture.fill("home/.program/database", 8);
+
+    let found = fixture.scan();
+    assert_eq!(found.projects(), ["home/dev/app"]);
+    assert_eq!(
+        found.sizes("home/dev/app"),
+        ["history: 2", "worktree:home/dev/app: 1", "worktree:home/.program/app/side: 4"]
+    );
+    assert_eq!(found.everything_else(), 8);
+}
+
+#[test]
+fn a_worktree_counts_under_its_project_when_only_the_worktree_is_scanned() {
+    let fixture = Fixture::new();
+    fixture.repository("home/dev/app", OWNER);
+    fixture.git("home/dev/app", &["worktree", "add", "--quiet", "-b", "side", "../../.program/side"]);
+    fixture.fill("home/.program/side/inner/file", 4);
+
+    for folder in ["home/.program", "home/.program/side/inner"] {
+        let found = fixture.scan_folder(folder, reclaim_kinds::ALL);
+        assert_eq!(found.sizes("home/dev/app"), ["worktree:home/.program/side: 4"], "{folder}");
+        assert_eq!(found.everything_else(), 0);
+    }
+}
+
+#[test]
+fn a_repository_in_a_hidden_folder_is_a_project_only_with_the_users_own_work() {
+    let fixture = Fixture::new();
+    let network = "https://example.com/plugin.git";
+
+    fixture.repository("home/.data/plugin", STRANGER);
+    fixture.git("home/.data/plugin", &["remote", "add", "origin", network]);
+    fixture.write("home/.data/plugin/untracked", "left by a tool");
+
+    fixture.repository("home/.data/edited", STRANGER);
+    fixture.git("home/.data/edited", &["remote", "add", "origin", "git@example.com:edited.git"]);
+    fixture.write("home/.data/edited/tracked", "changed by the user\n");
+
+    fixture.repository("home/.data/edited-without-remote", STRANGER);
+    fixture.write("home/.data/edited-without-remote/tracked", "changed by a test\n");
+
+    fixture.repository("home/.data/own", OWNER);
+    fixture.git("home", &["clone", "--quiet", &fixture.path("home/.data/own").display().to_string(), ".data/copy"]);
+
+    // Its own configuration names a checkout that is gone.
+    fixture.repository("home/.data/moved", OWNER);
+    fixture.git("home/.data/moved", &["config", "core.worktree", "/nowhere/moved"]);
+
+    fixture.repository("home/.settings", STRANGER);
+    fixture.repository("home/visible", STRANGER);
+
+    let found = fixture.scan();
+    assert_eq!(
+        found.projects(),
+        ["home/.data/edited", "home/.data/moved", "home/.data/own", "home/.settings", "home/visible"]
+    );
+    assert_eq!(found.scan.warnings.iter().filter(|warning| warning.path.is_some()).count(), 0);
+}
+
+#[test]
+fn a_repository_in_a_tagged_folder_follows_the_same_rule() {
+    let fixture = Fixture::new();
+    fixture.write("home/results/CACHEDIR.TAG", "Signature: 8a477f597d28d172789f06886806bc55\n");
+    fixture.repository("home/results/one", STRANGER);
+    fixture.repository("home/results/two", OWNER);
+    fixture.write("home/untagged/CACHEDIR.TAG", "something else");
+    fixture.repository("home/untagged/three", STRANGER);
+    assert_eq!(fixture.scan().projects(), ["home/results/two", "home/untagged/three"]);
+}
+
+#[test]
+fn an_identity_set_under_a_condition_counts() {
+    let fixture = Fixture::new();
+    let conditional = "[includeIf \"gitdir:~/nowhere/\"]\n\tpath = ~/work/.gitconfig\n";
+    fixture.write("home/.gitconfig", conditional);
+    fixture.write("home/work/.gitconfig", "[include]\n\tpath = more/config\n");
+    fixture.write("home/work/more/config", "[user]\n\temail = Owner@Work.example\n");
+    fixture.repository("home/.data/own", "owner@work.example");
+    fixture.repository("home/.data/longer", "co-owner@work.example");
+    assert_eq!(fixture.scan().projects(), ["home/.data/own"]);
+}
+
+#[test]
+fn a_repository_that_git_can_not_read_is_reported() {
+    let fixture = Fixture::new();
+    fixture.repository("home/.data/broken", OWNER);
+    fixture.write("home/.data/broken/.git/config", "[core\n");
+    let found = fixture.scan();
+    assert_eq!(found.projects(), [""; 0]);
+    let warnings: Vec<_> = found.scan.warnings.iter().filter_map(|warning| warning.path.as_deref()).collect();
+    assert_eq!(warnings, [fixture.path("home/.data/broken")]);
+}
+
+#[test]
+fn git_folders_in_unusual_places_are_counted_once() {
+    let fixture = Fixture::new();
+    fixture.repository("source", OWNER);
+
+    // A bare clone with worktrees inside.
+    fixture.git("", &["clone", "--quiet", "--bare", "source", "bare"]);
+    fixture.git("bare", &["worktree", "add", "--quiet", "main"]);
+    fixture.fill("bare/main/file", 1);
+    fixture.fill("bare/objects/pack/pack", 2);
+
+    // A Git folder that isn't in the checkout.
+    fixture.git("", &["clone", "--quiet", "--separate-git-dir=elsewhere", "source", "separate"]);
+    fixture.fill("separate/file", 1);
+    fixture.fill("elsewhere/objects/pack/pack", 2);
+
+    // A Git folder reached through a symbolic link.
+    fixture.git("", &["clone", "--quiet", "source", "linked"]);
+    fs::rename(fixture.path("linked/.git"), fixture.path("moved")).unwrap();
+    std::os::unix::fs::symlink("../moved", fixture.path("linked/.git")).unwrap();
+    fixture.fill("linked/file", 1);
+    fixture.fill("moved/objects/pack/pack", 2);
+
+    let found = fixture.scan();
+    assert_eq!(found.projects(), ["bare", "linked", "separate", "source"]);
+    assert_eq!(found.sizes("bare"), ["history: 2", "worktree:bare/main: 1"]);
+    assert_eq!(found.sizes("separate"), ["history: 2", "worktree:separate: 1"]);
+    assert_eq!(found.sizes("linked"), ["history: 2", "worktree:linked: 1"]);
+    assert_eq!(found.everything_else(), 0);
+}
+
+#[test]
+fn a_copied_repository_does_not_take_the_worktrees_of_the_original() {
+    let fixture = Fixture::new();
+    fixture.repository("original", OWNER);
+    fixture.git("original", &["worktree", "add", "--quiet", "-b", "side", "../side"]);
+    fixture.fill("side/file", 1);
+    fixture.repository("copy", OWNER);
+    fs::create_dir_all(fixture.path("copy/.git/worktrees/side")).unwrap();
+    for file in ["HEAD", "commondir", "gitdir"] {
+        let name = format!(".git/worktrees/side/{file}");
+        fs::copy(fixture.path("original").join(&name), fixture.path("copy").join(&name)).unwrap();
+    }
+
+    let found = fixture.scan();
+    assert_eq!(found.sizes("original"), ["worktree:side: 1"]);
+    assert_eq!(found.sizes("copy"), [""; 0]);
+}
+
+#[test]
+fn a_submodule_is_part_of_the_checkout_around_it() {
+    let fixture = Fixture::new();
+    fixture.repository("library", OWNER);
+    fixture.repository("app", OWNER);
+    let library = fixture.path("library").display().to_string();
+    let add = ["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", &library, "inner"];
+    fixture.git("app", &add);
+    fixture.fill("app/inner/file", 1);
+    fixture.fill("app/.git/modules/inner/objects/pack/pack", 2);
+
+    let found = fixture.scan();
+    assert_eq!(found.projects(), ["app", "library"]);
+    assert_eq!(found.sizes("app"), ["history: 2", "worktree:app: 1"]);
+}
+
+#[test]
+fn a_git_file_that_leads_nowhere_is_ignored() {
+    let fixture = Fixture::new();
+    fixture.write("gone/.git", "gitdir: /nowhere/.git/worktrees/gone\n");
+    fixture.write("empty/.git", "");
+    fixture.write("folder/.git/HEAD", "ref: refs/heads/main\n");
+    fixture.fill("gone/file", 1);
+    let found = fixture.scan();
+    assert_eq!(found.projects(), [""; 0]);
+    assert_eq!(found.everything_else(), 1);
+}
+
+#[test]
+fn a_home_folder_in_git_does_not_own_everything_in_it() {
+    let fixture = Fixture::new();
+    fixture.repository("home", OWNER);
+    fixture.fill("home/.git/objects/pack/pack", 2);
+    fixture.fill("home/video", 4);
+    let found = fixture.scan();
+    assert_eq!(found.sizes("home"), ["history: 2"]);
+    assert_eq!(found.everything_else(), 4);
+}
+
+#[test]
+fn a_repository_inside_a_package_cache_belongs_to_the_cache() {
+    let fixture = Fixture::new();
+    fixture.repository("home/.cargo/git/checkouts/library", OWNER);
+    fixture.fill("home/.cargo/git/checkouts/library/file", 2);
+    let found = fixture.scan();
+    assert_eq!(found.projects(), [""; 0]);
+    assert_eq!(found.sizes("Rust"), ["cache:Cargo: 2"]);
+}
+
+/// Trap 1. Clearing the output would take them along.
+#[test]
+fn what_else_lives_inside_build_output_is_not_part_of_it() {
+    let fixture = Fixture::new();
+    fixture.repository("app", OWNER);
+    fixture.cargo_target("app/target", 1);
+    fixture.git("app", &["worktree", "add", "--quiet", "-b", "side", "target/side"]);
+    fixture.fill("app/target/side/file", 2);
+    fixture.cargo_target("app/target/side/target", 4);
+    fixture.repository("app/target/own", OWNER);
+    fixture.fill("app/target/own/file", 8);
+    fixture.repository("app/target/other", STRANGER);
+    fixture.fill("app/target/other/file", 16);
+    fixture.cargo_target("app/target/other/target", 32);
+
+    fixture.cargo_target("loose/target", 1);
+    fixture.repository("loose/target/other", STRANGER);
+    fixture.fill("loose/target/other/file", 64);
+
+    let found = fixture.scan();
+    assert_eq!(found.projects(), ["app", "app/target/own"]);
+    assert_eq!(
+        found.sizes("app"),
+        ["build:Rust:app: 1", "worktree:app/target/side: 2", "build:Rust:app/target/side: 4"]
+    );
+    assert_eq!(found.sizes("app/target/own"), ["worktree:app/target/own: 8"]);
+    assert_eq!(found.sizes("Rust"), ["build:loose/target: 1"]);
+    assert_eq!(found.everything_else(), 16 + 32 + 64);
+}
+
+/// Git would write the index, run filters and hooks, and download what a partial clone left out.
+#[test]
+fn scanning_changes_nothing_and_runs_nothing() {
+    let fixture = Fixture::new();
+    fixture.repository("app", OWNER);
+    fixture.git("app", &["worktree", "add", "--quiet", "-b", "side", "../home/.data/side"]);
+    fixture.cargo_target("app/target", 1);
+    fixture.repository("home/.data/plugin", STRANGER);
+    fixture.write("home/.data/plugin/.gitattributes", "* filter=loud\n");
+    let run = |what: &str| format!("touch {} && cat", fixture.path(what).display());
+    for (setting, value) in [
+        ("remote.origin.url", "https://example.com/plugin.git"),
+        ("filter.loud.clean", &run("ran-clean")),
+        ("filter.loud.process", &run("ran-process")),
+        ("filter.loud.required", "true"),
+        ("core.fsmonitor", &run("ran-monitor")),
+    ] {
+        fixture.git("home/.data/plugin", &["config", setting, value]);
+    }
+    fixture.repository("home/.data/split", STRANGER);
+    fixture.git("home/.data/split", &["remote", "add", "origin", "https://example.com/split.git"]);
+    fixture.git("home/.data/split", &["update-index", "--split-index"]);
+    // The same content with a new time makes Git read the file again.
+    fixture.write("home/.data/plugin/tracked", "first\n");
+
+    let before = fixture.state();
+    let found = fixture.scan();
+    assert_eq!(found.projects(), ["app"]);
+    assert_eq!(fixture.state(), before);
+    assert!(found.scan.sizes().iter().sum::<u64>() >= MIB);
+}

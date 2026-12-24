@@ -25,11 +25,17 @@ One programming ecosystem, defined once: where its tools keep their caches, and 
 _Avoid_: toolchain, package manager
 
 **Build output**:
-A folder inside a project that its language can recreate, such as `node_modules` or `target`.
+A folder that its language can recreate, such as `node_modules` or `target`. It is usually inside a project.
 _Avoid_: artifact, junk
 
 **Own**:
 A unit owns the bytes that are counted in its size. Every byte has exactly one owner, chosen by what the data is and not by where it is stored.
+
+**Claim**:
+What a part says about the folders that belong to it. The deepest claim around a file decides who gets it.
+
+**Hold**:
+A part holds every byte its files use, including bytes it shares with other parts. Bytes are freed when everything that holds them is cleared.
 
 ## Cleaning up
 

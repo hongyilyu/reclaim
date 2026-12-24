@@ -34,7 +34,7 @@ A throwaway prototype was reviewed on 2026-12-24, and the review found the cases
 
 18. **An empty or failed scan replaced the last good one.** A mistyped path, an unmounted drive or an old Git version all looked like "nothing to clean up".
 19. **Warnings must reach every output,** including JSON. Paths that aren't valid UTF-8 broke the JSON.
-20. **Scanning must not change anything.** `git status` can run filters such as Git LFS, which write into the repository. Partial clones can download files.
+20. **Scanning must not change anything.** `git status` can run filters such as Git LFS, which write into the repository. Partial clones can download files. With a split index, `git status` updates the time of the `sharedindex` file even when `GIT_OPTIONAL_LOCKS` is 0.
 21. **Time limits must cover helper processes.** Killing only `git` left its helpers holding the output open, and the scan hung.
 22. **Two copies starting at once** raced while creating the database.
 

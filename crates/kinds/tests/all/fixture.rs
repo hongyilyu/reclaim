@@ -1,0 +1,150 @@
+//! A home folder of its own for each test, and Git commands that can't leave it.
+
+use std::{
+    env, fs,
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::Arc,
+};
+
+use reclaim_core::{Kind, Options, Part, Scan, scan};
+use tempfile::TempDir;
+
+pub const MIB: u64 = 1 << 20;
+/// Set in the home folder's Git configuration.
+pub const OWNER: &str = "owner@example.com";
+/// Set by nobody, as in a repository that a program or a test made.
+pub const STRANGER: &str = "stranger@example.com";
+
+pub struct Fixture {
+    /// Holds everything the test makes.
+    pub root: PathBuf,
+    pub home: PathBuf,
+    _folder: TempDir,
+}
+
+impl Fixture {
+    pub fn new() -> Self {
+        // The usual names start with a dot, and repositories in hidden folders follow other rules.
+        let folder = tempfile::Builder::new().prefix("reclaim-").tempdir().unwrap();
+        let root = folder.path().canonicalize().unwrap();
+        assert!(!root.display().to_string().contains("/."), "set TMPDIR to a folder that isn't hidden");
+        let fixture = Self { home: root.join("home"), root, _folder: folder };
+        fixture.write("home/.gitconfig", &format!("[user]\n\temail = {OWNER}\n"));
+        fixture
+    }
+
+    pub fn path(&self, path: &str) -> PathBuf {
+        self.root.join(path)
+    }
+
+    pub fn write(&self, path: &str, text: &str) {
+        let path = self.path(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    /// Writes a file of so many MiB, to recognize it by its size.
+    pub fn fill(&self, path: &str, mib: u64) {
+        self.write(path, &"x".repeat(usize::try_from(mib * MIB).unwrap()));
+    }
+
+    /// Runs Git in a folder of the fixture, and stops the test if it fails.
+    pub fn git(&self, folder: &str, arguments: &[&str]) {
+        let folder = self.path(folder).canonicalize().unwrap();
+        assert!(folder.starts_with(&self.root), "{} is outside the fixture", folder.display());
+        let mut command = Command::new("git");
+        for (name, _) in env::vars_os().filter(|(name, _)| name.to_string_lossy().starts_with("GIT_")) {
+            command.env_remove(name);
+        }
+        command.env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").env("HOME", &self.home);
+        let output = command.arg("-C").arg(&folder).args(arguments).output().unwrap();
+        assert!(output.status.success(), "git {arguments:?}: {}", String::from_utf8_lossy(&output.stderr));
+    }
+
+    /// Makes a repository with one commit by `author`, who is also set in its own configuration.
+    pub fn repository(&self, folder: &str, author: &str) {
+        self.write(&format!("{folder}/tracked"), "first\n");
+        self.git(folder, &["init", "--quiet", "--initial-branch=main"]);
+        self.git(folder, &["config", "user.name", "Someone"]);
+        self.git(folder, &["config", "user.email", author]);
+        self.git(folder, &["add", "tracked"]);
+        self.git(folder, &["commit", "--quiet", "--message=first"]);
+    }
+
+    /// Makes what Cargo leaves in a target folder.
+    pub fn cargo_target(&self, folder: &str, mib: u64) {
+        let tag =
+            "Signature: 8a477f597d28d172789f06886806bc55\n# This file is a cache directory tag created by cargo.\n";
+        self.write(&format!("{folder}/CACHEDIR.TAG"), tag);
+        self.fill(&format!("{folder}/debug/program"), mib);
+    }
+
+    pub fn scan(&self) -> Found {
+        self.scan_folder("", reclaim_kinds::ALL)
+    }
+
+    pub fn scan_folder(&self, folder: &str, kinds: &[&dyn Kind]) -> Found {
+        let options = Options { folder: Some(self.path(folder)), home: self.home.clone(), threads: 4 };
+        Found { root: self.root.clone(), scan: scan(kinds, &options, &Arc::default()).unwrap() }
+    }
+
+    /// Everything about each file and folder that a scan could change. Reading may change when a
+    /// file was last read, so that is left out.
+    pub fn state(&self) -> Vec<String> {
+        fn add(path: &Path, state: &mut Vec<String>) {
+            let metadata = fs::symlink_metadata(path).unwrap();
+            let (inode, links, blocks) = (metadata.ino(), metadata.nlink(), metadata.blocks());
+            let modified = (metadata.mtime(), metadata.mtime_nsec());
+            let changed = (metadata.ctime(), metadata.ctime_nsec());
+            let size = metadata.size();
+            state.push(format!("{} {inode} {links} {blocks} {size} {modified:?} {changed:?}", path.display()));
+            if metadata.is_dir() {
+                fs::read_dir(path).unwrap().for_each(|entry| add(&entry.unwrap().path(), state));
+            }
+        }
+        let mut state = Vec::new();
+        add(&self.root, &mut state);
+        state.sort();
+        state
+    }
+}
+
+pub struct Found {
+    root: PathBuf,
+    pub scan: Scan,
+}
+
+impl Found {
+    /// Keys of the units of one kind, relative to the fixture.
+    pub fn units(&self, kind: &str) -> Vec<String> {
+        let units = self.scan.units.iter().filter(|unit| unit.kind == kind);
+        units.map(|unit| self.relative(&unit.unit.key)).collect()
+    }
+
+    pub fn projects(&self) -> Vec<String> {
+        self.units("Git projects")
+    }
+
+    /// The parts of a unit that own at least one MiB, as `key: MiB`, relative to the fixture.
+    pub fn sizes(&self, unit: &str) -> Vec<String> {
+        let sizes = self.scan.sizes();
+        let unit = self.scan.units.iter().find(|found| self.relative(&found.unit.key) == unit).unwrap();
+        let parts = unit.holders().zip(&unit.unit.parts).filter(|(holder, _)| sizes[*holder] >= MIB);
+        parts.map(|(holder, part)| format!("{}: {}", self.relative(&part.key), sizes[holder] / MIB)).collect()
+    }
+
+    pub fn part(&self, unit: &str, key: &str) -> &Part {
+        let unit = self.scan.units.iter().find(|found| self.relative(&found.unit.key) == unit).unwrap();
+        unit.unit.parts.iter().find(|part| self.relative(&part.key) == key).unwrap()
+    }
+
+    pub fn everything_else(&self) -> u64 {
+        self.scan.everything_else() / MIB
+    }
+
+    fn relative(&self, key: &str) -> String {
+        key.replace(&format!("{}/", self.root.display()), "")
+    }
+}

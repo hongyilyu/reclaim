@@ -1,0 +1,92 @@
+//! Finds repositories and their checkouts from the files Git leaves on the disk.
+
+use std::{
+    collections::BTreeMap,
+    ffi::OsStr,
+    fs,
+    os::unix::ffi::OsStrExt,
+    path::{Path, PathBuf},
+};
+
+use reclaim_core::Disk;
+
+/// A repository, which is one Git folder and any number of checkouts.
+pub(crate) struct Repository {
+    /// The folder all checkouts share, usually called `.git`.
+    pub(crate) git_folder: PathBuf,
+    /// Those on the scanned disk, with the main one first.
+    pub(crate) checkouts: Vec<Checkout>,
+}
+
+pub(crate) struct Checkout {
+    pub(crate) path: PathBuf,
+    /// Its own Git folder. Only a linked worktree has one that differs from the shared one.
+    pub(crate) git_folder: PathBuf,
+    pub(crate) is_linked: bool,
+    /// Folders inside it that a language can recreate, by the language's name.
+    pub(crate) build_output: BTreeMap<&'static str, Vec<PathBuf>>,
+}
+
+impl Repository {
+    /// Where a person would say the repository is.
+    pub(crate) fn place(&self) -> &Path {
+        let main =
+            self.checkouts.first().filter(|checkout| !checkout.is_linked).map(|checkout| checkout.path.as_path());
+        let around = || self.git_folder.parent().filter(|_| self.git_folder.ends_with(".git"));
+        main.or_else(around).unwrap_or(&self.git_folder)
+    }
+}
+
+/// Finds every repository with something on the scanned disk. A submodule isn't one. It is part of
+/// the checkout around it.
+pub(crate) fn find_repositories(disk: &Disk) -> Vec<Repository> {
+    let mut found: BTreeMap<PathBuf, Vec<Checkout>> = BTreeMap::new();
+    for dot_git in disk.named(".git") {
+        let Some((git_folder, checkout)) = read_checkout(dot_git) else { continue };
+        if !dot_git.is_dir() && is_inside_git_folder(&git_folder) {
+            continue;
+        }
+        let checkouts = found.entry(git_folder).or_default();
+        // A home folder can be a checkout, to keep settings in Git. It holds far more than that.
+        if !disk.home().starts_with(&checkout.path) {
+            checkouts.push(checkout);
+        }
+    }
+    // Bare repositories, and Git folders whose checkout is somewhere else.
+    for folder in disk.named("HEAD").iter().filter_map(|head| head.parent()) {
+        if !folder.ends_with(".git") && is_git_folder(folder) && !is_inside_git_folder(folder) {
+            found.entry(folder.to_path_buf()).or_default();
+        }
+    }
+    let repository = |(git_folder, mut checkouts): (_, Vec<Checkout>)| {
+        checkouts.sort_by_key(|checkout| checkout.is_linked);
+        Repository { git_folder, checkouts }
+    };
+    found.into_iter().map(repository).collect()
+}
+
+/// Follows a `.git` folder, or a `.git` file as worktrees have, to the repository's Git folder.
+/// Returns nothing if that is gone.
+fn read_checkout(dot_git: &Path) -> Option<(PathBuf, Checkout)> {
+    let path = dot_git.parent()?;
+    let own = if dot_git.is_dir() { dot_git.to_path_buf() } else { path.join(read_path(dot_git, b"gitdir: ")?) };
+    let own = own.canonicalize().ok()?;
+    let shared = read_path(&own.join("commondir"), b"");
+    let is_linked = shared.is_some();
+    let shared = shared.map_or(Some(own.clone()), |shared| own.join(shared).canonicalize().ok())?;
+    let checkout = Checkout { path: path.to_path_buf(), git_folder: own, is_linked, build_output: BTreeMap::new() };
+    is_git_folder(&shared).then_some((shared, checkout))
+}
+
+fn read_path(file: &Path, prefix: &[u8]) -> Option<PathBuf> {
+    let text = fs::read(file).ok()?;
+    Some(PathBuf::from(OsStr::from_bytes(text.strip_prefix(prefix)?.trim_ascii_end())))
+}
+
+fn is_git_folder(folder: &Path) -> bool {
+    folder.join("HEAD").is_file() && folder.join("objects").is_dir() && folder.join("refs").is_dir()
+}
+
+fn is_inside_git_folder(folder: &Path) -> bool {
+    folder.ancestors().skip(1).any(is_git_folder)
+}

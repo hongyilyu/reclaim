@@ -9,4 +9,4 @@ Ordinary disk visualizers show folders. They can't tell you that a project has 1
 - [docs/milestones.md](docs/milestones.md): the build, one milestone per section.
 - [docs/known-traps.md](docs/known-traps.md): cases that made an earlier prototype offer to delete the wrong thing, or report the wrong size.
 
-Status: planned. There is no code yet.
+Status: `cargo run --release -- scan` prints what takes the space on your disk. It only reads. There is no window yet, and nothing can be cleared.

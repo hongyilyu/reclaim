@@ -1,0 +1,17 @@
+[package]
+name = "reclaim-kinds"
+description = "The kinds of unit reclaim knows, one file each"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+rayon = "1"
+reclaim-core.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
