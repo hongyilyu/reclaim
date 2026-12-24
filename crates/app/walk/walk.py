@@ -60,11 +60,13 @@ class App:
         for line in self.process.stdout:
             self.answers.put(json.loads(line))
 
-    def open(self):
+    def open(self, has_names=True):
         """Waits for the window, so that it can have the mouse and the keyboard."""
         import x11
 
         self.window = x11.Window("reclaim")
+        if has_names:
+            self.ask("name")
         self.look()
         return self
 
@@ -717,13 +719,18 @@ def pauses(walk):
     walk.note(f"{sum(len(files) for *_, files in os.walk(fixture.home))} files in 1500 projects")
     # What the user gets is optimized too.
     program = [RELEASE / "examples/answers", *command(fixture, "examples/answers")[1:]]
-    # The software driver compiles something for each new kind of shape and keeps it, so that isn't measured.
-    app = walk.start(fixture, program=program).open().scanned()
-    app.settle()
-    walk.note(f"{app.ask('pause'):.0f} ms until the first ring was there, with a driver that has never drawn one")
-    app.close()
+    # The software driver compiles something for each new kind of shape, and keeps it for this number of processors. A
+    # real one doesn't draw with the processors at all, so that isn't measured.
+    for processors in (None, "0-3"):
+        app = walk.start(fixture, processors=processors, program=program).open(has_names=False).scanned()
+        app.settle()
+        where = f"processors {processors}" if processors else "all processors"
+        walk.note(f"{where}: {app.ask('pause'):.0f} ms until the first ring was there, with a driver that has never drawn one")
+        for view in ("List", "Bubbles"):
+            app.view(view)
+        app.close()
     for processors, view in ((None, "Bubbles"), (None, "List"), ("0-3", "Bubbles"), ("0-3", "List")):
-        app = walk.start(fixture, processors=processors, program=program).open().scanned()
+        app = walk.start(fixture, processors=processors, program=program).open(has_names=False).scanned()
         opening = app.ask("pause")
         # It opens with the view of the last time.
         app.list() if view == "List" else app.view("Bubbles")
@@ -743,7 +750,7 @@ def pauses(walk):
         load = " ".join(f"{number:.1f}" for number in os.getloadavg())
         where = f"{view} on processors {processors}" if processors else f"{view} on all processors"
         walk.note(f"{where}: longest pause {longest:.0f} ms in {scans} scans, {opening:.0f} ms while opening, load {load}")
-        if max(longest, opening) > 1000:
+        if max(longest, opening) > 100:
             raise Wrong(f"the main thread stood still for {max(longest, opening):.0f} ms")
         app.close()
 
@@ -757,7 +764,7 @@ def real_disk(walk):
         lines = dict(line.split(":", 1) for line in Path(f"/proc/{app.process.pid}/status").read_text().splitlines())
         return ", ".join(f"{what} {int(lines[name].split()[0]) / 1000:.0f} MB" for what, name in [("now", "VmRSS"), ("at most", "VmHWM")])
 
-    app = walk.start(fixture, program=program).open()
+    app = walk.start(fixture, program=program).open(has_names=False)
     app.news("The first scan. Scanning. ")
     app.shot("first-start", scans=True)
     for number in range(3):
@@ -766,30 +773,38 @@ def real_disk(walk):
             app.shot(f"first-start-{number}", scans=True)
     app.ask("pause")
     app.find("Scan again", seconds=600)
-    walk.note(f"the first scan took {time.monotonic() - app.started:.0f} s, and the longest pause at its end was {app.ask('pause'):.0f} ms. Memory: {memory(app)}")
+    took = time.monotonic() - app.started
     app.shot("ring")
+    walk.note(f"the first scan took {took:.0f} s. Memory: {memory(app)}")
+    walk.note(f"the longest pause until its ring was there was {app.ask('pause'):.0f} ms, with a driver that has never drawn one")
+    pauses = []
+
+    def did(step):
+        app.shot(step)
+        pauses.append(f"{step} {app.ask('pause'):.0f}")
+
     app.click("Git projects, ")
-    app.settle()
-    app.shot("projects")
+    did("projects")
     app.list()
+    did("list-of-projects")
     app.click("This computer")
     app.sees("Everything else, ")
-    app.shot("list")
+    did("list")
     for number in range(3):
         app.first_row()
-        row = app.rows()[number]["label"]
-        app.click(row)
-        app.until(lambda _: not any(row["label"].startswith("Everything else, ") for row in app.look()), "nothing opened")
-        app.shot(f"open-{number}")
+        app.click(app.rows()[number]["label"])
+        app.until(lambda seen: not any(row["label"].startswith("Everything else, ") for row in seen), "nothing opened")
+        did(f"open-{number}")
         app.keys("escape")
         app.sees("Everything else, ")
+        did(f"back-{number}")
     app.click("There ")
-    app.shot("about-the-scan")
+    did("about-the-scan")
     app.keys("escape")
-    walk.note(f"the longest pause while looking around was {app.ask('pause'):.0f} ms")
+    walk.note(f"the longest pause of each step in ms: {', '.join(pauses)}")
     app.close()
 
-    app = walk.start(fixture, program=program).open()
+    app = walk.start(fixture, program=program).open(has_names=False)
     app.sees("Contents", "Stop")
     walk.note(f"after a restart, the last scan and the list are there after {time.monotonic() - app.started:.2f} s")
     app.shot("opened-again", scans=True)

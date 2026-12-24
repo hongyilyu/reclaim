@@ -3,6 +3,7 @@
 //! Each line on the standard input is a question, and each has an answer in one line of JSON:
 //!
 //! - `look` is answered with everything that has a name, and where it is.
+//! - `name` gives every bubble a name, as for a screen reader. Without that a frame takes less time.
 //! - `pause` is answered with the longest time in milliseconds that the main thread needed to react, since the last
 //!   time this was asked. A thread asks it for a sign of life every 5 milliseconds.
 
@@ -17,6 +18,7 @@ use std::{
 use clap::Parser as _;
 use gpui_kit::{AnyWindowHandle, AppContext as _, AsyncApp, test::TestQueryExt as _};
 use reclaim_app::{Arguments, run};
+use reclaim_screen::NamedBubbles;
 use serde_json::{Value, json};
 
 fn main() -> anyhow::Result<()> {
@@ -49,6 +51,11 @@ fn answer(window: AnyWindowHandle, cx: &mut AsyncApp) {
     cx.spawn(async move |cx| {
         while let Ok(question) = questions.recv().await {
             let answer = match question.as_str() {
+                "name" => cx.update(|cx| {
+                    cx.set_global(NamedBubbles);
+                    cx.refresh_windows();
+                    Value::Null
+                }),
                 "look" => cx.update_window(window, |_, window, _| look(window)).unwrap_or_default(),
                 "pause" => json!(longest.take().as_secs_f64() * 1000.),
                 _ => Value::Null,
