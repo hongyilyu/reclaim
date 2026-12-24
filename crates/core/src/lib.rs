@@ -20,7 +20,9 @@ pub use amount::{Round, amount};
 pub use kind::{Action, Disk, Finding, Kind, Noun, Part, Rank, Step, Unit, Warning, Words};
 pub use ledger::{Frees, Held, Holder};
 pub use progress::Progress;
-pub use scan::{BIGGEST, FoundUnit, Freed, LargeFile, LargeFolder, Options, Scan, Space, Unasked, Unreadable, scan};
+pub use scan::{
+    BIGGEST, FoundUnit, Freed, LargeFile, LargeFolder, Options, Scan, Space, Unasked, Unreadable, scan, threads,
+};
 pub use walk::{read_file, read_start};
 
 /// Why a scan has no result.

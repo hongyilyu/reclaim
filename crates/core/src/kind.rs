@@ -84,7 +84,7 @@ impl Noun {
 
     /// A number with its word, such as "7 branches".
     #[must_use]
-    pub fn count(&self, count: usize) -> String {
+    pub fn count(&self, count: u64) -> String {
         format!("{count} {}", if count == 1 { &self.one } else { &self.many })
     }
 }

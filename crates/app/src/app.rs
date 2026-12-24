@@ -1,19 +1,18 @@
 //! Owns what the window shows: runs scans in the background, keeps the last good one, and does what the view asks for.
 
 use std::{
-    path::PathBuf,
     sync::Arc,
     thread::{self, JoinHandle},
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, Instant},
 };
 
 use async_channel::{Receiver, TryRecvError};
 use gpui_kit::{AppContext as _, Context, Entity, IntoElement, Render, Subscription, Window};
-use reclaim_core::{Error, Kind, Options, Progress, scan};
+use reclaim_core::{Error, Options, Progress, scan, threads};
 
 use crate::{
-    Checked, Event, Last, Now, Shown, View,
-    store::{Done, Place, Store},
+    Checked, Event, Now, Setup, Shown, View,
+    store::{Done, Store},
 };
 
 /// How often the view is drawn while a scan runs, and how soon its result is noticed.
@@ -21,25 +20,15 @@ const TICK: Duration = Duration::from_millis(100);
 /// How long closing the window can take because of a scan. A program that it has asked something can need longer.
 const PATIENCE: Duration = Duration::from_secs(2);
 
-/// What to scan, and where to keep the result.
-#[derive(Clone)]
-pub struct Setup {
-    /// What can be found.
-    pub kinds: &'static [&'static dyn Kind],
-    /// The folder to scan, or `None` for the whole disk that holds the home folder.
-    pub folder: Option<PathBuf>,
-    /// The user's home folder.
-    pub home: PathBuf,
-    /// The folder for the app's own data.
-    pub data: PathBuf,
-}
-
 /// The content of the window, with this view in it.
 pub struct App<V> {
     view: Entity<V>,
     shown: Shown,
     setup: Setup,
-    store: Option<Store>,
+    store: Store,
+    /// Whether the last scan was looked for in the database. No new one is shown before that, because it can only
+    /// replace what is known.
+    has_read: bool,
     scanning: JoinHandle<()>,
     _events: Subscription,
 }
@@ -47,24 +36,23 @@ pub struct App<V> {
 impl<V: View> App<V> {
     /// Shows the last scan as soon as it is read, and starts a new one.
     pub fn new(setup: Setup, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let place = Place { data: setup.data.clone(), folder: setup.folder.clone(), home: setup.home.clone() };
-        let (store, results) = Store::start(place, setup.kinds);
+        let (store, results) = Store::start(setup.clone());
         Self::listen(results, window, cx);
         let (now, scanning) = Self::scan(&setup, window, cx);
-        let shown = Shown { last: None, now, trouble: None, home: setup.home.as_path().into() };
+        let shown = Shown { last: None, now, trouble: None };
         let view = cx.new(|cx| V::new(shown.clone(), window, cx));
-        let events = cx.subscribe_in(&view, window, |app, _, event, window, cx| app.on_event(*event, window, cx));
+        let events = cx.subscribe_in(&view, window, |app, _, event, window, cx| app.on_event(event, window, cx));
         // macOS ends the app without dropping anything.
         cx.on_app_quit(|app, _| {
             app.finish();
             async {}
         })
         .detach();
-        Self { view, shown, setup, store: Some(store), scanning, _events: events }
+        Self { view, shown, setup, store, has_read: false, scanning, _events: events }
     }
 
     /// Does what the user wants. Whatever a view can ask for besides this belongs here too.
-    fn on_event(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_event(&mut self, event: &Event, window: &mut Window, cx: &mut Context<Self>) {
         match (event, &self.shown.now) {
             (Event::Stop, Now::Running(progress)) => progress.cancel(),
             (Event::Stop, _) | (Event::Scan, Now::Running(_)) => return,
@@ -84,9 +72,16 @@ impl<V: View> App<V> {
         cx.spawn_in(window, async move |app, cx| {
             let result = loop {
                 cx.background_executor().timer(TICK).await;
+                let draw = |app: &mut Self, cx: &mut Context<Self>| {
+                    app.view.update(cx, |_, cx| cx.notify());
+                    app.has_read
+                };
+                if !app.update(cx, draw)? {
+                    continue;
+                }
                 match result.try_recv() {
                     Ok(result) => break result,
-                    Err(TryRecvError::Empty) => app.update(cx, |app, cx| app.view.update(cx, |_, cx| cx.notify()))?,
+                    Err(TryRecvError::Empty) => {}
                     Err(TryRecvError::Closed) => {
                         break Err(Ended::Failed("something went wrong in the app".to_owned()));
                     }
@@ -98,14 +93,15 @@ impl<V: View> App<V> {
         (Now::Running(progress), thread)
     }
 
-    fn scanned(&mut self, result: Result<Last, Ended>, window: &mut Window, cx: &mut Context<Self>) {
+    fn scanned(&mut self, result: Result<Checked, Ended>, window: &mut Window, cx: &mut Context<Self>) {
         self.shown.now = match result {
-            Ok(last) => {
-                let last = Arc::new(last);
-                if let Some(store) = &self.store {
-                    store.save(last.clone());
-                }
-                self.shown.last = Some(last);
+            Ok(scan) if !scan.has_something() && self.shown.last.as_ref().is_some_and(Checked::has_something) => {
+                let what = "nothing that reclaim knows is left here";
+                Now::Failed(format!("{what}. Check that every drive is connected, and that you can read the folders"))
+            }
+            Ok(scan) => {
+                self.store.save(scan.clone());
+                self.shown.last = Some(scan);
                 Now::Finished
             }
             Err(Ended::Stopped) => Now::Stopped,
@@ -119,16 +115,17 @@ impl<V: View> App<V> {
             while let Ok(done) = results.recv().await {
                 app.update_in(cx, |app, window, cx| app.stored(done, window, cx))?;
             }
-            anyhow::Ok(())
+            // Something went wrong in there. Scans can be shown all the same.
+            app.update(cx, |app, _| app.has_read = true)
         })
         .detach();
     }
 
     fn stored(&mut self, done: Done, window: &mut Window, cx: &mut Context<Self>) {
+        self.has_read = true;
         self.shown.trouble = match done {
             Done::Read(Ok(last)) => {
-                // A scan that ended before this is newer.
-                self.shown.last = self.shown.last.take().or(last.map(Arc::new));
+                self.shown.last = last;
                 None
             }
             Done::Read(Err(error)) => Some(format!("The last scan can't be shown, because {error}")),
@@ -140,7 +137,7 @@ impl<V: View> App<V> {
 }
 
 impl<V> App<V> {
-    /// Stops the scan, so that it removes its temporary files, and saves what isn't saved yet.
+    /// Stops the scan, so that it removes its temporary files, and waits for what isn't saved yet.
     fn finish(&mut self) {
         if let Now::Running(progress) = &self.shown.now {
             progress.cancel();
@@ -149,7 +146,7 @@ impl<V> App<V> {
         while !self.scanning.is_finished() && Instant::now() < until {
             thread::sleep(Duration::from_millis(5));
         }
-        self.store = None;
+        self.store.finish();
     }
 }
 
@@ -172,18 +169,13 @@ enum Ended {
 }
 
 /// Scans on a thread of its own. If that thread dies, there is no answer.
-fn start(setup: &Setup, progress: &Arc<Progress>) -> (JoinHandle<()>, Receiver<Result<Last, Ended>>) {
+fn start(setup: &Setup, progress: &Arc<Progress>) -> (JoinHandle<()>, Receiver<Result<Checked, Ended>>) {
     let (send, result) = async_channel::bounded(1);
-    let threads = thread::available_parallelism().map_or(8, usize::from).min(16);
-    let options = Options { folder: setup.folder.clone(), home: setup.home.clone(), threads };
+    let options = Options { folder: setup.folder.clone(), home: setup.home.clone(), threads: threads() };
     let (kinds, progress) = (setup.kinds, progress.clone());
     let work = move || {
-        let result = scan(kinds, &options, &progress);
-        let made = SystemTime::now();
-        _ = send.send_blocking(match result {
-            Ok(scan) => Checked::new(scan)
-                .map(|scan| Last { scan, made })
-                .map_err(|problem| Ended::Failed(format!("the scan is wrong: {problem}"))),
+        _ = send.send_blocking(match scan(kinds, &options, &progress) {
+            Ok(scan) => Checked::new(scan).map_err(|problem| Ended::Failed(format!("the scan is wrong: {problem}"))),
             Err(Error::Cancelled) => Err(Ended::Stopped),
             Err(error) => Err(Ended::Failed(error.to_string())),
         });

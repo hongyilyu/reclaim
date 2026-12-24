@@ -3,24 +3,27 @@
 use std::{
     fs,
     os::unix::fs::{MetadataExt, PermissionsExt},
-    path::Path,
     sync::Arc,
     thread,
     time::{Duration, SystemTime},
 };
 
 use reclaim_app::{
-    Checked, Last,
-    store::{Error, Place, read, save},
+    Checked, Setup,
+    store::{Error, read, save},
 };
-use reclaim_core::{Kind, Options, Progress, Scan};
+use reclaim_core::{Options, Progress, Scan};
 use reclaim_kinds::ALL;
 use rusqlite::Connection;
 
-use crate::fixture::{Fixture, last, scan};
+use crate::fixture::{Fixture, Same, scan};
 
-fn read_again(place: &Place) -> Option<Last> {
-    read(place, ALL).unwrap()
+fn last() -> Checked {
+    Checked::new(scan()).unwrap()
+}
+
+fn read_again(setup: &Setup) -> Option<Checked> {
+    read(setup).unwrap()
 }
 
 fn open(fixture: &Fixture) -> Connection {
@@ -43,16 +46,16 @@ fn state(fixture: &Fixture) -> Vec<(String, Vec<u8>, u32, i64, i64, u64)> {
 #[test]
 fn a_saved_scan_is_the_same_as_before() {
     let fixture = Fixture::new();
-    assert_eq!(read_again(&fixture.place()), None);
+    assert_eq!(read_again(&fixture.setup()), None);
     let last = last();
-    save(&fixture.place(), &last).unwrap();
-    let again = read_again(&fixture.place()).unwrap();
+    save(&fixture.setup(), &last).unwrap();
+    let again = read_again(&fixture.setup()).unwrap();
     assert_eq!(again, last);
 
     let holders: Vec<usize> = (0..7).collect();
     let asked = [&holders[..1], &holders[1..3], &holders[2..6], &holders];
-    assert_eq!(asked.map(|asked| again.scan.frees(asked)), asked.map(|asked| last.scan.frees(asked)));
-    assert_eq!((again.scan.sizes(), again.scan.remainder()), (last.scan.sizes(), last.scan.remainder()));
+    assert_eq!(asked.map(|asked| again.frees(asked)), asked.map(|asked| last.frees(asked)));
+    assert_eq!((again.sizes(), again.remainder()), (last.sizes(), last.remainder()));
 }
 
 #[test]
@@ -70,28 +73,31 @@ fn a_real_scan_keeps_every_limit_and_is_the_same_after_a_restart() {
     let options = Options { folder: setup.folder, home: setup.home, threads: 4 };
     let scan = reclaim_core::scan(ALL, &options, &Arc::new(Progress::default())).unwrap();
     assert!(scan.units.len() >= 3);
-    let last = Last { scan: Checked::new(scan).unwrap(), made: SystemTime::now() };
-    save(&fixture.place(), &last).unwrap();
-    assert_eq!(read_again(&fixture.place()), Some(last));
+    let last = Checked::new(scan).unwrap();
+    save(&fixture.setup(), &last).unwrap();
+    assert_eq!(read_again(&fixture.setup()), Some(last));
 }
 
 #[test]
 fn a_new_scan_replaces_only_the_one_of_the_same_folder() {
     let fixture = Fixture::new();
-    let place = fixture.place();
-    let places = [
-        place.clone(),
-        Place { folder: None, ..place.clone() },
-        Place { folder: Some(fixture.path("home/app")), ..place.clone() },
-        Place { home: fixture.path("other"), ..place.clone() },
+    let setup = fixture.setup();
+    let setups = [
+        setup.clone(),
+        Setup { folder: None, ..setup.clone() },
+        Setup { folder: Some(fixture.path("home/app")), ..setup.clone() },
+        Setup { home: fixture.path("other"), ..setup.clone() },
     ];
-    let made = |number: u64| Last { made: SystemTime::UNIX_EPOCH + Duration::from_secs(number), ..last() };
-    for (place, number) in places.iter().zip(1..) {
-        assert_eq!(read_again(place), None);
-        save(place, &made(number)).unwrap();
+    let made = |number| {
+        let made = SystemTime::UNIX_EPOCH + Duration::from_secs(number);
+        Checked::new(Scan { made, ..scan() }).unwrap()
+    };
+    for (setup, number) in setups.iter().zip(1..) {
+        assert_eq!(read_again(setup), None);
+        save(setup, &made(number)).unwrap();
     }
-    save(&place, &made(9)).unwrap();
-    assert_eq!(places.map(|place| read_again(&place).unwrap()), [9, 2, 3, 4].map(made));
+    save(&setup, &made(9)).unwrap();
+    assert_eq!(setups.map(|setup| read_again(&setup).unwrap()), [9, 2, 3, 4].map(made));
     let count: i64 = open(&fixture).query_row("SELECT count(*) FROM scans", [], |row| row.get(0)).unwrap();
     assert_eq!(count, 4);
 }
@@ -100,8 +106,21 @@ fn a_new_scan_replaces_only_the_one_of_the_same_folder() {
 fn only_the_user_can_read_what_is_saved() {
     let fixture = Fixture::new();
     let mode = |path: &str| fs::metadata(fixture.path(path)).unwrap().permissions().mode() & 0o777;
-    save(&fixture.place(), &last()).unwrap();
+    save(&fixture.setup(), &last()).unwrap();
     assert_eq!([mode("data"), mode("data/reclaim.sqlite"), mode("data/lock")], [0o700, 0o600, 0o600]);
+}
+
+/// Someone can end the app after it made the file and before it wrote anything. Anybody could make such a file.
+#[test]
+fn an_empty_file_becomes_a_database_that_only_the_user_can_read() {
+    let fixture = Fixture::new();
+    fs::create_dir(fixture.path("data")).unwrap();
+    let file = fixture.path("data/reclaim.sqlite");
+    fs::write(&file, "").unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    save(&fixture.setup(), &last()).unwrap();
+    assert_eq!(read_again(&fixture.setup()), Some(last()));
+    assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
 }
 
 /// Trap 28.
@@ -114,8 +133,8 @@ fn a_file_that_is_not_ours_stays_as_it_is() {
     let check = |content: &str| {
         fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
         let before = state(&fixture);
-        assert!(matches!(read(&fixture.place(), ALL), Err(Error::Foreign(_))), "{content}");
-        let error = save(&fixture.place(), &last()).unwrap_err();
+        assert!(matches!(read(&fixture.setup()), Err(Error::Foreign(_))), "{content}");
+        let error = save(&fixture.setup(), &last()).unwrap_err();
         assert!(matches!(error, Error::Foreign(_)) && error.to_string().contains("isn't from reclaim"), "{content}");
         assert_eq!(state(&fixture), before, "{content}");
         fs::remove_file(&file).unwrap();
@@ -133,7 +152,7 @@ fn a_file_that_is_not_ours_stays_as_it_is() {
 #[test]
 fn a_database_from_a_newer_version_stays_as_it_is() {
     let fixture = Fixture::new();
-    save(&fixture.place(), &last()).unwrap();
+    save(&fixture.setup(), &last()).unwrap();
     let database = open(&fixture);
     let version = |name: &str| database.query_row(name, [], |row| row.get::<_, i64>(0)).unwrap();
     let migrations = version("SELECT count(*) FROM migrations");
@@ -142,7 +161,7 @@ fn a_database_from_a_newer_version_stays_as_it_is() {
     drop(database);
 
     let before = state(&fixture);
-    for error in [read(&fixture.place(), ALL).unwrap_err(), save(&fixture.place(), &last()).unwrap_err()] {
+    for error in [read(&fixture.setup()).unwrap_err(), save(&fixture.setup(), &last()).unwrap_err()] {
         assert!(matches!(error, Error::Newer(_)), "{error}");
     }
     assert_eq!(state(&fixture), before);
@@ -151,13 +170,13 @@ fn a_database_from_a_newer_version_stays_as_it_is() {
 #[test]
 fn a_damaged_file_is_told_and_kept() {
     let fixture = Fixture::new();
-    save(&fixture.place(), &last()).unwrap();
+    save(&fixture.setup(), &last()).unwrap();
     let file = fixture.path("data/reclaim.sqlite");
     let mut content = fs::read(&file).unwrap();
     content[100..].fill(0xa5);
     fs::write(&file, content).unwrap();
     let before = state(&fixture);
-    for error in [read(&fixture.place(), ALL).unwrap_err(), save(&fixture.place(), &last()).unwrap_err()] {
+    for error in [read(&fixture.setup()).unwrap_err(), save(&fixture.setup(), &last()).unwrap_err()] {
         assert!(matches!(error, Error::Damaged(_)), "{error}");
     }
     assert_eq!(state(&fixture), before);
@@ -167,7 +186,7 @@ fn a_damaged_file_is_told_and_kept() {
 #[test]
 fn a_scan_that_can_not_be_right_is_told_and_replaced_by_the_next() {
     let fixture = Fixture::new();
-    let place = fixture.place();
+    let setup = fixture.setup();
     let changes = [
         ("\"key\":\"branch\"", "\"key\":\"history\""),
         ("\"key\":\"Node\"", "\"key\":\"No\\u0000de\""),
@@ -180,43 +199,48 @@ fn a_scan_that_can_not_be_right_is_told_and_replaced_by_the_next() {
         ("\"kind\":\"Applications\"", "\"kind\":\"Games\""),
         ("\"secs\":86400", "\"secs\":18446744073709551615"),
         ("\"is_whole_disk\":false", "\"is_whole_disk\":0"),
-        ("\"scan\":", "\"scam\":"),
+        ("\"units\":", "\"unit\":"),
     ];
     for (from, to) in changes {
-        save(&place, &last()).unwrap();
+        save(&setup, &last()).unwrap();
         let database = open(&fixture);
         let changed = database
-            .execute("UPDATE scans SET content = replace(content, ?1, ?2) WHERE instr(content, ?1) > 0", [from, to])
+            .execute("UPDATE scans SET scan = replace(scan, ?1, ?2) WHERE instr(scan, ?1) > 0", [from, to])
             .unwrap();
         drop(database);
         assert_eq!(changed, 1, "{from} isn't saved");
-        assert!(matches!(read(&place, ALL), Err(Error::BadScan(_))), "{to}");
+        assert!(matches!(read(&setup), Err(Error::BadScan(_))), "{to}");
     }
-    let last = last();
-    save(&place, &last).unwrap();
-    assert_eq!(read_again(&place), Some(last));
+    save(&setup, &last()).unwrap();
+    assert_eq!(read_again(&setup), Some(last()));
 }
 
 #[test]
 fn a_kind_that_is_gone_is_told() {
+    static OTHERS: [&dyn reclaim_core::Kind; 1] = [&Same("Games")];
     let fixture = Fixture::new();
-    save(&fixture.place(), &last()).unwrap();
-    let kinds: Vec<&dyn Kind> = ALL.iter().copied().filter(|kind| kind.name() != "Applications").collect();
-    assert!(matches!(read(&fixture.place(), &kinds), Err(Error::BadScan(problem)) if problem.contains("Applications")));
+    save(&fixture.setup(), &last()).unwrap();
+    let error = read(&fixture.setup_with(&OTHERS)).unwrap_err();
+    assert!(matches!(&error, Error::BadScan(problem) if problem.contains("Package caches")), "{error}");
 }
 
 #[test]
 fn a_data_folder_that_can_not_be_written_still_shows_the_last_scan() {
     let fixture = Fixture::new();
     let last = last();
-    save(&fixture.place(), &last).unwrap();
+    save(&fixture.setup(), &last).unwrap();
     let allow = |path: &str, mode| fs::set_permissions(fixture.path(path), fs::Permissions::from_mode(mode)).unwrap();
     for (folder, file) in [(0o500, 0o600), (0o500, 0o400), (0o700, 0o400)] {
         allow("data/reclaim.sqlite", file);
         allow("data", folder);
-        let (saved, again) = (save(&fixture.place(), &self::last()), read(&fixture.place(), ALL));
+        let (saved, again) = (save(&fixture.setup(), &last), read(&fixture.setup()));
         allow("data", 0o700);
-        assert!(saved.is_err(), "{folder:o} {file:o}");
+        // In plain words, without the query.
+        let problem = saved.unwrap_err().to_string();
+        assert!(
+            problem.ends_with("can't be used: attempt to write a readonly database"),
+            "{folder:o} {file:o} {problem}"
+        );
         assert_eq!(again.unwrap().as_ref(), Some(&last), "{folder:o} {file:o}");
     }
 }
@@ -225,38 +249,37 @@ fn a_data_folder_that_can_not_be_written_still_shows_the_last_scan() {
 fn a_data_folder_that_can_not_be_made_is_an_error_with_its_name() {
     let fixture = Fixture::new();
     fs::write(fixture.path("file"), "").unwrap();
-    let place = Place { data: fixture.path("file/data"), ..fixture.place() };
-    assert!(read(&place, ALL).unwrap_err().to_string().contains("file/data"));
+    let setup = Setup { data: fixture.path("file/data"), ..fixture.setup() };
+    assert!(read(&setup).unwrap_err().to_string().contains("file/data"));
 }
 
-/// Someone can end the app after it made the file and before it wrote anything.
+/// Such as one that was stopped in the middle of its work.
 #[test]
-fn an_empty_file_is_a_new_database() {
+fn a_copy_that_never_lets_go_is_told() {
     let fixture = Fixture::new();
-    fs::create_dir(fixture.path("data")).unwrap();
-    fs::write(fixture.path("data/reclaim.sqlite"), "").unwrap();
-    let last = last();
-    save(&fixture.place(), &last).unwrap();
-    assert_eq!(read_again(&fixture.place()), Some(last));
+    save(&fixture.setup(), &last()).unwrap();
+    let lock = fs::File::open(fixture.path("data/lock")).unwrap();
+    lock.lock().unwrap();
+    assert!(matches!(read(&fixture.setup()), Err(Error::Busy(_))));
+    drop(lock);
+    assert_eq!(read_again(&fixture.setup()), Some(last()));
 }
 
 /// Trap 22.
 #[test]
 fn many_copies_can_start_at_once() {
     let fixture = Fixture::new();
-    let saved = scan();
-    let copy = |number: u64| {
-        let (place, scan): (Place, Scan) = (fixture.place(), saved.clone());
+    let copy = || {
+        let setup = fixture.setup();
         move || {
-            read(&place, ALL).unwrap();
-            let made = SystemTime::UNIX_EPOCH + Duration::from_secs(number);
-            save(&place, &Last { scan: Checked::new(scan).unwrap(), made }).unwrap();
-            read(&place, ALL).unwrap().unwrap()
+            read(&setup).unwrap();
+            save(&setup, &last()).unwrap();
+            read(&setup).unwrap().unwrap()
         }
     };
-    let copies: Vec<_> = (0..8).map(|number| thread::spawn(copy(number))).collect();
+    let copies: Vec<_> = (0..8).map(|_| thread::spawn(copy())).collect();
     for copy in copies {
-        assert_eq!(*copy.join().unwrap().scan, saved);
+        assert_eq!(copy.join().unwrap(), last());
     }
-    assert!(!Path::new(&fixture.path("data/reclaim.sqlite-journal")).exists());
+    assert!(!fixture.path("data/reclaim.sqlite-journal").exists());
 }

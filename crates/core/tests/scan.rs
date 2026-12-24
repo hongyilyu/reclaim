@@ -8,6 +8,7 @@ use std::{
     os::unix::fs::{MetadataExt, PermissionsExt, symlink},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
+    time::SystemTime,
 };
 
 use reclaim_core::{
@@ -719,4 +720,20 @@ fn a_scan_says_which_kind_is_at_work_and_what_it_waits_for() {
     let said: Vec<_> = waiter.said.lock().unwrap().iter().flatten().cloned().collect();
     assert_eq!(said, ["Looking at: Waiters", "Asking someone", "Looking at: Waiters"]);
     assert_eq!(waiter.progress.doing(), None);
+    assert_eq!(waiter.progress.text(), "Scanning. 2 of 2 files and folders measured");
+}
+
+/// Trap 16. What a scan says about places can be compared, although the home folder is a link here.
+#[test]
+fn a_scan_knows_the_home_folder_without_links_and_when_it_was_made() {
+    let root = folder();
+    let real = root.path().canonicalize().unwrap().join("real");
+    write(&real.join("file"), MIB);
+    let link = root.path().join("link");
+    symlink(&real, &link).unwrap();
+    let before = SystemTime::now();
+    let options = Options { folder: Some(link.clone()), home: link, threads: 1 };
+    let scan = scan(&[], &options, &Arc::default()).unwrap();
+    assert_eq!((&scan.root, &scan.home), (&real, &real));
+    assert!(before <= scan.made && scan.made <= SystemTime::now());
 }

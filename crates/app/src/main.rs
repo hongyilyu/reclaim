@@ -1,11 +1,9 @@
 //! The desktop app.
 
 use clap::Parser as _;
-use reclaim_app::{Arguments, list::List, run};
+use reclaim_app::{Arguments, run};
 
 fn main() -> anyhow::Result<()> {
-    let setup = Arguments::parse().setup()?;
-    // This is the line that chooses the view.
-    run::<List>(setup, |_, _| ());
+    run(Arguments::parse().setup()?, |_, _| ());
     Ok(())
 }

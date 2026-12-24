@@ -444,6 +444,11 @@ def failures(walk):
     fails("Permission denied")
     app.shot("folder-is-closed")
     fixture.home.chmod(0o700)
+    # As it can be where a drive or a locked home folder belongs.
+    (fixture.home / "README.txt").write_text("Nothing to see")
+    fails("nothing that reclaim knows is left here")
+    app.shot("folder-has-nothing-known")
+    (fixture.home / "README.txt").unlink()
     fixture.home.rmdir()
     away.rename(fixture.home)
     app.click("Scan again")
@@ -603,16 +608,16 @@ def display(walk):
     fixture = walk.fixture()
     fixture.fill("file", 1)
     clean = {name: os.environ[name] for name in ("PATH", "LANG") if name in os.environ}
-    for name, display in [
-        ("none", {}),
-        ("empty", {"DISPLAY": ""}),
-        ("dead", {"DISPLAY": ":4242"}),
-        ("dead-wayland", {"WAYLAND_DISPLAY": "nothing", "XDG_RUNTIME_DIR": str(fixture.root)}),
+    for name, display, says in [
+        ("none", {}, "there is no display"),
+        ("empty", {"DISPLAY": ""}, "there is no display"),
+        ("dead", {"DISPLAY": ":4242"}, "the display doesn't work"),
+        ("dead-wayland", {"WAYLAND_DISPLAY": "no", "XDG_RUNTIME_DIR": str(fixture.root)}, "the display doesn't work"),
     ]:
         program = command(fixture, "reclaim-app")
         ended = subprocess.run(program, env=clean | display, capture_output=True, text=True, timeout=20)
         walk.note(f"{name}: ended with {ended.returncode} and said {ended.stderr.strip()!r}")
-        if ended.returncode != 1 or "there is no display that works" not in ended.stderr or "panicked" in ended.stderr:
+        if ended.returncode != 1 or says not in ended.stderr or "panicked" in ended.stderr:
             raise Wrong(f"{name} isn't an error in plain words")
         if fixture.data.exists():
             raise Wrong("it made a data folder")

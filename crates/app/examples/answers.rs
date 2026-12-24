@@ -16,11 +16,11 @@ use std::{
 
 use clap::Parser as _;
 use gpui_kit::{AnyWindowHandle, AppContext as _, AsyncApp, test::TestQueryExt as _};
-use reclaim_app::{Arguments, list::List, run};
+use reclaim_app::{Arguments, run};
 use serde_json::{Value, json};
 
 fn main() -> anyhow::Result<()> {
-    run::<List>(Arguments::parse().setup()?, answer);
+    run(Arguments::parse().setup()?, answer);
     Ok(())
 }
 

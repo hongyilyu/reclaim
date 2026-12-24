@@ -7,9 +7,9 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
             // Both are bytes, because a path doesn't have to be text. The folder is empty for the whole disk.
             table.binary("folder");
             table.binary("home");
-            // The scan and when it was made, as JSON. It is always read and replaced as a whole. What a new version
+            // As JSON, because it is always read and replaced as a whole. What a new version
             // can't read counts as damaged, so a change to it needs a migration that removes the old ones.
-            table.long_text("content");
+            table.long_text("scan");
             table.unique(["folder", "home"]);
         })
         .await

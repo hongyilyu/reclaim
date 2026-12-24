@@ -38,6 +38,18 @@ impl Progress {
         self.measured.load(Relaxed)
     }
 
+    /// How far the scan is, in a few words for the user who waits.
+    #[must_use]
+    pub fn text(&self) -> String {
+        let (found, measured) = (self.found(), self.measured());
+        match self.doing() {
+            _ if self.is_cancelled() => "Stopping the scan".to_owned(),
+            Some(doing) => format!("Scanning. {found} files and folders found. {doing}"),
+            None if measured == 0 => format!("Scanning. {found} files and folders found"),
+            None => format!("Scanning. {measured} of {found} files and folders measured"),
+        }
+    }
+
     /// What happens between the two walks, such as "Looking at: Git projects". Several things can happen at
     /// once, and this is the one that started last.
     #[must_use]

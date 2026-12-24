@@ -1,0 +1,269 @@
+//! What the app does for whatever view it has: scans, keeps the last good one and says what goes on.
+//!
+//! The view here is another one than the list, as the ring screen will be (3e). It only needs what the app gives to
+//! every view.
+
+use std::{
+    fs::{self, File},
+    os::unix::fs::PermissionsExt,
+    sync::{
+        LazyLock,
+        atomic::{AtomicUsize, Ordering::Relaxed},
+    },
+};
+
+use gpui_kit::{
+    Context, EventEmitter, IntoElement, Render, Role, TestAppContext, TestSupportExt as _, Window, base::Button, div,
+    prelude::*,
+};
+use reclaim_app::{
+    Checked, Event, Now, Setup, Shown, View,
+    store::{read, save},
+};
+use reclaim_core::{Disk, Finding, Holder, Kind, Unit, Words};
+use reclaim_kinds::ALL;
+
+use crate::{
+    fixture::{Fixture, Waits},
+    window::Test,
+};
+
+/// Says everything in a few lines, with a button for each thing that the user can want.
+struct Plain(Shown);
+
+impl EventEmitter<Event> for Plain {}
+
+impl View for Plain {
+    fn new(shown: Shown, _: &mut Window, _: &mut Context<Self>) -> Self {
+        Self(shown)
+    }
+
+    fn show(&mut self, shown: Shown, _: &mut Window, cx: &mut Context<Self>) {
+        self.0 = shown;
+        cx.notify();
+    }
+}
+
+impl Render for Plain {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut lines = vec![match &self.0.now {
+            Now::Running(progress) => format!("now: {}", progress.text()),
+            Now::Finished => "now: finished".to_owned(),
+            Now::Stopped => "now: stopped".to_owned(),
+            Now::Failed(reason) => format!("now: {reason}"),
+        }];
+        lines.push(format!("trouble: {:?}", self.0.trouble));
+        lines.push(self.0.last.as_ref().map_or_else(|| "last: none".to_owned(), describe));
+        let line = |line: String| div().id(line.clone()).role(Role::Label).aria_label(line).test_support().h_4();
+        let button = |name: &'static str, event: Event| {
+            let press = cx.listener(move |_, _, _, cx| cx.emit(event.clone()));
+            Button::new(name).accessibility_label(name).h_4().w_16().on_click(press)
+        };
+        let buttons = [button("Scan", Event::Scan), button("Stop", Event::Stop)];
+        div().size_full().children(lines.into_iter().map(line)).children(buttons)
+    }
+}
+
+/// Each unit with its size, and what clearing everything frees that grows back.
+fn describe(scan: &Checked) -> String {
+    let sizes = scan.sizes();
+    let megabytes = |bytes: u64| bytes / 1_000_000;
+    let units = scan.units.iter().map(|found| {
+        let place =
+            found.unit.place.as_ref().map(|place| place.strip_prefix(&scan.home).unwrap().display().to_string());
+        format!("{} {} {}", found.words.unit.one, place.unwrap_or_default(), megabytes(found.size(&sizes)))
+    });
+    let parts = scan.units.iter().filter(|found| found.can_be_cleared);
+    let parts = parts.flat_map(|found| found.holders().zip(&found.unit.parts));
+    let grows_back = parts.filter(|(_, part)| part.finding == Some(Finding::GrowsBack));
+    let selected: Vec<Holder> = grows_back.map(|(holder, _)| holder).collect();
+    format!("last: {:?} frees {}", units.collect::<Vec<_>>(), megabytes(scan.frees(&selected).at_most))
+}
+
+/// What the fixture has.
+const FOUND: &str = "last: [\"language  2\", \"project app 7\"] frees 6";
+
+fn saved(setup: &Setup) -> Option<Checked> {
+    read(setup).unwrap()
+}
+
+/// 3e, and trap 16: the home folder is a link here, and a view can tell what is in it all the same.
+#[gpui_kit::test]
+fn another_view_takes_the_place_of_the_list(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let link = fixture.path("link");
+    std::os::unix::fs::symlink(fixture.path("home"), &link).unwrap();
+    let setup = Setup { folder: Some(link.clone()), home: link, ..fixture.setup() };
+    let mut test = Test::open::<Plain>(cx, setup);
+    test.see(FOUND);
+    test.see("now: finished");
+    fixture.fill("home/.npm/other", 3);
+    test.click("Scan");
+    test.see("last: [\"language  5\", \"project app 7\"] frees 9");
+}
+
+#[gpui_kit::test]
+fn the_last_scan_is_there_before_a_new_one_ends(cx: &mut TestAppContext) {
+    // Finds what the others find, and never ends by itself.
+    static WAITS: Waits = Waits(AtomicUsize::new(0));
+    static KINDS: LazyLock<Vec<&'static dyn Kind>> =
+        LazyLock::new(|| ALL.iter().copied().chain([&WAITS as &dyn Kind]).collect());
+    let fixture = Fixture::new();
+    let mut test = Test::open::<Plain>(cx, fixture.setup());
+    test.see(FOUND);
+    let cx = test.close();
+    let before = saved(&fixture.setup());
+    assert!(before.is_some(), "closing the window has saved it");
+
+    let mut test = Test::open::<Plain>(cx, fixture.setup_with(&KINDS));
+    test.see(FOUND);
+    test.see("now: Scanning. 12 files and folders found. Looking at: Waits");
+    // Another one can't start now, so stopping this one stops everything.
+    test.click("Scan");
+    test.see("now: Scanning. ");
+    test.click("Stop");
+    test.see("now: stopped");
+    assert_eq!(WAITS.0.load(Relaxed), 0);
+    test.see(FOUND);
+    test.click("Stop");
+    test.see("now: stopped");
+    test.click("Scan");
+    test.see("now: Scanning. 12 files and folders found. Looking at: Waits");
+    test.close();
+    assert_eq!(WAITS.0.load(Relaxed), 0, "closing the window ends the scan");
+    assert_eq!(saved(&fixture.setup()), before);
+}
+
+#[gpui_kit::test]
+fn a_scan_that_fails_or_finds_nothing_keeps_the_last_good_one(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let mut test = Test::open::<Plain>(cx, fixture.setup());
+    test.see(FOUND);
+    let (home, away) = (fixture.path("home"), fixture.path("away"));
+    fs::rename(&home, &away).unwrap();
+    let mut fails = |reason: &str| {
+        test.click("Scan");
+        test.see(&format!("now: {reason}"));
+        test.see(FOUND);
+        assert_eq!(saved(&fixture.setup()).unwrap().units.len(), 2, "{reason}");
+    };
+    fails(&format!("{}: No such file", home.display()));
+    fs::create_dir(&home).unwrap();
+    fails(&format!("{} has nothing on this disk", home.display()));
+    // As where a drive or a locked home folder belongs.
+    fs::write(home.join("README.txt"), "Nothing to see").unwrap();
+    fails("nothing that reclaim knows is left here. Check that every drive is connected");
+    fs::remove_dir_all(&home).unwrap();
+    fs::rename(&away, &home).unwrap();
+    let close = |mode| {
+        for folder in ["home/.npm", "home/app"] {
+            fs::set_permissions(fixture.path(folder), fs::Permissions::from_mode(mode)).unwrap();
+        }
+    };
+    close(0);
+    test.click("Scan");
+    test.see("now: nothing that reclaim knows is left here");
+    close(0o700);
+    test.see(FOUND);
+    test.click("Scan");
+    test.see("now: finished");
+}
+
+/// Without a last scan there is nothing to lose, and a folder with small files is worth showing.
+#[gpui_kit::test]
+fn a_folder_without_anything_known_is_shown_if_nothing_was_there_before(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    fixture.fill("home/notes/file", 1);
+    let setup = Setup { folder: Some(fixture.path("home/notes")), ..fixture.setup() };
+    let mut test = Test::open::<Plain>(cx, setup.clone());
+    test.see("last: [] frees 0");
+    test.click("Scan");
+    test.see("now: finished");
+    test.close();
+    assert!(saved(&setup).is_some());
+}
+
+/// A scan can end before the database could be read, and may only replace what is known.
+#[gpui_kit::test]
+fn a_new_scan_waits_for_the_last_one(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let mut test = Test::open::<Plain>(cx, fixture.setup());
+    test.see(FOUND);
+    let cx = test.close();
+    let lock = File::open(fixture.path("data/lock")).unwrap();
+    lock.lock().unwrap();
+    fs::rename(fixture.path("home"), fixture.path("away")).unwrap();
+    fixture.fill("home/notes", 1);
+    let mut test = Test::open::<Plain>(cx, fixture.setup());
+    test.see("now: Scanning. 2 of 2");
+    test.see("last: none");
+    drop(lock);
+    test.see(FOUND);
+    test.see("now: nothing that reclaim knows is left here");
+}
+
+/// A database of another program stays, and the app works without one.
+#[gpui_kit::test]
+fn trouble_with_the_database_is_told_until_it_is_over(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let file = fixture.path("data/reclaim.sqlite");
+    fs::create_dir(fixture.path("data")).unwrap();
+    fs::write(&file, "My notes").unwrap();
+    let mut test = Test::open::<Plain>(cx, fixture.setup());
+    test.see(FOUND);
+    test.see("trouble: Some(\"This scan isn't saved, because ");
+    assert_eq!(fs::read_to_string(&file).unwrap(), "My notes");
+    fs::remove_file(&file).unwrap();
+    test.click("Scan");
+    test.see("trouble: None");
+    assert!(saved(&fixture.setup()).is_some());
+}
+
+/// The scan in the database is of a kind that this version doesn't have.
+#[gpui_kit::test]
+fn a_damaged_scan_is_told_until_the_next_one_is_saved(cx: &mut TestAppContext) {
+    static WAITS: Waits = Waits(AtomicUsize::new(0));
+    static KINDS: [&dyn Kind; 1] = [&WAITS];
+    let fixture = Fixture::new();
+    save(&fixture.setup(), &Checked::new(crate::fixture::scan()).unwrap()).unwrap();
+    let mut test = Test::open::<Plain>(cx, fixture.setup_with(&KINDS));
+    test.see("trouble: Some(\"The last scan can't be shown, because the saved scan is damaged: there is no kind");
+    test.see("last: none");
+    test.click("Stop");
+    test.see("now: stopped");
+    let cx = test.close();
+    let mut test = Test::open::<Plain>(cx, fixture.setup());
+    test.see(FOUND);
+    test.see("trouble: None");
+}
+
+/// Fails the first time, as if there was a mistake in a kind.
+struct Stumbles(AtomicUsize);
+
+impl Kind for Stumbles {
+    fn name(&self) -> &'static str {
+        "Stumbles"
+    }
+
+    fn words(&self) -> Words {
+        Words::default()
+    }
+
+    fn find(&self, _: &Disk) -> Vec<Unit> {
+        assert!(self.0.fetch_add(1, Relaxed) > 0, "this is part of the test");
+        Vec::new()
+    }
+}
+
+#[gpui_kit::test]
+fn a_mistake_in_a_kind_is_a_scan_that_did_not_work(cx: &mut TestAppContext) {
+    static STUMBLE: Stumbles = Stumbles(AtomicUsize::new(0));
+    static STUMBLES: [&dyn Kind; 1] = [&STUMBLE];
+    let fixture = Fixture::new();
+    let setup = fixture.setup_with(&STUMBLES);
+    let mut test = Test::open::<Plain>(cx, setup.clone());
+    test.see("now: something went wrong in the app");
+    assert_eq!(saved(&setup), None);
+    test.click("Scan");
+    test.see("now: finished");
+}

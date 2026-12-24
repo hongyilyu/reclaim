@@ -1,9 +1,10 @@
 //! What the list says, row by row.
 
-use std::{cmp::Reverse, time::SystemTime};
+use std::cmp::Reverse;
 
-use jiff::{Timestamp, tz::TimeZone};
 use reclaim_core::{Finding, FoundUnit, Noun, Part, Round, Scan, amount, text};
+
+use crate::view::date;
 
 /// One row. Its size is on the left, and the lines are below its title.
 pub(super) struct Row {
@@ -22,6 +23,10 @@ pub(super) enum Key {
     LargeFolder(String),
     LargeFile(String),
     Part(String),
+    /// Of the unit that is open.
+    Title,
+    /// Of a group.
+    Heading(String),
     /// A row about the disk or the scan.
     About(String),
 }
@@ -37,7 +42,7 @@ impl Row {
     }
 
     fn heading(size: Option<u64>, title: &str, lines: Vec<String>) -> Self {
-        Self { is_heading: true, ..Self::new(Key::About(title.to_owned()), size, title.to_owned(), lines) }
+        Self { is_heading: true, ..Self::new(Key::Heading(title.to_owned()), size, title.to_owned(), lines) }
     }
 
     pub(super) fn opens(&self) -> bool {
@@ -88,7 +93,7 @@ pub(super) fn of_disk(scan: &Scan) -> Vec<Row> {
 fn about_scan(scan: &Scan) -> Vec<Row> {
     let mut rows = Vec::new();
     if scan.unasked.files > 0 {
-        let files = Noun::new("file", "files").count(usize::try_from(scan.unasked.files).unwrap_or(usize::MAX));
+        let files = Noun::new("file", "files").count(scan.unasked.files);
         let bytes = amount(scan.unasked.bytes, Round::Up);
         let effect = format!(
             "Counted in full. Up to {bytes} may be counted twice, and what couldn't be read may be larger than shown by up to as much"
@@ -101,9 +106,8 @@ fn about_scan(scan: &Scan) -> Vec<Row> {
             rows.extend(about);
         }
     };
-    let unreadable = scan.unreadable.iter().map(|folder| {
-        let path = text(&folder.path);
-        Row::new(Key::About(format!("unreadable {path}")), None, path, vec![folder.reason.clone()])
+    let unreadable = scan.unreadable.iter().enumerate().map(|(at, folder)| {
+        Row::new(Key::About(format!("unreadable {at}")), None, text(&folder.path), vec![folder.reason.clone()])
     });
     add("Couldn't be read", unreadable.collect());
     let warnings = scan.warnings.iter().enumerate().map(|(at, warning)| {
@@ -121,8 +125,9 @@ pub(super) fn of_unit(found: &FoundUnit, scan: &Scan) -> Vec<Row> {
     let size = |part: &Part, holder: usize| (!part.paths.is_empty()).then(|| sizes[holder]);
     parts.sort_by_key(|(part, holder)| Reverse(size(part, *holder)));
 
-    let place = found.unit.place.iter().map(|place| text(place));
-    let mut rows = vec![Row::heading(Some(found.size(&sizes)), &found.unit.name, place.collect())];
+    let place = found.unit.place.iter().map(|place| text(place)).collect();
+    let title = Row::heading(Some(found.size(&sizes)), &found.unit.name, place);
+    let mut rows = vec![Row { key: Key::Title, ..title }];
     let words = &found.words;
     type Is = fn(&Option<Finding>) -> bool;
     let groups: [(&str, Option<&str>, Is); 4] = [
@@ -141,8 +146,6 @@ pub(super) fn of_unit(found: &FoundUnit, scan: &Scan) -> Vec<Row> {
         rows.push(Row::heading(known.reduce(|a, b| a + b), title, lines.collect()));
         rows.extend(of_group.into_iter().map(|(part, holder)| part_row(part, size(part, *holder))));
     }
-    // A unit can be called like one of its groups.
-    rows[0].key = Key::About(String::new());
     rows
 }
 
@@ -159,7 +162,7 @@ fn part_row(part: &Part, size: Option<u64>) -> Row {
 
 /// How many there are of each, such as "3 worktrees and 1 branch".
 fn count<'a>(all: impl Iterator<Item = &'a Noun>) -> String {
-    let mut counts: Vec<(&Noun, usize)> = Vec::new();
+    let mut counts: Vec<(&Noun, u64)> = Vec::new();
     for noun in all {
         match counts.iter_mut().find(|(other, _)| *other == noun) {
             Some((_, count)) => *count += 1,
@@ -190,14 +193,9 @@ fn capitalized(word: &str) -> String {
     characters.next().map(|first| first.to_uppercase().chain(characters).collect()).unwrap_or_default()
 }
 
-/// A time where the user is. A file can say that it is from a time that no calendar has, and then this says nothing.
-pub(super) fn date(time: SystemTime, format: &str) -> Option<String> {
-    Timestamp::try_from(time).ok()?.to_zoned_datetime(TimeZone::system()).strftime(format).to_string().into()
-}
-
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::{path::PathBuf, time::SystemTime};
 
     use reclaim_core::{Frees, Held, LargeFile, LargeFolder, Rank, Space, Unasked, Unit, Unreadable, Warning, Words};
 
@@ -239,6 +237,8 @@ mod tests {
         let held = |holder, megabytes| Held { holders: vec![holder], frees: Frees::Always, bytes: megabytes * MB };
         Scan {
             root: "/".into(),
+            home: "/home/ada".into(),
+            made: SystemTime::UNIX_EPOCH,
             is_whole_disk: true,
             space: Space { size: 9_000 * MB, free: 1_000 * MB },
             units: vec![FoundUnit { kind: "Projects".to_owned(), words, can_be_cleared: true, unit, first: 0 }],
@@ -318,17 +318,10 @@ mod tests {
     #[test]
     fn each_row_has_a_key_of_its_own() {
         let mut scan = scan();
-        // The names of a unit and its parts come from the disk.
+        // A unit can be called like one of its groups.
         "Suggested".clone_into(&mut scan.units[0].unit.name);
         for rows in [of_disk(&scan), of_unit(&scan.units[0], &scan)] {
             assert!((0..rows.len()).all(|at| rows[..at].iter().all(|row| row.key != rows[at].key)));
         }
-    }
-
-    #[test]
-    fn a_time_without_a_date_is_left_out() {
-        let day = |seconds| std::time::Duration::from_secs(seconds);
-        assert!(date(SystemTime::UNIX_EPOCH - day(400 * 86_400), "%Y").is_some_and(|year| year == "1968"));
-        assert_eq!(SystemTime::UNIX_EPOCH.checked_add(day(1 << 60)).and_then(|time| date(time, "%Y")), None);
     }
 }

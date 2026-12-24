@@ -12,6 +12,8 @@ use reclaim_core::{BIGGEST, Scan, text};
 ///   fail.
 /// - No key is empty or has the character with the number 0. The keys of the units of a kind are different, those of
 ///   the parts of a unit, and those of large folders together with the paths of large files.
+///
+/// It is shared, so a copy costs nothing.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Checked(Arc<Scan>);
 
@@ -29,6 +31,13 @@ impl Deref for Checked {
 }
 
 impl Checked {
+    /// Whether anything takes space that a kind knows or that is large. If nothing does although something did before,
+    /// a drive isn't connected, or a folder can't be read.
+    #[must_use]
+    pub fn has_something(&self) -> bool {
+        self.sizes().iter().any(|size| *size > 0)
+    }
+
     /// Checks a scan.
     ///
     /// # Errors

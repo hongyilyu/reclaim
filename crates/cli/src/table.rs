@@ -217,6 +217,8 @@ mod tests {
         let cache = vec![part("cache", Rank::Cache, &["/home/ada/.npm"], Some(Finding::GrowsBack))];
         Scan {
             root: "/".into(),
+            home: "/home/ada".into(),
+            made: SystemTime::UNIX_EPOCH,
             is_whole_disk: true,
             space: Space { size: 20_000_000_000, free: 5_000_000_000 },
             units: vec![

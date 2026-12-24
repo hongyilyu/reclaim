@@ -4,9 +4,11 @@ use std::{
     ops::Range,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
+    thread,
+    time::SystemTime,
 };
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::Error as _};
 
 use crate::{
     Disk, Error, Frees, Held, Holder, Kind, Progress, Rank, Unit, Warning, Words,
@@ -26,13 +28,25 @@ pub struct Options {
     pub threads: usize,
 }
 
+/// As many threads as a scan can make use of here.
+#[must_use]
+pub fn threads() -> usize {
+    thread::available_parallelism().map_or(8, usize::from).min(16)
+}
+
 /// What takes the space on a disk. It is plain data, and everything it can answer comes from its
-/// fields, so a saved scan answers the same questions. After reading one, use [`Scan::find_kinds`].
+/// fields, so a saved scan answers the same questions. Read one with [`Scan::from_json`].
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Scan {
     /// The folder that was scanned, without symbolic links in its path.
     #[serde(with = "crate::saved")]
     pub root: PathBuf,
+    /// The user's home folder, without symbolic links in its path.
+    #[serde(with = "crate::saved")]
+    pub home: PathBuf,
+    /// When the scan ended.
+    #[serde(with = "crate::saved")]
+    pub made: SystemTime,
     /// Whether that was a whole disk.
     pub is_whole_disk: bool,
     /// How big the disk is, read after the scan.
@@ -225,17 +239,19 @@ impl Scan {
         freed
     }
 
-    /// Gives each unit the words of its kind again, which aren't saved with a scan.
+    /// Reads a scan that serde wrote as JSON. Each unit gets the words of its kind again, which aren't written.
     ///
     /// # Errors
     ///
-    /// Fails with the name of a kind that isn't in `kinds`.
-    pub fn find_kinds(mut self, kinds: &[&dyn Kind]) -> Result<Self, String> {
-        for found in &mut self.units {
-            let kind = kinds.iter().find(|kind| kind.name() == found.kind).ok_or_else(|| found.kind.clone())?;
+    /// Fails if this isn't a scan, or if it has a kind that isn't in `kinds`.
+    pub fn from_json(json: &str, kinds: &[&dyn Kind]) -> Result<Self, serde_json::Error> {
+        let mut scan: Self = serde_json::from_str(json)?;
+        for found in &mut scan.units {
+            let kind = kinds.iter().find(|kind| kind.name() == found.kind);
+            let kind = kind.ok_or_else(|| serde_json::Error::custom(format!("there is no kind {:?}", found.kind)))?;
             (found.words, found.can_be_cleared) = (kind.words(), kind.can_be_cleared());
         }
-        Ok(self)
+        Ok(scan)
     }
 
     fn used(&self) -> u64 {
@@ -291,7 +307,7 @@ pub fn scan(kinds: &[&dyn Kind], options: &Options, progress: &Arc<Progress>) ->
     let kept_whole = kept_whole.iter().filter_map(|folder| folder.canonicalize().ok()).collect();
     let (units, claims) = claim(found, set_apart, &tree.root);
     let parts = units.last().map_or(0, |unit| unit.holders().end);
-    let plan = Plan { home: disk.home, claims, parts, kept_whole, threads: options.threads };
+    let plan = Plan { home: disk.home.clone(), claims, parts, kept_whole, threads: options.threads };
     let measured = measure(&tree, plan, progress)?;
 
     let large_folder = |(at, (path, parts_inside)): (usize, (PathBuf, Vec<Holder>))| {
@@ -304,6 +320,8 @@ pub fn scan(kinds: &[&dyn Kind], options: &Options, progress: &Arc<Progress>) ->
     let large_file = |(at, path)| LargeFile { path, holder: first_file + at };
     Ok(Scan {
         root: tree.root.clone(),
+        home: disk.home,
+        made: SystemTime::now(),
         is_whole_disk: options.folder.is_none(),
         space: space_of(&tree.root)?,
         units,

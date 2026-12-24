@@ -4,13 +4,12 @@
 //! can start at once, and if both scan, the scan that ends last is kept.
 
 use std::{
-    fs::{DirBuilder, File, OpenOptions},
+    fs::{self, DirBuilder, File, OpenOptions, Permissions, TryLockError},
     io::{self, Read},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
-    sync::Arc,
     thread::{self, JoinHandle},
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, Instant},
 };
 
 use async_channel::{Receiver, Sender};
@@ -22,10 +21,9 @@ use laravel::{
     },
     db,
 };
-use reclaim_core::{Kind, Scan, text};
-use serde::{Deserialize, Serialize};
+use reclaim_core::{Scan, text};
 
-use crate::{Checked, Last};
+use crate::{Checked, Setup};
 
 db::migrations!(fn migrations = "database/migrations");
 
@@ -34,7 +32,7 @@ const LOCK: &str = "lock";
 /// Marks the file as a database of this app. SQLite has a place for this in every file.
 const OURS: u32 = u32::from_be_bytes(*b"RCLM");
 /// How long another copy of the app may have the database.
-const PATIENCE: Duration = Duration::from_secs(10);
+const PATIENCE: Duration = Duration::from_secs(3);
 
 /// Why a scan can't be read or saved.
 #[derive(Debug, thiserror::Error)]
@@ -72,57 +70,44 @@ pub enum Error {
     BadScan(String),
 }
 
-/// Whose scans to keep, and where.
-#[derive(Clone)]
-pub struct Place {
-    /// The folder for the app's own data.
-    pub data: PathBuf,
-    /// The folder that is scanned, or `None` for the whole disk.
-    pub folder: Option<PathBuf>,
-    /// The user's home folder. With another one, other things belong to the units.
-    pub home: PathBuf,
-}
-
 /// What the thread has done.
 pub enum Done {
     /// It looked for the last good scan. This comes once, before anything else.
-    Read(Result<Option<Last>, Error>),
+    Read(Result<Option<Checked>, Error>),
     /// It saved a scan.
     Saved(Result<(), Error>),
 }
 
 /// The thread, and what connects it to the window.
 pub struct Store {
-    scans: Sender<Arc<Last>>,
+    scans: Sender<Checked>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl Store {
     /// Starts the thread, which reads the last good scan first.
     #[must_use]
-    pub fn start(place: Place, kinds: &'static [&'static dyn Kind]) -> (Self, Receiver<Done>) {
-        let (scans, new) = async_channel::unbounded::<Arc<Last>>();
+    pub fn start(setup: Setup) -> (Self, Receiver<Done>) {
+        let (scans, new) = async_channel::unbounded();
         let (done, results) = async_channel::unbounded();
         let work = move || {
             // Nobody listens anymore once the window is closed. What is left is saved all the same.
-            _ = done.send_blocking(Done::Read(read(&place, kinds)));
-            while let Ok(last) = new.recv_blocking() {
-                _ = done.send_blocking(Done::Saved(save(&place, &last)));
+            _ = done.send_blocking(Done::Read(read(&setup)));
+            while let Ok(scan) = new.recv_blocking() {
+                _ = done.send_blocking(Done::Saved(save(&setup, &scan)));
             }
         };
         (Self { scans, thread: Some(thread::spawn(work)) }, results)
     }
 
     /// Saves a scan in place of the last one of the same folder.
-    pub fn save(&self, last: Arc<Last>) {
-        // The thread only ends when this is dropped.
-        _ = self.scans.try_send(last);
+    pub fn save(&self, scan: Checked) {
+        // The thread only ends with `finish`.
+        _ = self.scans.try_send(scan);
     }
-}
 
-impl Drop for Store {
-    /// Waits until everything is saved.
-    fn drop(&mut self) {
+    /// Waits until everything is saved, and ends the thread.
+    pub fn finish(&mut self) {
         self.scans.close();
         if let Some(thread) = self.thread.take() {
             _ = thread.join();
@@ -130,30 +115,21 @@ impl Drop for Store {
     }
 }
 
-#[derive(Serialize, Deserialize)]
-struct Content<S> {
-    #[serde(with = "reclaim_core::saved")]
-    made: SystemTime,
-    scan: S,
-}
-
 /// The last good scan, if there is one.
 ///
 /// # Errors
 ///
 /// Fails if the database or the scan in it can't be used.
-pub fn read(place: &Place, kinds: &[&dyn Kind]) -> Result<Option<Last>, Error> {
-    let (folder, home) = place.key();
-    let content = in_database(&place.data, async move || {
-        db::query!("SELECT content FROM scans WHERE folder = {folder} AND home = {home}").scalar::<String>().await
+pub fn read(setup: &Setup) -> Result<Option<Checked>, Error> {
+    let (folder, home) = key(setup);
+    let json = in_database(&setup.data, async move || {
+        db::query!("SELECT scan FROM scans WHERE folder = {folder} AND home = {home}").scalar::<String>().await
     })?;
-    content.map(|content| parse(&content, kinds).map_err(Error::BadScan)).transpose()
-}
-
-fn parse(content: &str, kinds: &[&dyn Kind]) -> Result<Last, String> {
-    let Content { made, scan } = serde_json::from_str::<Content<Scan>>(content).map_err(|error| error.to_string())?;
-    let scan = scan.find_kinds(kinds).map_err(|kind| format!("this version has no kind {kind:?}"))?;
-    Ok(Last { scan: Checked::new(scan).map_err(|error| error.to_string())?, made })
+    let parse = |json: String| {
+        let scan = Scan::from_json(&json, setup.kinds).map_err(|error| Error::BadScan(error.to_string()))?;
+        Checked::new(scan).map_err(|error| Error::BadScan(error.to_string()))
+    };
+    json.map(parse).transpose()
 }
 
 /// Puts a scan in place of the last one of the same folder. If anything goes wrong, that one stays.
@@ -161,15 +137,15 @@ fn parse(content: &str, kinds: &[&dyn Kind]) -> Result<Last, String> {
 /// # Errors
 ///
 /// Fails if the database can't be written.
-pub fn save(place: &Place, last: &Last) -> Result<(), Error> {
-    let (folder, home) = place.key();
-    let content = serde_json::to_string(&Content { made: last.made, scan: &*last.scan });
-    in_database(&place.data, async move || {
-        let content = content?;
+pub fn save(setup: &Setup, scan: &Checked) -> Result<(), Error> {
+    let (folder, home) = key(setup);
+    let json = serde_json::to_string(&**scan);
+    in_database(&setup.data, async move || {
+        let json = json?;
         // One statement is a transaction of its own.
         db::query!(
-            "INSERT INTO scans (folder, home, content) VALUES ({folder}, {home}, {content})
-             ON CONFLICT (folder, home) DO UPDATE SET content = excluded.content"
+            "INSERT INTO scans (folder, home, scan) VALUES ({folder}, {home}, {json})
+             ON CONFLICT (folder, home) DO UPDATE SET scan = excluded.scan"
         )
         .insert()
         .await?;
@@ -177,11 +153,11 @@ pub fn save(place: &Place, last: &Last) -> Result<(), Error> {
     })
 }
 
-impl Place {
-    fn key(&self) -> (Vec<u8>, Vec<u8>) {
-        let bytes = |path: &Path| path.as_os_str().as_encoded_bytes().to_vec();
-        (self.folder.as_deref().map(bytes).unwrap_or_default(), bytes(&self.home))
-    }
+/// What a scan is saved under: the folder, or nothing for the whole disk, and the home folder, because with another
+/// one other things belong to the units.
+fn key(setup: &Setup) -> (Vec<u8>, Vec<u8>) {
+    let bytes = |path: &Path| path.as_os_str().as_encoded_bytes().to_vec();
+    (setup.folder.as_deref().map(bytes).unwrap_or_default(), bytes(&setup.home))
 }
 
 /// Opens the database, brings it up to date, does the work and closes it again.
@@ -240,11 +216,11 @@ fn wait_for(lock: &Path) -> io::Result<Option<File>> {
     loop {
         match file.try_lock() {
             Ok(()) => return Ok(Some(file)),
-            Err(std::fs::TryLockError::WouldBlock) if Instant::now() < until => {
+            Err(TryLockError::WouldBlock) if Instant::now() < until => {
                 thread::sleep(Duration::from_millis(20));
             }
-            Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
-            Err(std::fs::TryLockError::Error(error)) => return Err(error),
+            Err(TryLockError::WouldBlock) => return Ok(None),
+            Err(TryLockError::Error(error)) => return Err(error),
         }
     }
 }
@@ -262,9 +238,9 @@ fn identify(path: &Path) -> Result<(), Error> {
         }
         Err(error) => return Err(system(error)),
     };
-    // The app was ended before it wrote anything.
+    // The app was ended before it wrote anything, or someone else made the file and everybody can read it.
     if start.is_empty() {
-        return Ok(());
+        return fs::set_permissions(path, Permissions::from_mode(0o600)).map_err(system);
     }
     // <https://www.sqlite.org/fileformat2.html#the_database_header>
     let number = |at: usize| start.get(at..at + 4).and_then(|bytes| Some(u32::from_be_bytes(bytes.try_into().ok()?)));

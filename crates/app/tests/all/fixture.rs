@@ -5,10 +5,11 @@ use std::{
     fs,
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicUsize, Ordering::Relaxed},
     time::{Duration, SystemTime},
 };
 
-use reclaim_app::{Checked, Last, Setup, store::Place};
+use reclaim_app::Setup;
 use reclaim_core::{
     Disk, Finding, FoundUnit, Frees, Held, Kind, LargeFile, LargeFolder, Noun, Part, Rank, Scan, Space, Unasked, Unit,
     Unreadable, Warning,
@@ -62,11 +63,6 @@ impl Fixture {
         let home = self.path("home");
         Setup { kinds, folder: Some(home.clone()), home, data: self.path("data") }
     }
-
-    pub fn place(&self) -> Place {
-        let home = self.path("home");
-        Place { data: self.path("data"), folder: Some(home.clone()), home }
-    }
 }
 
 /// A scan with one of everything, and with names and times that are hard to write down.
@@ -103,6 +99,8 @@ pub fn scan() -> Scan {
     let held = |holders: &[usize], frees, bytes| Held { holders: holders.to_vec(), frees, bytes };
     Scan {
         root: odd(b"line\nbreak-\xff"),
+        home: "/home/ada".into(),
+        made: SystemTime::UNIX_EPOCH + Duration::new(1_800_000_000, 7),
         is_whole_disk: false,
         space: Space { size: 1 << 50, free: 12_345 },
         units: vec![
@@ -136,12 +134,8 @@ pub fn scan() -> Scan {
     }
 }
 
-pub fn last() -> Last {
-    Last { scan: Checked::new(scan()).unwrap(), made: SystemTime::now() }
-}
-
-/// Never finds anything, and only ends when the scan is stopped.
-pub struct Waits;
+/// Never finds anything, and only ends when the scan is stopped. It counts how many scans are here.
+pub struct Waits(pub AtomicUsize);
 
 impl Kind for Waits {
     fn name(&self) -> &'static str {
@@ -153,9 +147,39 @@ impl Kind for Waits {
     }
 
     fn find(&self, disk: &Disk) -> Vec<Unit> {
+        self.0.fetch_add(1, Relaxed);
         while !disk.is_cancelled() {
             std::thread::sleep(Duration::from_millis(1));
         }
+        self.0.fetch_sub(1, Relaxed);
         Vec::new()
+    }
+}
+
+/// Finds the home folder, always under the same key.
+pub struct Same(pub &'static str);
+
+impl Kind for Same {
+    fn name(&self) -> &'static str {
+        self.0
+    }
+
+    fn words(&self) -> reclaim_core::Words {
+        reclaim_core::Words::default()
+    }
+
+    fn find(&self, disk: &Disk) -> Vec<Unit> {
+        let folder = if self.0 == "First" { ".npm" } else { "app" };
+        let part = Part {
+            key: "part".to_owned(),
+            name: format!("{} part", self.0),
+            what: Noun::new("part", "parts"),
+            evidence: None,
+            rank: Rank::Project,
+            paths: vec![disk.home().join(folder)],
+            last_used: None,
+            finding: None,
+        };
+        vec![Unit { key: "same".to_owned(), name: format!("{} unit", self.0), place: None, parts: vec![part] }]
     }
 }
