@@ -48,9 +48,9 @@ pub(crate) struct Plan {
 
 pub(crate) struct Measured {
     pub(crate) held: Vec<Held>,
-    /// Numbered from the last part on.
-    pub(crate) large_folders: Vec<PathBuf>,
-    /// Those outside large folders, numbered from the last large folder on.
+    /// Numbered from the last part on, each with the parts inside it.
+    pub(crate) large_folders: Vec<(PathBuf, Vec<Holder>)>,
+    /// Those that don't count for a large folder, numbered from the last large folder on.
     pub(crate) large_files: Vec<PathBuf>,
     pub(crate) unreadable: BTreeMap<PathBuf, io::ErrorKind>,
     /// How many files couldn't be asked what they share.
@@ -239,8 +239,9 @@ impl Meter {
 
         // A large file in a large folder that can be removed as a whole counts for that folder. `None`
         // is a name anywhere else.
-        let removable_row =
-            |folder: usize| rows_around[folder].filter(|row| !rows[*row].holds_a_part).map(|row| self.plan.parts + row);
+        let removable_row = |folder: usize| {
+            rows_around[folder].filter(|row| rows[*row].parts_inside.is_empty()).map(|row| self.plan.parts + row)
+        };
         let mut file_holders: Vec<Vec<Option<Holder>>> =
             files.iter().map(|file| file.names.values().map(|folder| removable_row(*folder)).collect()).collect();
         let is_alone = |file: &LargeFile| file_holders[file.number].iter().all(Option::is_none);
@@ -278,7 +279,7 @@ impl Meter {
         Measured {
             held: held.into_held(),
             large_files: large_files.into_iter().filter_map(first_name).collect(),
-            large_folders: rows.into_iter().map(|row| row.path).collect(),
+            large_folders: rows.into_iter().map(|row| (row.path, row.parts_inside)).collect(),
             unreadable: into_inner(self.unreadable),
             unasked: self.unasked.into_inner(),
         }

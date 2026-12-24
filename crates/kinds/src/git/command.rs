@@ -9,7 +9,7 @@ use std::{
     process::Command,
 };
 
-use super::repository::Repository;
+use super::repository::{Checkout, Repository};
 
 /// Why Git gave no answer.
 #[derive(Debug, thiserror::Error)]
@@ -116,48 +116,52 @@ pub(crate) fn has_commit_by(repository: &Repository, emails: &[String]) -> Resul
     Ok(false)
 }
 
-/// Whether a tracked file differs from the last commit in any checkout.
+/// Whether a tracked file differs from the last commit in any checkout. An edit in one of them is
+/// enough, also when another can't be read.
 pub(crate) fn has_edits(repository: &Repository) -> Result<bool, GitError> {
-    for checkout in &repository.checkouts {
-        if has_split_index(&checkout.git_folder)? {
-            return Err(GitError::SplitIndex);
-        }
-        let ask =
-            |settings: &[_], arguments: &[_]| git(&checkout.path, Some(&checkout.git_folder), settings, arguments);
-        let output = ask(&[], &["config", "--list", "-z"])?;
-        // A filter is a program that `git status` would run, and Git LFS writes files when it does.
-        let filters = entries(&output).filter(|(key, _)| key.starts_with("filter."));
-        let mut settings: Vec<_> =
-            filters.map(|(key, _)| (key.to_owned(), if key.ends_with(".required") { "false" } else { "" })).collect();
-        settings.push(("core.fsmonitor".to_owned(), "false"));
-        settings.push(("core.hooksPath".to_owned(), "/dev/null"));
-
-        let status = ["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=dirty"];
-        if !ask(&settings, &status)?.is_empty() {
-            return Ok(true);
-        }
+    let answers: Vec<_> = repository.checkouts.iter().map(is_edited).collect();
+    if answers.iter().any(|answer| matches!(answer, Ok(true))) {
+        return Ok(true);
     }
-    Ok(false)
+    answers.into_iter().find(Result::is_err).unwrap_or(Ok(false))
+}
+
+fn is_edited(checkout: &Checkout) -> Result<bool, GitError> {
+    if has_split_index(&checkout.git_folder)? {
+        return Err(GitError::SplitIndex);
+    }
+    let ask = |settings: &[_], arguments: &[_]| git(&checkout.path, Some(&checkout.git_folder), settings, arguments);
+    let output = ask(&[], &["config", "--list", "-z"])?;
+    // A filter is a program that `git status` would run, and Git LFS writes files when it does.
+    let filters = entries(&output).filter(|(key, _)| key.starts_with("filter."));
+    let mut settings: Vec<_> =
+        filters.map(|(key, _)| (key.to_owned(), if key.ends_with(".required") { "false" } else { "" })).collect();
+    settings.push(("core.fsmonitor".to_owned(), "false"));
+    settings.push(("core.hooksPath".to_owned(), "/dev/null"));
+
+    let status = ["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=dirty"];
+    Ok(!ask(&settings, &status)?.is_empty())
 }
 
 /// Whether the index only has changes to a shared one. Git leaves old shared files behind for a while,
 /// so having such a file says nothing. A split index names its file in an extension called `link`.
 fn has_split_index(git_folder: &Path) -> io::Result<bool> {
-    let index = match fs::read(git_folder.join("index")) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-        index => index?,
-    };
     let checksums = fs::read_dir(git_folder)?.flatten().filter_map(|file| {
         let name = file.file_name();
-        let checksum = name.to_str()?.strip_prefix("sharedindex.")?;
+        let checksum = name.to_str()?.strip_prefix("sharedindex.").filter(|checksum| !checksum.is_empty())?;
         let byte = |at| u8::from_str_radix(checksum.get(at..at + 2)?, 16).ok();
         (0..checksum.len()).step_by(2).map(byte).collect::<Option<Vec<_>>>()
     });
+    let checksums: Vec<_> = checksums.collect();
+    if checksums.is_empty() {
+        return Ok(false);
+    }
+    let index = fs::read(git_folder.join("index"))?;
     // Between the name and the checksum are four bytes with the length.
     let is_named = |checksum: &Vec<u8>| {
         index.windows(8 + checksum.len()).any(|bytes| bytes.starts_with(b"link") && bytes[8..] == checksum[..])
     };
-    Ok(checksums.into_iter().any(|checksum| is_named(&checksum)))
+    Ok(checksums.iter().any(is_named))
 }
 
 fn ask<S: AsRef<OsStr>>(repository: &Repository, arguments: &[S]) -> Result<String, GitError> {

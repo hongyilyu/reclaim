@@ -17,7 +17,7 @@ Something inside a unit that is listed in its detail view, such as a worktree, a
 _Avoid_: child, component
 
 **Large folder**:
-A folder with a lot of space that no unit owns, such as a scratch folder or what a build left behind. It has a name the user recognizes, and counts everything in it that no unit owns.
+A folder with a lot of space that no unit owns, such as a scratch folder or what a build left behind. It has a name the user recognizes, and counts everything in it that no unit owns. When a unit's part is inside, large single files in it are shown on their own.
 _Avoid_: junk, leftovers
 
 **Everything else**:

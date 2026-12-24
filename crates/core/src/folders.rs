@@ -34,8 +34,8 @@ pub(crate) type FolderBytes = Vec<(usize, u64)>;
 pub(crate) struct Row {
     pub(crate) path: PathBuf,
     pub(crate) folder: usize,
-    /// Then it can't be removed as a whole, so the large files in it have rows of their own.
-    pub(crate) holds_a_part: bool,
+    /// With one inside, it can't be removed as a whole, so its large files have rows of their own.
+    pub(crate) parts_inside: Vec<Holder>,
 }
 
 /// What decides which folders get a row.
@@ -127,12 +127,20 @@ impl Folders {
         large_inside: &HashMap<usize, Vec<usize>>,
     ) -> Vec<Row> {
         let path = self.path(id);
-        let is_part = |claim: &Claim| matches!(claim, Claim::Part(_));
-        let holds_a_part = rule.claims.iter().any(|(claimed, claim)| is_part(claim) && claimed.starts_with(&path));
-        let is_in_tool_folder = is_in_tool_folder || rule.kept_whole.contains(&path);
+        let parts_inside: Vec<_> = rule
+            .claims
+            .iter()
+            .filter_map(|(claimed, claim)| match claim {
+                Claim::Part(part) if claimed.starts_with(&path) => Some(*part),
+                _ => None,
+            })
+            .collect();
+        let holds_a_part = !parts_inside.is_empty();
         let is_never_a_row = rule.home.starts_with(&path) || self.0[id].part.is_some();
-        if is_in_tool_folder && !holds_a_part && !is_never_a_row {
-            return vec![Row { path, folder: id, holds_a_part }];
+        // Whoever has a tool's sign in their home folder still knows the names in it.
+        let is_in_tool_folder = !is_never_a_row && (is_in_tool_folder || rule.kept_whole.contains(&path));
+        if is_in_tool_folder && !holds_a_part {
+            return vec![Row { path, folder: id, parts_inside }];
         }
 
         let inside = large_inside.get(&id).map_or(&[][..], Vec::as_slice);
@@ -146,7 +154,7 @@ impl Folders {
         if is_never_a_row || is_about_large_files || is_split {
             below
         } else {
-            vec![Row { path, folder: id, holds_a_part }]
+            vec![Row { path, folder: id, parts_inside }]
         }
     }
 

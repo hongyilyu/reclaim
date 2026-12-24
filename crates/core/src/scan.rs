@@ -227,9 +227,8 @@ pub fn scan(kinds: &[&dyn Kind], options: &Options, progress: &Arc<Progress>) ->
     let plan = Plan { home: disk.home, claims, parts, kept_whole, threads: options.threads };
     let measured = measure(&tree, plan, progress)?;
 
-    let large_folder = |(at, path): (usize, PathBuf)| {
-        let is_inside =
-            |unit: &FoundUnit| unit.unit.parts.iter().flat_map(|part| &part.paths).any(|part| part.starts_with(&path));
+    let large_folder = |(at, (path, parts_inside)): (usize, (PathBuf, Vec<Holder>))| {
+        let is_inside = |unit: &FoundUnit| parts_inside.iter().any(|part| unit.holders().contains(part));
         let units_inside = (0..units.len()).filter(|unit| is_inside(&units[*unit])).collect();
         LargeFolder { key: text(&path), holder: parts + at, units_inside, path }
     };

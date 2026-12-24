@@ -40,7 +40,7 @@ Made in the design discussion of 2026-12-24. **Owner** means the project's owner
 | 33 | A project's Git folder is a part of its own, called history. A branch has no size, because deleting one frees nothing until Git cleans up. | Default |
 | 38 | Bytes in a clone are always freed "up to" and never promised. The system says that a clone has other copies, but not how many, and a scan can't open every file on a disk. | Default |
 | 39 | A repository inside a package cache belongs to the cache, even with the user's commits in it. Cargo keeps such copies. | Default |
-| 40 | A repository inside build output isn't part of that output. If it is no project under 31, nothing owns it, and it can be a large folder. | Default |
+| 40 | A repository inside a project's checkout or its build output isn't part of the project. If it is no project under 31, nothing owns it, and it can be a large folder. Build output in it isn't the project's either. A submodule is part of the checkout. | Default |
 | 41 | If the home folder is itself a Git checkout, that project owns only its history. | Default |
 | 42 | Build output needs proof besides its name: Cargo's own cache tag, a `package.json` next to `node_modules`, `.next` or `.turbo`, or a file next to a Python environment that lists what to install. | Default |
 | 43 | Package caches are looked for where the tools put them by default, and so are the user's Git settings. A cache that a setting moved isn't recognized. | Default |
@@ -82,7 +82,7 @@ trait Kind: Sync {
 2. **The deepest claim around a file wins.** This is how a worktree inside another program's folder counts under its project.
 3. **When two parts claim the same folder, the first by `Rank` gets it** and the other is left out. `Rank` is the order in decision 30. A kind that fits none of its values adds one.
 4. **A kind can set a folder apart.** What is around it no longer owns it. It can also keep a folder whole, which says that only a tool knows the names inside (45).
-5. **What no part claims becomes large folders, large files and everything else.** The core finds these after the walk, by the rules in 35 and 45. A large folder owns everything in it that no part does.
+5. **What no part claims becomes large folders, large files and everything else.** The core finds these after the walk, by the rules in 35 and 45. A large folder owns everything in it that no part does, except large files when a part is inside (35).
 6. **Everything that can own bytes is a holder with a number**: parts, then large folders, then large files. Sizes come from one table, which says which holders have which bytes together. The first of them by `Rank` and then by number owns those bytes. Milestone 3 has to save this table, because freed space can't be worked out from sizes.
 7. **Clearing a selection frees the bytes that only the selection holds.** It is always asked for the whole selection, and it has two numbers, what is certain and what is possible (38).
 8. **Keys stay the same between scans.** A unit's key is unique in its kind, a part's key in its unit, and a large folder's key among large folders. A Git project's key is its Git folder, because that is the same for every checkout.

@@ -205,15 +205,32 @@ fn a_repository_called_like_build_output_is_not_build_output() {
     assert_eq!(found.sizes("app/packages/one/node_modules"), ["history: 2"]);
 }
 
-/// Nothing shows that anyone can recreate what a program keeps in its own repository.
+/// What something is decides who owns it, not where it is stored.
 #[test]
-fn build_output_in_a_repository_that_is_no_project_is_not_the_projects() {
+fn a_repository_that_is_no_project_is_not_part_of_the_project_around_it() {
     let fixture = Fixture::new();
     fixture.repository("app", OWNER);
     fixture.repository("app/.tools/plugin", STRANGER);
-    fixture.cargo_target("app/.tools/plugin/target", 1);
-    fixture.cargo_target("app/target", 2);
-    assert_eq!(fixture.scan().sizes("app"), ["worktree:app: 1", "build:Rust:app: 2"]);
+    fixture.fill("app/.tools/plugin/file", 1);
+    fixture.cargo_target("app/.tools/plugin/target", 2);
+    fixture.cargo_target("app/target", 4);
+    fixture.fill("app/.tools/file", 8);
+    let found = fixture.scan();
+    assert_eq!(found.sizes("app"), ["worktree:app: 8", "build:Rust:app: 4"]);
+    assert_eq!(found.everything_else(), 1 + 2);
+}
+
+/// One checkout with an edit is proof, whatever Git can't say about the others.
+#[test]
+fn an_edit_in_any_checkout_counts() {
+    let fixture = Fixture::new();
+    fixture.repository("home/.data/app", STRANGER);
+    fixture.git("home/.data/app", &["remote", "add", "origin", "https://example.com/app.git"]);
+    fixture.git("home/.data/app", &["worktree", "add", "--quiet", "-b", "side", "../side"]);
+    fixture.git("home/.data/app", &["update-index", "--split-index"]);
+    assert_eq!(fixture.scan().projects(), [""; 0]);
+    fixture.write("home/.data/side/tracked", "changed by the user\n");
+    assert_eq!(fixture.scan().projects(), ["home/.data/app"]);
 }
 
 /// Git leaves the shared file behind, and that alone doesn't mean that the index is split.
@@ -284,6 +301,8 @@ fn what_a_program_or_a_build_left_is_a_large_folder() {
         fixture.fill_large(&format!("home/scratch/2026-02-11-parser/{profile}/deps"));
     }
 
+    // Someone made an environment in their home folder. That doesn't make everything in it Python's.
+    fixture.write("home/pyvenv.cfg", "");
     // Mostly one large library with a name that only Python knows.
     fixture.write("home/scratch/2026-03-02-model/environment/pyvenv.cfg", "");
     fixture.write("home/scratch/2026-03-02-model/environment/lib/library", "");

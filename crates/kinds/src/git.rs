@@ -36,13 +36,13 @@ impl Kind for GitProjects {
             .ok();
         // Cargo keeps repositories in its cache, and they can hold commits by the user.
         let caches = cache_folders(disk);
-        let is_cached = |repository: &Repository| caches.iter().any(|cache| repository.git_folder.starts_with(cache));
-        let (mut projects, others): (Vec<_>, Vec<_>) =
-            find_repositories(disk).into_par_iter().partition(|repository| {
-                !disk.is_cancelled() && !is_cached(repository) && is_project(repository, identities.as_deref(), disk)
-            });
+        let mut repositories = find_repositories(disk);
+        repositories.retain(|repository| !caches.iter().any(|cache| repository.git_folder.starts_with(cache)));
+        let (mut projects, others): (Vec<_>, Vec<_>) = repositories
+            .into_par_iter()
+            .partition(|repository| !disk.is_cancelled() && is_project(repository, identities.as_deref(), disk));
 
-        divide_build_output(&mut projects, &others, disk);
+        divide_checkouts(&mut projects, &others, disk);
         // What is in no project can be a large folder, and its name is the one from outside.
         let repositories = others.iter().flat_map(Repository::folders);
         repositories.chain(find_tool_folders(disk)).for_each(|folder| disk.keep_whole(folder.to_path_buf()));
@@ -82,14 +82,16 @@ fn is_on_this_disk(url: &str) -> bool {
     url.starts_with("file://") || url.split_once(':').is_none_or(|(host, _)| host.contains('/'))
 }
 
-/// Gives each folder of build output to the checkout directly around it. If there is none, nothing owns
-/// it. A repository inside build output isn't part of that output, so one that is no project itself is
-/// set apart.
-fn divide_build_output(projects: &mut [Repository], others: &[Repository], disk: &Disk) {
+/// Decides what inside the projects' checkouts is something else. Build output is a part of its own, and
+/// belongs to the checkout directly around it. A repository that is no project is set apart, because it
+/// isn't the project's, and neither is build output in it.
+fn divide_checkouts(projects: &mut [Repository], others: &[Repository], disk: &Disk) {
     enum Place {
         Checkout(usize, usize),
-        /// A Git folder, or a repository that is no project. Build output in it isn't the project's.
-        Boundary,
+        /// Of a project. Nothing in it is build output.
+        GitFolder,
+        /// A repository that is no project.
+        OtherRepository,
         BuildOutput(&'static str),
     }
     let mut places = Vec::new();
@@ -98,14 +100,14 @@ fn divide_build_output(projects: &mut [Repository], others: &[Repository], disk:
             places.push((checkout.path.clone(), Place::Checkout(project_at, checkout_at)));
         }
     }
-    let git_folders = projects.iter().map(|project| project.git_folder.as_path());
-    let boundaries = git_folders.chain(others.iter().flat_map(Repository::folders));
-    places.extend(boundaries.map(|folder| (folder.to_path_buf(), Place::Boundary)));
+    places.extend(projects.iter().map(|project| (project.git_folder.clone(), Place::GitFolder)));
+    let others_folders = others.iter().flat_map(Repository::folders);
+    places.extend(others_folders.map(|folder| (folder.to_path_buf(), Place::OtherRepository)));
     // A repository is never build output, whatever its folder is called.
-    let git_folders: HashSet<_> =
+    let all_git_folders: HashSet<_> =
         projects.iter().chain(others).map(|repository| repository.git_folder.clone()).collect();
     let is_repository =
-        |folder: &PathBuf| git_folders.contains(folder) || folder.join(".git").symlink_metadata().is_ok();
+        |folder: &PathBuf| all_git_folders.contains(folder) || folder.join(".git").symlink_metadata().is_ok();
     let build_output = find_build_output(disk).into_iter().filter(|(folder, _)| !is_repository(folder));
     places.extend(build_output.map(|(folder, language)| (folder, Place::BuildOutput(language))));
     // This puts a folder before everything inside it.
@@ -115,8 +117,8 @@ fn divide_build_output(projects: &mut [Repository], others: &[Repository], disk:
     for (folder, place) in places {
         let outer = folder.ancestors().skip(1).find_map(|folder| around.get(folder));
         match (&place, outer) {
-            (Place::Boundary, Some(Place::BuildOutput(_))) => disk.set_apart(folder.clone()),
-            (Place::Checkout(..) | Place::Boundary, _) => {}
+            (Place::OtherRepository, Some(_)) => disk.set_apart(folder.clone()),
+            (Place::Checkout(..) | Place::GitFolder | Place::OtherRepository, _) => {}
             (Place::BuildOutput(language), Some(Place::Checkout(project_at, checkout_at))) => {
                 let checkout = &mut projects[*project_at].checkouts[*checkout_at];
                 checkout.build_output.entry(language).or_default().push(folder.clone());
