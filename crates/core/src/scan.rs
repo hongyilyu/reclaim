@@ -45,7 +45,7 @@ pub struct Scan {
     pub held: Vec<Held>,
     /// What couldn't be read, so its size is unknown.
     pub unreadable: Vec<Unreadable>,
-    /// Files that may share bytes with others, and nothing can tell. They count in full.
+    /// Files that may share bytes with others, and nothing could tell. They count in full.
     pub unasked: Unasked,
     /// What the kinds couldn't find out.
     pub warnings: Vec<Warning>,
@@ -118,13 +118,13 @@ pub struct Unreadable {
     pub reason: String,
 }
 
-/// Files the scan couldn't open to ask which bytes they share.
+/// Files the scan couldn't check for bytes they share, mostly because it couldn't open them.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Unasked {
     /// How many there are.
     pub files: u64,
-    /// What they take together. At most this much is counted twice, and then [`Scan::remainder`] is too
-    /// small by the same amount.
+    /// What they take together. At most this much is counted twice, and [`Scan::remainder`] is too small
+    /// by at most as much.
     pub bytes: u64,
 }
 

@@ -43,12 +43,14 @@ impl Kind for GitProjects {
         // Cargo keeps repositories in its cache, and they can hold commits by the user.
         let caches = cache_folders(disk);
         let is_cached = |repository: &Repository| caches.iter().any(|cache| repository.git_folder.starts_with(cache));
-        let (found, mut submodules) = find_repositories(disk);
-        let (added, repositories): (Vec<_>, Vec<_>) = found
-            .into_par_iter()
-            .partition(|repository| identities.is_some() && !disk.is_cancelled() && is_submodule(repository, disk));
-        submodules
-            .extend(added.iter().flat_map(|repository| &repository.checkouts).map(|checkout| checkout.path.clone()));
+        let mut repositories = find_repositories(disk);
+        if identities.is_some() {
+            let not_cancelled = repositories.par_iter_mut().filter(|_| !disk.is_cancelled());
+            not_cancelled.for_each(|repository| set_submodule_aside(repository, disk));
+        }
+        let submodules = repositories.iter().flat_map(|repository| repository.submodules.clone()).collect();
+        // Only one with worktrees elsewhere is more than a part of the checkout around it.
+        repositories.retain(|repository| repository.submodules.is_empty() || !repository.checkouts.is_empty());
         let (mut projects, others): (Vec<_>, Vec<_>) = repositories.into_par_iter().partition(|repository| {
             !disk.is_cancelled() && !is_cached(repository) && is_project(repository, identities.as_deref(), disk)
         });
@@ -61,17 +63,20 @@ impl Kind for GitProjects {
     }
 }
 
-/// Whether the checkout around a repository has it as a submodule. Those that Git cloned itself keep
-/// their history in the project around them, and are found without asking.
-fn is_submodule(repository: &Repository, disk: &Disk) -> bool {
-    let Some((around, path)) = checkout_around(repository, disk) else { return false };
-    has_submodule(&around, path).unwrap_or_else(|error| {
-        disk.warn(
-            Some(path),
-            &format!("Git can't say whether this is a submodule, so it counts as a repository of its own: {error}"),
-        );
-        false
-    })
+/// Moves the main checkout of a repository to its submodules if the checkout around it has it as one.
+fn set_submodule_aside(repository: &mut Repository, disk: &Disk) {
+    let Some((around, path)) = checkout_around(repository, disk) else { return };
+    match has_submodule(&around, &path) {
+        Ok(true) => {
+            repository.checkouts.retain(|checkout| checkout.path != path);
+            repository.submodules.push(path);
+        }
+        Ok(false) => {}
+        Err(error) => disk.warn(
+            Some(&around.join(".gitmodules")),
+            &format!("Git can't read this file, so submodules may count as repositories of their own: {error}"),
+        ),
+    }
 }
 
 /// Decision 31. A repository in a hidden folder or in a cache is most likely a program's own. Without
@@ -86,8 +91,10 @@ fn is_project(repository: &Repository, identities: Option<&[String]>, disk: &Dis
     let Some(identities) = identities else { return false };
     let holds_own_work = || {
         let remotes = remotes(repository)?;
-        let on_a_network = remotes.iter().any(|url| !is_on_this_disk(url));
-        if !remotes.is_empty() && !on_a_network {
+        let on_a_network = remotes.iter().any(|(_, url)| !is_on_this_disk(url));
+        // Git gives this name to what it cloned. A backup has another, and doesn't make this a copy (50).
+        let is_clone = remotes.iter().any(|(name, _)| name == "origin");
+        if is_clone && !on_a_network {
             return Ok(false);
         }
         let committed = iter::once_with(|| has_commit_by(repository, identities));

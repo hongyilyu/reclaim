@@ -103,6 +103,13 @@ impl Fixture {
         self.git(folder, &["remote", "add", "origin", "https://example.com/one.git"]);
     }
 
+    /// Adds a repository inside another one as its submodule. The history stays where it is.
+    pub fn submodule(&self, folder: &str, path: &str) {
+        self.git(folder, &["-c", "advice.addEmbeddedRepo=false", "add", path]);
+        self.git(folder, &["config", "--file", ".gitmodules", &format!("submodule.{path}.path"), path]);
+        self.git(folder, &["config", "--file", ".gitmodules", &format!("submodule.{path}.url"), "../library"]);
+    }
+
     /// Makes what Cargo leaves in a target folder.
     pub fn cargo_target(&self, folder: &str, mib: u64) {
         let tag =

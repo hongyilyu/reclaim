@@ -67,10 +67,10 @@ pub(crate) fn write(output: &mut String, scan: &Scan, with_parts: bool, selectio
         }
     }
     if scan.unasked.files > 0 {
-        let (files, amount) = (scan.unasked.files, bytes(scan.unasked.bytes));
-        writeln!(output, "\nCouldn't be opened to see whether they share space with other files: {files} files.")?;
-        writeln!(output, "They are counted in full. Up to {amount} may be counted twice, and then the space that")?;
-        writeln!(output, "couldn't be read is larger than shown by as much.")?;
+        let (files, amount) = (scan.unasked.files, at_most(scan.unasked.bytes));
+        writeln!(output, "\nFiles that couldn't be checked for space they share with others: {files}")?;
+        writeln!(output, "They are counted in full. Up to {amount} may be counted twice, and the space that")?;
+        writeln!(output, "couldn't be read may be larger than shown by up to as much.")?;
     }
     if !scan.warnings.is_empty() {
         writeln!(output, "\nWarnings:")?;
@@ -103,30 +103,37 @@ fn part_rows(part: &Part, size: u64, frees: &str) -> String {
 }
 
 fn freed(freed: Freed) -> String {
-    let (at_least, at_most) = (bytes(freed.at_least), bytes(freed.at_most));
-    if at_least == at_most {
-        at_least
+    if freed.at_least == freed.at_most {
+        bytes(freed.at_least)
     } else if freed.at_least == 0 {
-        format!("up to {at_most}")
+        format!("up to {}", at_most(freed.at_most))
     } else {
-        format!("{at_least}, up to {at_most}")
+        // Rounded down, because this is a promise.
+        format!("{}, up to {}", rounded(freed.at_least, |bytes, step| bytes / step), at_most(freed.at_most))
     }
 }
 
-/// In powers of 1000, as disks are sold and as macOS shows them. Stops at GB, so the rows visibly add
-/// up to the size of the disk.
-#[expect(clippy::cast_precision_loss)]
 fn bytes(bytes: u64) -> String {
-    let mut amount = bytes as f64;
-    let mut unit = "B";
-    for larger in ["kB", "MB", "GB"] {
-        if amount < 999.95 {
-            break;
-        }
-        amount /= 1000.0;
-        unit = larger;
+    rounded(bytes, |bytes, step| (bytes + step / 2) / step)
+}
+
+/// Rounded up, because this is a limit.
+fn at_most(bytes: u64) -> String {
+    rounded(bytes, u64::div_ceil)
+}
+
+/// In powers of 1000, as disks are sold and as macOS shows them. Stops at GB, so the rows visibly add
+/// up to the size of the disk. `round` says how many steps, which are tenths of the unit, the bytes are.
+fn rounded(bytes: u64, round: impl Fn(u64, u64) -> u64) -> String {
+    if bytes < 1000 {
+        return format!("{bytes} B");
     }
-    if unit == "B" { format!("{amount} B") } else { format!("{amount:.1} {unit}") }
+    let tenths = |step| round(bytes, step);
+    let (tenths, unit) = [(tenths(100), "kB"), (tenths(100_000), "MB")]
+        .into_iter()
+        .find(|(tenths, _)| *tenths < 10_000)
+        .unwrap_or((tenths(100_000_000), "GB"));
+    format!("{}.{} {unit}", tenths / 10, tenths % 10)
 }
 
 #[cfg(test)]
@@ -190,7 +197,7 @@ mod tests {
                 held(&[], Frees::Never, 700),
             ],
             unreadable: vec![Unreadable { path: "/root".into(), reason: "permission denied".to_owned() }],
-            unasked: Unasked { files: 3, bytes: 2_400_000 },
+            unasked: Unasked { files: 3, bytes: 2_410_000 },
             warnings: vec![Warning { path: None, message: "Something to know".to_owned() }],
         }
     }
@@ -216,7 +223,7 @@ mod tests {
 
   700.0 MB                            Everything else
     5.0 GB                            Free space
-    3.5 GB                            Couldn't be read, on another volume, or used by the file system
+    3.6 GB                            Couldn't be read, on another volume, or used by the file system
    20.0 GB                            Size of the disk
 
 \"Clearing it frees\" is less than the size where something else holds the same files.
@@ -226,9 +233,9 @@ Clearing the selection frees 650.0 MB.
 Couldn't be read:
   /root  (permission denied)
 
-Couldn't be opened to see whether they share space with other files: 3 files.
-They are counted in full. Up to 2.4 MB may be counted twice, and then the space that
-couldn't be read is larger than shown by as much.
+Files that couldn't be checked for space they share with others: 3
+They are counted in full. Up to 2.5 MB may be counted twice, and the space that
+couldn't be read may be larger than shown by up to as much.
 
 Warnings:
   Something to know
@@ -244,13 +251,25 @@ Warnings:
         write(&mut table, &scan, false, None).unwrap_or_default();
         let expected = "   10.0 GB                            Free space
        0 B                            Couldn't be read, on another volume, or used by the file system
-   -1.4 GB                            Too much, because something was counted twice or changed
+   -1.5 GB                            Too much, because something was counted twice or changed
    20.0 GB                            Size of the disk
 ";
         assert!(table.contains(expected), "{table}");
         let json = crate::json::of(&scan, None);
         assert_eq!((&json["remainder"], &json["excess"]), (&0.into(), &1_450_000_000.into()));
-        assert_eq!(json["unasked"], serde_json::json!({ "files": 3, "size": 2_400_000 }));
+        assert_eq!(json["unasked"], serde_json::json!({ "files": 3, "size": 2_410_000 }));
+    }
+
+    #[test]
+    fn what_is_freed_is_never_promised_by_rounding() {
+        let say = |at_least, at_most| freed(Freed { at_least, at_most });
+        assert_eq!(say(1_073_741_824, 1_077_936_128), "1.0 GB, up to 1.1 GB");
+        assert_eq!(say(1_073_741_824, 1_073_741_824), "1.1 GB");
+        assert_eq!((say(0, 1_040_187_392), say(0, 999)), ("up to 1.1 GB".to_owned(), "up to 999 B".to_owned()));
+        assert_eq!(
+            (say(999_999, 999_999), say(999_940_000, 999_960_000)),
+            ("1.0 MB".to_owned(), "999.9 MB, up to 1.0 GB".to_owned())
+        );
     }
 
     #[test]

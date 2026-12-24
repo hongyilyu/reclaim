@@ -15,7 +15,7 @@ pub(crate) struct Sharing {
 impl Sharing {
     /// For files on the disk that holds this folder.
     pub(crate) fn new(root: &Path) -> Self {
-        // ext2 to ext4, and tmpfs. Each file there has its bytes for itself.
+        // ext2 to ext4, and tmpfs. Where files can be written, each has its bytes for itself.
         let never_share = [0xef53, 0x0102_1994];
         let is_possible = rustix::fs::statfs(root).map_or(true, |disk| !never_share.contains(&disk.f_type));
         Self { is_possible }

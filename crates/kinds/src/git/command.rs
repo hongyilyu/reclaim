@@ -11,10 +11,7 @@ use std::{
 
 use reclaim_core::Disk;
 
-use super::{
-    edits::has_index,
-    repository::{Checkout, Repository},
-};
+use super::repository::Repository;
 
 /// Why Git gave no answer.
 #[derive(Debug, thiserror::Error)]
@@ -23,9 +20,9 @@ pub(crate) enum GitError {
     System(#[from] io::Error),
     #[error("{0}")]
     Failed(String),
-    /// Git updates the time of a shared index each time it reads one, and has no setting against it.
-    #[error("its index is split, and Git would change it")]
-    SplitIndex,
+    /// See [`super::edits::has_index`].
+    #[error("Git would change it by reading its index, which is split or sparse")]
+    UnsafeIndex,
     #[error("Git was told to ignore changes to {0}, and the scan can't compare it")]
     Ignored(String),
 }
@@ -63,9 +60,9 @@ pub(crate) fn git<S: AsRef<OsStr>>(
     // It must not download what a partial clone left out either. Git before 2.45 ignores the first of
     // these and tries, and then it finds no protocol in the list of those it may use.
     command.env("GIT_NO_LAZY_FETCH", "1").env("GIT_ALLOW_PROTOCOL", "");
-    // These name programs that Git would run.
-    let programs = [("core.fsmonitor", "false"), ("core.hooksPath", "/dev/null")];
-    let settings: Vec<_> = settings.iter().map(|(key, value)| (key.as_str(), *value)).chain(programs).collect();
+    // The first two name programs that Git would run. With the third it writes what a sparse index needs.
+    let never = [("core.fsmonitor", "false"), ("core.hooksPath", "/dev/null"), ("index.sparse", "false")];
+    let settings: Vec<_> = settings.iter().map(|(key, value)| (key.as_str(), *value)).chain(never).collect();
     command.env("GIT_CONFIG_COUNT", settings.len().to_string());
     for (at, (key, value)) in settings.into_iter().enumerate() {
         command.env(format!("GIT_CONFIG_KEY_{at}"), key).env(format!("GIT_CONFIG_VALUE_{at}"), value);
@@ -128,11 +125,14 @@ pub(crate) fn identities(disk: &Disk) -> Vec<String> {
     emails
 }
 
-/// The addresses of a repository's remotes.
-pub(crate) fn remotes(repository: &Repository) -> Result<Vec<String>, GitError> {
+/// The names and addresses of a repository's remotes.
+pub(crate) fn remotes(repository: &Repository) -> Result<Vec<(String, String)>, GitError> {
     let output = ask(repository, &["config", "--list", "-z"])?;
-    let entries = entries(&output).into_iter();
-    Ok(entries.filter(|(key, _)| key.starts_with("remote.") && key.ends_with(".url")).map(|(_, url)| url).collect())
+    let remote = |(key, url): (String, String)| {
+        let name = key.strip_prefix("remote.")?.strip_suffix(".url")?;
+        Some((name.to_owned(), url))
+    };
+    Ok(entries(&output).into_iter().filter_map(remote).collect())
 }
 
 /// Whether anything in the repository was written or committed by one of these people.
@@ -149,16 +149,18 @@ pub(crate) fn has_commit_by(repository: &Repository, emails: &[String]) -> Resul
     }))
 }
 
-/// Whether the checkout has a folder inside it as a submodule. The submodule can have its own `.git`
-/// folder, as one does that was cloned before it was added.
-pub(crate) fn has_submodule(checkout: &Checkout, folder: &Path) -> Result<bool, GitError> {
-    if !has_index(checkout)? {
+/// Whether a checkout has the repository in this folder as a submodule. That one can have its own `.git`
+/// folder, as it does if it was cloned before it was added.
+pub(crate) fn has_submodule(checkout: &Path, folder: &Path) -> Result<bool, GitError> {
+    let list = checkout.join(".gitmodules");
+    if !list.symlink_metadata().is_ok_and(|metadata| metadata.is_file()) {
         return Ok(false);
     }
-    let arguments = ["--literal-pathspecs", "ls-files", "--stage", "-z", "--"].map(OsStr::new);
-    let output =
-        git(&checkout.path, Some(&checkout.git_folder), &[], &[&arguments, [folder.as_os_str()].as_slice()].concat())?;
-    Ok(output.starts_with(b"160000 "))
+    let arguments = ["config".as_ref(), "--file".as_ref(), list.as_os_str(), "--list".as_ref(), "-z".as_ref()];
+    let output = git(checkout, None, &[], &arguments)?;
+    let is_path = |key: &str| key.starts_with("submodule.") && key.ends_with(".path");
+    let is_folder = |path: &str| folder.strip_prefix(checkout).is_ok_and(|folder| folder.to_string_lossy() == path);
+    Ok(entries(&output).iter().any(|(key, value)| is_path(key) && is_folder(value)))
 }
 
 fn ask<S: AsRef<OsStr>>(repository: &Repository, arguments: &[S]) -> Result<Vec<u8>, GitError> {
