@@ -3,10 +3,20 @@
 //! The app hands over a [`Disk`] and something that [`Answers`] what a selection frees. The screen reports what the
 //! user wants as an [`Event`]. It never adds up what a selection frees, never works out a step, and never removes
 //! anything.
+//!
+//! # Limits
+//!
+//! - Keys aren't empty, and don't contain the character with the number 0.
+//! - No size is bigger than [`BIGGEST`], and there is at least one step in a plan. The screen checks both where the data
+//!   comes in, so that a mistake somewhere else can't stop it.
 
 use std::path::PathBuf;
 
 use gpui_kit::SharedString;
+
+/// The biggest size there can be, in bytes. It is about a million GB, more than any disk has. The screen cuts bigger ones
+/// down to this, and then says that the files add up to more than the disk.
+pub const BIGGEST: u64 = 1 << 50;
 
 /// What takes the space on a disk.
 ///
@@ -35,7 +45,7 @@ pub struct Disk {
 /// A stretch of the ring with its own name and color. It is a kind of unit, or everything else.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Section {
-    /// Identifies the section, and stays the same between scans. Keys don't contain the character with the number 0.
+    /// Identifies the section, and stays the same between scans.
     pub key: SharedString,
     /// The name to show, such as "Projects".
     pub name: SharedString,
@@ -345,8 +355,8 @@ pub struct Run {
     pub request: RequestId,
     /// What became of writing the recovery file, if it was asked for. It is written before the first step.
     pub recovery: Option<Progress>,
-    /// Every step of the plan, and what became of it.
-    pub steps: Vec<(Step, Progress)>,
+    /// What became of each step of the plan, in the same order.
+    pub steps: Vec<Progress>,
     /// Set once nothing more will happen.
     pub result: Option<RunResult>,
 }
@@ -375,27 +385,19 @@ pub struct RunResult {
     pub freed: Freed,
     /// What can be filled now, in bytes, asked after the last step. The newer data can come before or after this.
     pub free: u64,
-    /// The recovery file, if one was written.
-    pub recovery: Option<PathBuf>,
 }
 
 impl Confirmed {
     /// The run before its first step.
     #[must_use]
     pub fn start(&self) -> Run {
-        let steps = self.plan.steps.iter().map(|step| (step.clone(), Progress::Waiting));
         Run {
             request: self.request.id,
             recovery: self.write_recovery.then_some(Progress::Waiting),
-            steps: steps.collect(),
+            steps: vec![Progress::Waiting; self.plan.steps.len()],
             result: None,
         }
     }
-}
-
-/// Adds sizes. Numbers that make no sense stop at the biggest one instead of starting again at 0.
-pub(crate) fn sum(sizes: impl Iterator<Item = u64>) -> u64 {
-    sizes.fold(0, u64::saturating_add)
 }
 
 impl Unit {
@@ -403,7 +405,7 @@ impl Unit {
     #[must_use]
     pub fn size(&self) -> u64 {
         match &self.contents {
-            Contents::Parts(parts) => sum(parts.iter().filter_map(|part| part.size)),
+            Contents::Parts(parts) => parts.iter().filter_map(|part| part.size).sum(),
             Contents::File { size, .. } | Contents::Folder { size, .. } | Contents::SmallFiles { size } => *size,
         }
     }
@@ -421,6 +423,6 @@ impl Unit {
     #[must_use]
     pub fn suggested(&self) -> u64 {
         let suggested = |part: &&Part| matches!(part.finding, Some(Finding::Suggested(_)));
-        sum(self.parts().iter().filter(suggested).filter_map(|part| part.size))
+        self.parts().iter().filter(suggested).filter_map(|part| part.size).sum()
     }
 }

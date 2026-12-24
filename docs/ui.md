@@ -14,9 +14,10 @@ What the main screen shows and how it behaves. **Owner** means the project's own
 | If the files and the free space add up to more than the size of the disk, the note about the scan says so. Percentages stay shares of the disk, and only the slices get a bit too small. | Default |
 | An opened project has three groups: suggested, your call and build output. Build output is separate because it comes back when you build, but it isn't finished work. Suggested always means the work is done. | Owner |
 | A project opened from the bubbles keeps its ring next to the list of its parts. In a window of up to 620 pixels, the list is below the ring. | Owner |
-| Large folders that no project, application or cache owns are shown by name in everything else, like large single files. Their path is shown with them: in every list, once they are open, and in their bubble if it has room. Otherwise it is next to the pointer or the keyboard. | Owner |
+| Large folders that no project, application or cache owns are shown by name in everything else, like large single files. | Owner |
+| The path of a large folder or file is shown with it: in every list, once it is open, and in its bubble if that has room. Otherwise it is next to the pointer or the keyboard. | Default |
 | A large folder or file starts with the folder it is in, such as `tests/out`, if its own name says little: when another one has the same name, when it is shorter than 5 characters, or when it only has digits. More folders are added until no two names are the same. This is its name everywhere: in its bubble, as the heading, and in the lists. | Default |
-| Names, paths and messages from the disk are never cut in a plan. Characters that would hide or reorder text are written as their number, such as `\u{a}` for a line break, and so are those that can't be seen. | Default |
+| Names, paths and messages from the disk are never cut in a plan. Characters that would hide or reorder text are written as their number, such as `\u{a}` for a line break, and so are those that can't be seen. A name with a space at one of its ends is in quotes. | Default |
 | Bubbles compare by area with all others at the same level. If they don't fit, all of them shrink. One smaller than about a pixel is drawn as a dot, and only dots that find no room among thousands of others cover something. | Default |
 | Slices thinner than about a pixel are drawn together, a little lighter. | Default |
 
@@ -55,7 +56,7 @@ What the main screen shows and how it behaves. **Owner** means the project's own
 |---|---|
 | Escape, a click next to the bubbles, a click on the one bubble of an opened unit, and the names at the top go back. The list comes back at the same place, and the keyboard returns to what was open. | Default |
 | The ring is one stop for the Tab key. Arrow keys move from bubble to bubble, Page Up and Page Down from kind to kind, and Enter opens. The lists are one stop too. There, Page Up and Page Down move ten rows, because a list mixes all kinds. While something is open, the keyboard is for its parts, and the ring isn't a stop. | Default |
-| What has the keyboard always shows it, and is scrolled into view. A row that the user scrolls out of view gives the keyboard to the list, so a key never changes something out of sight. | Default |
+| What has the keyboard always shows it, and is scrolled into view. A row or an action that the user scrolls out of view gives the keyboard to the list, so a key never does something out of sight. | Default |
 | A click on something that can't use the keyboard, such as a heading or the ring of an opened unit, leaves the keyboard where it was. | Default |
 | Whatever has more than fits shows a scrollbar. | Default |
 | Every bubble, row and button has a name for screen readers. A plan is an alert dialog for them, and they don't find the page it covers. | Default |
@@ -68,9 +69,9 @@ The fonts are Sofia Sans and Sofia Sans Semi Condensed, under the SIL Open Font 
 
 ## Trying it
 
-`cargo run --example sample` opens the screen on a made-up disk. Removing something there only changes that disk in memory. `--help` after two more dashes lists the options, the other disks and the keys: `cargo run --example sample -- --help`.
+`cargo run --example sample` opens the screen on a made-up disk. Removing something there only changes that disk in memory. `cargo run --example sample -- --help` lists the options, the other disks and the keys.
 
-`crates/screen/walk/walk.py OUT` walks through everything with real mouse and keyboard events on a virtual display, and saves pictures in OUT, which has to be a new folder. Its input can only reach that display. It needs Linux with Xvfb, xauth and Mesa's software Vulkan driver.
+`crates/screen/walk/walk.py OUT` walks through everything with real mouse and keyboard events on a virtual display, and saves pictures in OUT, which has to be a new folder. Its input can only reach that display, and it only writes into OUT. It needs Linux with Xvfb, xauth and Mesa's software Vulkan driver.
 
 ## Not checked
 

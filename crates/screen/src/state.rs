@@ -4,7 +4,10 @@
 //! A plan can only run from [`Stage::Confirming`], and confirming leaves that stage at once, so it can't run twice. A
 //! plan that is confirmed was always made from the newest data.
 
-use std::collections::HashSet;
+use std::{
+    collections::HashSet,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 use gpui_kit::SharedString;
 
@@ -19,7 +22,6 @@ pub(crate) struct State {
     pub place: Place,
     /// Something that happened by itself and that the user should know.
     pub notice: Option<SharedString>,
-    requests: u64,
 }
 
 /// What is open.
@@ -69,7 +71,7 @@ pub(crate) enum Back {
 
 impl State {
     pub(crate) fn new() -> Self {
-        Self { place: Place::Disk, notice: None, requests: 0 }
+        Self { place: Place::Disk, notice: None }
     }
 
     pub(crate) fn open(&self) -> Option<&Open> {
@@ -119,7 +121,12 @@ impl State {
 
     /// Opens a unit.
     pub(crate) fn go_to_unit(&mut self, item: &Item, answers: &dyn Answers) {
-        let from_section = matches!(&self.place, Place::Section(key) if *key == item.id.section);
+        let from_section = match &self.place {
+            Place::Disk => false,
+            Place::Section(key) => *key == item.id.section,
+            // While a unit opens, the ones next to it can still be clicked. They were in the same place.
+            Place::Unit(open) => open.from_section && open.id.section == item.id.section,
+        };
         self.go(Place::Unit(Box::new(Open {
             id: item.id.clone(),
             from_section,
@@ -196,35 +203,32 @@ impl State {
 
     /// Asks for the exact steps of an action. `None` if it isn't offered, or not anymore.
     pub(crate) fn pick(&mut self, shown: &Shown, action: &Action, answers: &dyn Answers) -> Option<Request> {
-        let selection = self.choosing()?.selection(shown)?;
-        let request = self.request(selection, &action.key, answers).filter(|request| request.action == *action)?;
-        self.open_mut()?.stage = Stage::Preparing(request.clone());
+        let open = self.choosing()?;
+        let request = ask(open.selection(shown)?, &action.key, answers).filter(|new| new.action == *action)?;
+        open.stage = Stage::Preparing(request.clone());
         Some(request)
-    }
-
-    /// A new request for an action, if the app offers it for this selection.
-    fn request(&mut self, selection: Selection, action: &str, answers: &dyn Answers) -> Option<Request> {
-        let actions = answers.actions(&selection).into_iter();
-        let action =
-            actions.filter(|action| matches!(action.offer, Offer::Frees(_))).find(|other| other.key == action)?;
-        self.requests += 1;
-        Some(Request { id: RequestId(self.requests), selection, action })
     }
 
     /// Shows a plan. Returns whether the user still waited for it.
     pub(crate) fn planned(&mut self, id: RequestId, plan: Result<Plan, SharedString>) -> bool {
         let Some(open) = self.open_mut() else { return false };
+        // The plan promises at least one step. Without any there is nothing to confirm.
+        let plan = plan.and_then(|plan| if plan.steps.is_empty() { Err(NOTHING.into()) } else { Ok(plan) });
         let (next, notice) = match (&open.stage, plan) {
             (Stage::Preparing(request) | Stage::Checking(_, request), _) if request.id != id => return false,
             (Stage::Preparing(request), Ok(plan)) => {
                 let write_recovery = plan.recovery.is_some();
                 (Stage::Confirming(Confirmed { request: request.clone(), plan, write_recovery }), None)
             }
-            (Stage::Checking(confirmed, request), Ok(plan)) if plan == confirmed.plan => {
+            // The title and the button say what the action is called, so that has to be the same too.
+            (Stage::Checking(confirmed, request), Ok(plan))
+                if (&plan, &request.action, &request.selection)
+                    == (&confirmed.plan, &confirmed.request.action, &confirmed.request.selection) =>
+            {
                 (Stage::Confirming(Confirmed { request: request.clone(), ..confirmed.clone() }), None)
             }
             (Stage::Checking(..), Ok(_)) => (Stage::Choosing, Some(CHANGED.into())),
-            (Stage::Preparing(_) | Stage::Checking(..), Err(reason)) => (Stage::Choosing, Some(text::name(&reason))),
+            (Stage::Preparing(_) | Stage::Checking(..), Err(reason)) => (Stage::Choosing, Some(text::message(&reason))),
             _ => return false,
         };
         open.stage = next;
@@ -307,8 +311,7 @@ impl State {
         };
         let action = request.action.key.clone();
         let selection = open.selection(new).filter(|_| is_all_there);
-        let request = selection.and_then(|selection| self.request(selection, &action, answers));
-        let open = self.open_mut()?;
+        let request = selection.and_then(|selection| ask(selection, &action, answers));
         let stage = std::mem::replace(&mut open.stage, Stage::Choosing);
         match (stage, &request) {
             (Stage::Confirming(confirmed) | Stage::Checking(confirmed, _), Some(request)) => {
@@ -321,6 +324,17 @@ impl State {
     }
 }
 
+/// A new request for an action, if the app offers it for this selection.
+fn ask(selection: Selection, action: &str, answers: &dyn Answers) -> Option<Request> {
+    // An app can have several screens, and an answer for one of them must not count for another.
+    static REQUESTS: AtomicU64 = AtomicU64::new(0);
+    let actions = answers.actions(&selection).into_iter();
+    let action = actions.filter(|action| matches!(action.offer, Offer::Frees(_))).find(|other| other.key == action)?;
+    Some(Request { id: RequestId(REQUESTS.fetch_add(1, Ordering::Relaxed)), selection, action })
+}
+
+/// Why there is no plan.
+const NOTHING: &str = "There is nothing left to do here.";
 /// Why a plan went away.
 const CHANGED: &str = "This changed on the disk, so nothing was removed. Look at it again first.";
 
@@ -369,14 +383,16 @@ mod tests {
 
     use super::*;
     use crate::{
-        data::{Contents, Disk, Finding, Freed, Loss, Noun, Progress, Recovery, Unit},
-        shown::tests::disk,
+        data::{Contents, Disk, Finding, Freed, Loss, Progress, Recovery, Step, Target, Unit},
+        shown::tests::{disk, part},
     };
 
     /// Offers one action for everything, unless it is blocked.
     #[derive(Default)]
     struct App {
         blocked: Option<SharedString>,
+        /// What the action is called instead of "Remove".
+        name: Option<SharedString>,
         asked: RefCell<Vec<Selection>>,
     }
 
@@ -388,20 +404,7 @@ mod tests {
         fn actions(&self, selection: &Selection) -> Vec<Action> {
             self.asked.borrow_mut().push(selection.clone());
             let offer = self.blocked.clone().map_or(Offer::Frees(Freed::default()), Offer::Blocked);
-            vec![Action { key: "remove".into(), name: "Remove".into(), offer }]
-        }
-    }
-
-    fn part(key: &'static str, size: u64) -> Part {
-        Part {
-            key: key.into(),
-            name: key.into(),
-            what: Noun::default(),
-            heading: SharedString::default(),
-            size: Some(size),
-            finding: Some(Finding::GrowsBack),
-            note: None,
-            paths: Vec::new(),
+            vec![Action { key: "remove".into(), name: self.name.clone().unwrap_or("Remove".into()), offer }]
         }
     }
 
@@ -412,7 +415,10 @@ mod tests {
     /// A project with two parts, a large folder and a large file.
     fn made_up() -> Disk {
         let mut disk = disk(1_000, 100, &[&[], &[]]);
-        disk.sections[0].units = vec![unit("project", Contents::Parts(vec![part("a", 200), part("b", 100)]))];
+        disk.sections[0].units = vec![unit(
+            "project",
+            Contents::Parts(vec![part("a", 200, Some(Finding::GrowsBack)), part("b", 100, Some(Finding::GrowsBack))]),
+        )];
         disk.sections[1].units = vec![
             unit("folder", Contents::Folder { size: 50, note: None }),
             unit("file", Contents::File { size: 40, note: None }),
@@ -426,12 +432,13 @@ mod tests {
 
     fn plan() -> Plan {
         let recovery = Recovery { path: "/r".into(), size: 1, holds: "Everything".into() };
-        Plan { frees: Freed::default(), steps: Vec::new(), recovery: Some(recovery), losses: Vec::new() }
+        let step = Step { what: "Remove".into(), target: Target::Named("it".into()), frees: None };
+        Plan { frees: Freed::default(), steps: vec![step], recovery: Some(recovery), losses: Vec::new() }
     }
 
     fn done(request: RequestId) -> Run {
-        let result = RunResult { freed: Freed::default(), free: 0, recovery: None };
-        Run { request, recovery: Some(Progress::Done), steps: Vec::new(), result: Some(result) }
+        let result = RunResult { freed: Freed::default(), free: 0 };
+        Run { request, recovery: Some(Progress::Done), steps: vec![Progress::Done], result: Some(result) }
     }
 
     /// Opens a unit, selects these parts and asks for a plan.
@@ -483,6 +490,7 @@ mod tests {
             Ok(Plan { losses: vec![lost], ..plan() }),
             Ok(Plan { frees, ..plan() }),
             Ok(Plan { recovery: None, ..plan() }),
+            Ok(Plan { steps: Vec::new(), ..plan() }),
             Err("The drive isn't connected.".into()),
         ] {
             let mut state = planned(&shown, &id("section 0", "project"), &["a"]);
@@ -494,10 +502,48 @@ mod tests {
     }
 
     #[test]
+    fn an_action_with_another_name_has_to_be_looked_at_again() {
+        let shown = Shown::new(made_up());
+        let mut state = planned(&shown, &id("section 0", "project"), &["a"]);
+        let app = App { name: Some("Remove for good".into()), ..App::default() };
+        let again = state.follow(&shown, &shown, &app).unwrap().id;
+        assert!(state.planned(again, Ok(plan())));
+        assert!(state.confirm().is_none() && state.notice.is_some());
+    }
+
+    #[test]
+    fn an_answer_for_one_screen_never_counts_for_another() {
+        let shown = Shown::new(made_up());
+        let project = id("section 0", "project");
+        let (mut one, mut other) = (State::new(), State::new());
+        let first = picked(&mut one, &shown, &project, &["a"], &App::default());
+        picked(&mut other, &shown, &project, &["b"], &App::default());
+        assert!(!other.planned(first, Ok(plan())));
+    }
+
+    #[test]
+    fn a_unit_opened_from_its_neighbor_leads_back_to_the_same_place() {
+        let (shown, app) = (Shown::new(made_up()), App::default());
+        let [folder, file] = ["folder", "file"].map(|unit| shown.item(&id("section 1", unit)).unwrap());
+        let mut state = State::new();
+        state.go_to_section(&"section 1".into());
+        state.go_to_unit(folder, &app);
+        state.go_to_unit(file, &app);
+        state.back(&shown);
+        assert!(matches!(&state.place, Place::Section(key) if key == "section 1"));
+        // From the first screen there is no kind to go back to.
+        state.go_to_disk();
+        state.go_to_unit(folder, &app);
+        state.go_to_unit(file, &app);
+        state.back(&shown);
+        assert!(matches!(state.place, Place::Disk));
+    }
+
+    #[test]
     fn a_plan_is_dropped_at_once_when_it_is_not_possible_anymore() {
         let project = id("section 0", "project");
         let mut without_a = made_up();
-        without_a.sections[0].units[0].contents = Contents::Parts(vec![part("b", 100)]);
+        without_a.sections[0].units[0].contents = Contents::Parts(vec![part("b", 100, Some(Finding::GrowsBack))]);
         let blocked = App { blocked: Some("A worktree is inside.".into()), ..App::default() };
         for (newer, app) in [(without_a, App::default()), (made_up(), blocked)] {
             let (old, new) = (Shown::new(made_up()), Shown::new(newer));

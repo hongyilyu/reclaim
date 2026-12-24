@@ -11,7 +11,7 @@ use std::{
 use gpui_kit::SharedString;
 
 use crate::{
-    data::{Contents, Disk, Finding, Hue, Part, Section, Target, Unit, UnitId, Warning, Words, sum},
+    data::{BIGGEST, Contents, Disk, Finding, Hue, Part, Section, Target, Unit, UnitId, Warning, Words},
     text,
 };
 
@@ -82,10 +82,11 @@ const UNREAD: &str = "\0unread";
 
 impl Shown {
     pub(crate) fn new(mut disk: Disk) -> Self {
+        limit(&mut disk);
         let sections = std::mem::take(&mut disk.sections);
-        let known = sum(sections.iter().flat_map(|section| &section.units).map(Unit::size));
+        let known: u64 = sections.iter().flat_map(|section| &section.units).map(Unit::size).sum();
         let unread = disk.size.saturating_sub(disk.free).saturating_sub(known);
-        let total = sum([known, unread, disk.free].into_iter());
+        let total = known + unread + disk.free;
         if total > disk.size {
             let message = "The files and the free space add up to more than the size of the disk. Percentages are \
                            still shares of the disk, but the slices of the ring are a bit too small."
@@ -111,7 +112,7 @@ impl Shown {
         let start = self.items.len();
         let mut units: Vec<_> = section.units.into_iter().map(|unit| (unit.size(), unit)).collect();
         units.sort_by(|(a_size, a), (b_size, b)| (Reverse(a_size), &a.key).cmp(&(Reverse(b_size), &b.key)));
-        let size = sum(units.iter().map(|(size, _)| *size));
+        let size = units.iter().map(|(size, _)| *size).sum();
         for (size, mut unit) in units {
             if let Contents::Parts(parts) = &mut unit.contents {
                 arrange(parts);
@@ -210,7 +211,20 @@ impl Shown {
 
     /// What is on the disk, without the free space.
     pub(crate) fn used(&self) -> u64 {
-        sum(self.sections.iter().map(|section| section.size))
+        self.sections.iter().map(|section| section.size).sum()
+    }
+}
+
+/// Makes sizes that can't be true small enough to add up, see [`crate::data`].
+fn limit(disk: &mut Disk) {
+    let cut = |size: &mut u64| *size = BIGGEST.min(*size);
+    cut(&mut disk.size);
+    cut(&mut disk.free);
+    for unit in disk.sections.iter_mut().flat_map(|section| &mut section.units) {
+        match &mut unit.contents {
+            Contents::Parts(parts) => parts.iter_mut().filter_map(|part| part.size.as_mut()).for_each(cut),
+            Contents::File { size, .. } | Contents::Folder { size, .. } | Contents::SmallFiles { size } => cut(size),
+        }
     }
 }
 
@@ -254,7 +268,7 @@ fn end(path: &str, folders: usize) -> &str {
 
 /// Whether a name alone doesn't tell what something is, such as `out` or `20261224`.
 fn says_little(name: &str) -> bool {
-    name.chars().count() < 5 || name.chars().all(|c| c.is_ascii_digit())
+    name.chars().count() < 5 || name.chars().all(char::is_numeric)
 }
 
 impl Stretch {
@@ -299,10 +313,25 @@ fn arrange(parts: &mut [Part]) {
 #[expect(clippy::unwrap_used, reason = "a failed step must stop the test")]
 pub(crate) mod tests {
     use super::*;
+    use crate::data::Noun;
 
     fn file(name: &str, size: u64) -> Unit {
         let name = SharedString::from(name.to_owned());
         Unit { key: name.clone(), name, place: None, contents: Contents::File { size, note: None } }
+    }
+
+    /// A part that only has a size and maybe a finding.
+    pub(crate) fn part(key: &'static str, size: u64, finding: Option<Finding>) -> Part {
+        Part {
+            key: key.into(),
+            name: key.into(),
+            what: Noun::default(),
+            heading: SharedString::default(),
+            size: Some(size),
+            finding,
+            note: None,
+            paths: Vec::new(),
+        }
     }
 
     pub(crate) fn disk(size: u64, free: u64, sections: &[&[u64]]) -> Disk {
@@ -350,8 +379,10 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn numbers_that_make_no_sense_do_not_stop_the_app() {
-        assert_eq!(Shown::new(disk(1_000, u64::MAX, &[&[u64::MAX, 1]])).used(), u64::MAX);
+    fn numbers_that_make_no_sense_are_cut_and_told() {
+        let shown = Shown::new(disk(1_000, u64::MAX, &[&[u64::MAX, u64::MAX, 1]]));
+        assert_eq!((shown.used(), shown.total), (2 * BIGGEST + 1, 3 * BIGGEST + 1));
+        assert_eq!(shown.disk.warnings.len(), 1);
     }
 
     #[test]
@@ -382,8 +413,8 @@ pub(crate) mod tests {
         assert_eq!(names(&["/home/me/scratch/render-frames"]), ["render-frames"]);
         assert_eq!(names(&["/home/me/a/frames", "/home/me/b/frames"]), ["a/frames", "b/frames"]);
         assert_eq!(
-            names(&["/home/me/tests/out", "/data/20261224", "/home/me/core"]),
-            ["tests/out", "data/20261224", "~/core"]
+            names(&["/home/me/tests/out", "/data/20261224", "/data/١٢٣٤٥٦", "/home/me/core"]),
+            ["tests/out", "data/20261224", "data/١٢٣٤٥٦", "~/core"]
         );
         assert_eq!(
             names(&["/x/tests/out", "/y/tests/out", "/z/bench/out"]),

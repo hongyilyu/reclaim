@@ -1,5 +1,7 @@
 //! What is on the screen, and whether it adds up.
 
+use reclaim_screen::data::{Action, Answers, Freed, Offer, Selection};
+
 use super::*;
 
 #[gpui_kit::test]
@@ -45,38 +47,54 @@ fn what_is_not_certain_says_up_to_everywhere(cx: &mut TestAppContext) {
     test.click("Node, 21.7 GB");
     test.click("Bun, 3.8 GB");
     test.see("329 GB free, up to 332 GB after this");
-    test.click("Clear this cache, frees up to 2.9 GB");
+    test.click("Clear what is selected, frees up to 2.9 GB");
     test.show_plan();
     test.see("up to 2.9 GB freed. Free space goes from 329 GB to up to 332 GB.");
     test.starting("At least 0 B.");
 }
 
 #[gpui_kit::test]
-fn clearing_two_together_can_free_more_than_each_alone(cx: &mut TestAppContext) {
+fn what_something_frees_is_what_the_app_says_and_never_a_sum(cx: &mut TestAppContext) {
+    /// Clearing two things frees something else than both alone, because they share some of it.
+    struct Shared;
+    impl Answers for Shared {
+        fn frees(&self, selection: &Selection) -> Freed {
+            let bytes = if selection.parts.len() == 1 { 1_000_000_000 } else { 7_000_000_000 };
+            Freed { at_least: bytes, at_most: bytes }
+        }
+
+        fn actions(&self, selection: &Selection) -> Vec<Action> {
+            let offer = Offer::Frees(self.frees(selection));
+            vec![Action { key: "clear".into(), name: "Clear".into(), offer }]
+        }
+    }
     let mut test = Test::open(cx, "big", View::List);
+    let (disk, screen) = (test.sample.disk.clone(), test.screen.clone());
+    test.in_window(|window, cx| screen.update(cx, |screen, cx| screen.show(disk, Rc::new(Shared), window, cx)));
     test.click("Node, 21.7 GB");
-    test.click("pnpm, 9.8 GB");
-    test.see("Clear this cache, frees 6.1 GB");
-    test.click("Bun, 3.8 GB");
-    test.see("Clear these caches, frees up to 9.9 GB");
+    test.click("npm, 6.2 GB");
+    test.see("Clear, frees 1.0 GB");
+    test.click("Yarn, 1.9 GB");
+    test.see("Clear, frees 7.0 GB");
+    test.see("329 GB free, 336 GB after this");
 }
 
 #[gpui_kit::test]
 fn an_empty_kind_says_so(cx: &mut TestAppContext) {
-    for view in VIEWS {
-        let mut test = Test::open(&mut *cx, "one", view);
-        let name = if view == View::List { "Applications, 0%" } else { "only-child" };
-        if view == View::List {
-            test.click(name);
-            test.see("Nothing was found here.");
-        } else {
-            // On the ring an empty kind has no slice and no name, but the list can lead there.
-            test.click("List");
-            test.click("Applications, 0%");
-            test.click("Bubbles");
-            test.see("Nothing was found here.");
-        }
-    }
+    // On the ring an empty kind has no slice and no name, but the list can lead there.
+    let mut test = Test::open(cx, "one", View::List);
+    test.click("Applications, 0%");
+    test.see("Nothing was found here.");
+    test.click("Bubbles");
+    test.see("Nothing was found here.");
+}
+
+#[gpui_kit::test]
+fn a_page_about_the_scan_says_no_size(cx: &mut TestAppContext) {
+    let mut test = Test::open(cx, "over", View::List);
+    test.click("There is something to know about this scan");
+    test.see("About this scan");
+    assert!(test.labels().iter().all(|label| !label.contains("0 B")), "{:#?}", test.labels());
 }
 
 #[gpui_kit::test]
@@ -92,4 +110,13 @@ fn names_that_try_to_hide_something_are_written_out(cx: &mut TestAppContext) {
     test.starting("two\\u{a}lines\\u{9}and a tab, ");
     test.starting("photo\\u{202e}gnp.exe, ");
     test.starting("level-59/out, 24.0 GB, ~/level-1/");
+}
+
+#[gpui_kit::test]
+fn what_stays_has_its_share_in_the_list(cx: &mut TestAppContext) {
+    let mut test = Test::open(cx, "big", View::List);
+    test.click("Phone Simulator, 41.3 GB");
+    test.see("The rest stays: the application 12.4 GB (30%).");
+    test.click("Bubbles");
+    test.see("The rest stays: the application 12.4 GB.");
 }

@@ -8,7 +8,7 @@ fn newer_data_keeps_what_is_open_and_selected(cx: &mut TestAppContext) {
     let mut test = Test::open(cx, "big", View::Bubbles);
     test.click("lantern, 187 GB");
     test.click("reader-highlights");
-    test.show(test.sample.later());
+    test.later();
     test.see("1 worktree selected");
     test.starting("lantern");
 }
@@ -18,7 +18,7 @@ fn a_unit_that_disappears_says_so(cx: &mut TestAppContext) {
     for view in VIEWS {
         let mut test = Test::open(&mut *cx, "big", view);
         test.click("platform-services-monorepo");
-        test.show(test.sample.later());
+        test.later();
         test.starting("platform-services-monorepo-with-legacy-billing-and-reporting isn't on the disk anymore.");
         // The 45.6 GB of build output in the biggest project grew by 5%.
         test.starting("lantern, 189 GB, 71.8 GB suggested");
@@ -165,4 +165,44 @@ fn the_ring_of_a_folder_does_not_open_it_again(cx: &mut TestAppContext) {
     test.press(&["escape"]);
     assert!(test.try_see("Everything else, 88.5 GB").is_none());
     test.starting("tests/out, 17.4 GB");
+}
+
+#[gpui_kit::test]
+fn the_ring_glides_when_only_the_list_beside_it_goes(cx: &mut TestAppContext) {
+    let mut test = Test::open(cx, "folders", View::Bubbles);
+    test.click("frames, 38.2 GB");
+    test.click("Remove the folder");
+    test.show_plan();
+    test.confirm();
+    test.finish(&[]);
+    // The folder is gone, so the ring stands for the whole disk already, in the space next to the result.
+    let ring = test.see("What takes the space on This laptop").bounds();
+    let back = test.starting("Back to This laptop").bounds().center();
+    test.click_at(back, 1);
+    let first = test.starting("tests/out").bounds().center();
+    test.pass(200);
+    let then = test.starting("tests/out").bounds().center();
+    test.wait();
+    let last = test.starting("tests/out").bounds().center();
+    assert!(first.x < then.x && then.x < last.x, "{first:?}, {then:?}, {last:?}");
+    assert!(first.x < ring.left() + px(500.), "it starts in the space it had");
+
+    // A window that changes its size takes the ring along at once.
+    test.resize(1_300., 900.);
+    let now = test.starting("tests/out").bounds();
+    test.wait();
+    assert_eq!(test.starting("tests/out").bounds(), now);
+}
+
+#[gpui_kit::test]
+fn going_somewhere_else_ends_a_press(cx: &mut TestAppContext) {
+    let mut test = Test::open(cx, "big", View::Bubbles);
+    test.click("lantern");
+    let middle = test.starting("lantern, 187 GB").bounds().center();
+    test.hold(middle, 1);
+    test.press(&["escape", "end", "enter"]);
+    let opened = test.labels();
+    test.let_go(middle, 1);
+    test.wait();
+    assert_eq!(test.labels(), opened, "the press began on another project");
 }

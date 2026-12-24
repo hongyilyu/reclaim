@@ -66,7 +66,7 @@ fn newer_data_does_not_move_the_list(cx: &mut TestAppContext) {
     let name = row.split(',').next().unwrap().to_owned() + ",";
     let before = test.starting(&name).bounds().top();
     // The second project is gone and comes back under another name at the end.
-    test.show(test.sample.later());
+    test.later();
     assert_eq!(test.starting(&name).bounds().top(), before);
     assert!(test.focused().unwrap().starts_with(&name));
 }
@@ -248,4 +248,49 @@ fn the_keyboard_works_after_the_mouse_did_everything(cx: &mut TestAppContext) {
     test.press(&["end"]);
     let last = test.focused().unwrap();
     assert!(last.starts_with("test-bench, 20 MB") && test.see(&last).visible(), "{last}");
+}
+
+#[gpui_kit::test]
+fn an_action_out_of_view_does_not_keep_the_keyboard(cx: &mut TestAppContext) {
+    let smallest = (f32::from(SMALLEST.width), f32::from(SMALLEST.height));
+    let mut test = Test::open_with(cx, "big", View::Bubbles, smallest);
+    test.click("lantern, 187 GB");
+    test.click("Select all");
+    test.tab_to("Remove everything selected");
+    let action = test.starting("Remove everything selected").bounds();
+    test.wheel(action.center(), -2_000.);
+    assert_eq!(test.focused().as_deref(), Some("Contents"));
+    test.press(&["enter"]);
+    assert!(test.events.borrow().is_empty(), "nothing was asked for");
+    // The Tab key still gets to every action.
+    test.tab_to("Remove everything selected");
+    test.press(&["enter"]);
+    assert_eq!(test.prepared().action.key, "everything");
+}
+
+#[gpui_kit::test]
+fn a_long_plan_can_be_entered_again_wherever_it_was_scrolled(cx: &mut TestAppContext) {
+    let mut test = Test::open(cx, "big", View::List);
+    test.click("lantern, 187 GB");
+    test.click("Select all");
+    test.click("Remove everything selected");
+    test.show_plan();
+    let around = |test: &mut Test| {
+        let mut seen = Vec::new();
+        while !seen.contains(&test.focused().unwrap()) {
+            seen.push(test.focused().unwrap());
+            test.press(&["tab"]);
+        }
+        seen
+    };
+    let top = around(&mut test);
+    assert!(top.contains(&"Save a recovery file first".to_owned()), "{top:#?}");
+    let list = test.see("What will happen").bounds();
+    test.wheel(list.center(), -5_000.);
+    test.press(&["tab"]);
+    let end = around(&mut test);
+    assert!(end.contains(&"What will happen".to_owned()), "{end:#?}");
+    assert!(!end.contains(&"Save a recovery file first".to_owned()), "{end:#?}");
+    // What the plan covers is never a stop.
+    assert!(top.iter().chain(&end).all(|name| name != "Contents"));
 }

@@ -144,9 +144,8 @@ fn a_result_says_what_was_left_out(cx: &mut TestAppContext) {
     test.show_plan();
     test.confirm();
     test.finish(&[
-        (1, Progress::Skipped("A server is running in it.".into())),
-        (3, Progress::Failed("Permission denied.".into())),
-        (4, Progress::NotReached),
+        ("epub-footnotes", Trouble::Skip("A server is running in it.".to_owned())),
+        ("settings-rewrite", Trouble::Fail("Permission denied.".to_owned())),
     ]);
     test.see("Done, except for 3 steps");
     test.see("Open the recovery file at ~/.reclaim/recovery/2026-12-24.tar.zst.");
@@ -272,7 +271,7 @@ fn a_plan_is_dropped_when_its_parts_change(cx: &mut TestAppContext) {
     test.click("Clear build output");
     test.show_plan();
     // Build output grows in newer data.
-    test.show(test.sample.later());
+    test.later();
     test.show_plan();
     test.starting("This changed on the disk, so nothing was removed.");
     assert_eq!(test.runs(), 0);
@@ -289,21 +288,23 @@ fn the_steps_of_a_run_stay_where_the_user_scrolled(cx: &mut TestAppContext) {
     test.confirm();
     let mut run = test.confirmed().start();
     let mut step = |test: &mut Test, now: usize| {
-        for (at, (_, progress)) in run.steps.iter_mut().enumerate() {
-            *progress = if at < now { Progress::Done } else { Progress::Waiting };
+        // The app reports each change by itself.
+        for progress in [Progress::Now, Progress::Done] {
+            run.steps[now] = progress;
+            test.show_run(run.clone());
         }
-        run.steps[now].1 = Progress::Now;
-        test.show_run(run.clone());
     };
     // The list follows the steps as long as the user lets it.
-    for now in 0..12 {
+    for now in 0..10 {
         step(&mut test, now);
         assert!(test.starting(&format!("Step {}, ", now + 2)).visible(), "step {now} is out of view");
     }
     let list = test.see("What will happen").bounds();
     test.wheel(list.center(), 2_000.);
     let before = test.starting("Step 1, ").bounds();
-    step(&mut test, 12);
+    for now in 10..13 {
+        step(&mut test, now);
+    }
     assert_eq!(test.starting("Step 1, ").bounds(), before);
 }
 
@@ -331,7 +332,7 @@ fn a_recovery_file_alone_is_not_a_removal(cx: &mut TestAppContext) {
     test.click("Remove 1 worktree and its branch");
     test.show_plan();
     test.confirm();
-    test.finish(&[(0, Progress::Failed("Permission denied.".into())), (1, Progress::NotReached)]);
+    test.finish(&[("owned-by-root", Trouble::Fail("Permission denied.".to_owned()))]);
     test.see("Nothing was removed");
     test.see("0 B freed. You now have 112 GB free.");
     // The branch stays when its worktree does.

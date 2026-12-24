@@ -13,7 +13,7 @@ use crate::{
     pages,
     ring::{Level, ease},
     rows::Place,
-    screen::{Screen, TITLE},
+    screen::{Offered, Screen, TITLE},
     shown::Item,
     stage::{NOTHING, Panel},
     state::{Open, Stage},
@@ -41,11 +41,10 @@ impl Screen {
         self.reveal_action(window);
         // What is in it is only the same as long as the same unit is open. A press that began in another one is over.
         let page = match self.state.open() {
-            Some(open) => format!("unit {} {}", open.id.section, open.id.unit),
+            Some(open) => format!("unit {}\0{}", open.id.section, open.id.unit),
             None => "units".to_owned(),
         };
         let appears = ease(self.appears.at(cx.background_executor().now()));
-        let has_dialog = self.has_dialog();
         if self.has_stage() {
             // The ring goes on behind it, so it takes the clicks. It comes in from the edge.
             let panel = div().id(page).absolute().right_0().bottom_0().occlude().bg(theme.panel).flex().flex_col();
@@ -56,8 +55,10 @@ impl Screen {
                 }
                 Panel::Side(width) => panel.w(px(width)).top(px(TITLE)).right(px(-width * (1. - appears))),
             };
-            let content =
-                if has_dialog { Vec::from_iter(self.dialog(theme, cx)) } else { self.unit(theme, window, cx) };
+            let content = match self.dialog(theme, cx) {
+                Some(dialog) => vec![dialog],
+                None => self.unit(theme, window, cx),
+            };
             return Some(panel.overflow_hidden().children(content).into_any_element());
         }
 
@@ -66,9 +67,9 @@ impl Screen {
         let content = if is_open { self.unit(theme, window, cx) } else { self.units(theme, window, cx) };
         let page = div().id(page).flex_1().min_h_0().flex().flex_col().opacity(appears);
         let page = page.ml(px(self.appears_from * (1. - appears))).children(content);
-        let dialog = has_dialog.then(|| {
+        let dialog = self.dialog(theme, cx).map(|content| {
             let dialog = div().w_full().max_w(px(520.)).h_full().max_h(px(620.)).rounded(px(14.)).overflow_hidden();
-            let dialog = dialog.shadow_xl().bg(theme.panel).flex().flex_col().children(self.dialog(theme, cx));
+            let dialog = dialog.shadow_xl().bg(theme.panel).flex().flex_col().child(content);
             // It leaves the title free, because switching the view works at any time.
             let behind = full().bg(fade(theme.ground, 0.7)).id("behind").occlude();
             behind.items_center().justify_center().p(px(14.)).child(dialog)
@@ -168,14 +169,14 @@ impl Screen {
                     .text_ellipsis()
                     .child(about),
             )
-            .children(self.notice(theme, Which::Page))
+            .children(self.notice(theme))
             .into_any_element()
     }
 
     /// Something that happened by itself.
-    pub(crate) fn notice(&self, theme: &Theme, which: Which) -> Option<impl IntoElement + use<>> {
+    pub(crate) fn notice(&self, theme: &Theme) -> Option<Control> {
         let notice = self.state.notice.clone()?;
-        let told = widgets::told("notice", self.role(which, Role::Alert), notice.clone());
+        let told = widgets::told("notice", self.role(Which::Page, Role::Alert), notice.clone());
         Some(told.mt(px(10.)).px(px(12.)).py(px(8.)).rounded(px(8.)).bg(theme.hover).child(notice))
     }
 
@@ -208,11 +209,13 @@ impl Screen {
             let theme = screen.theme(window);
             div().px(px(LINE_INSET + inset)).children(screen.row(which, at, &theme, window, cx)).into_any_element()
         });
+        // Nothing behind a plan can be reached until it is gone.
+        let is_covered = which == Which::Page && self.has_dialog();
         let ink = theme.ink;
         let (state, known) = (rows.list.clone(), rows.known_place());
         let screen = cx.weak_entity();
         widgets::told(id, self.role(which, Role::List), name)
-            .track_focus(&rows.focus.clone().tab_stop(!rows.has_stops()))
+            .track_focus(&rows.focus.clone().tab_stop(!rows.leads_to_row() && !is_covered))
             .on_key_down(cx.listener(Self::on_page_key))
             .border_2()
             .border_color(fade(ink, 0.))
@@ -240,13 +243,13 @@ impl Screen {
     // An opened unit
 
     fn unit(&self, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let Some(open) = self.state.open() else { return Vec::new() };
+        let Some((open, item)) = self.opened() else { return Vec::new() };
         let shown = &self.shown;
-        let Some(item) = shown.item(&open.id) else { return Vec::new() };
         let inset = self.inset(window);
         let is_wide = !self.has_stage();
-        let mut about = vec![text::size(item.size)];
-        about.extend(is_wide.then(|| format!("{} of the disk", shown.share(item.size))));
+        // Notes about a scan don't take any space.
+        let mut about: Vec<_> = item.is_listed.then(|| text::size(item.size)).into_iter().collect();
+        about.extend((is_wide && item.is_listed).then(|| format!("{} of the disk", shown.share(item.size))));
         about.extend(item.place().map(|place| shown.path(place).to_string()));
         let mut content = vec![self.head(theme, inset, item.name.clone(), about.join(", ").into())];
         if is_wide && !item.parts().is_empty() {
@@ -291,7 +294,7 @@ impl Screen {
                     let frees = frees(*freed);
                     let action = action.clone();
                     let hover = mix(theme.hover, theme.ink, 0.08);
-                    let id = format!("action {} {name}", action.key);
+                    let id = format!("action {}\0{name}", action.key);
                     widgets::control(id, Role::Button, format!("{name}, {frees}"), theme)
                         .track_focus(focus)
                         .flex()
@@ -309,7 +312,7 @@ impl Screen {
                         .into_any_element()
                 }
                 Offer::Blocked(reason) => {
-                    let reason = text::name(reason);
+                    let reason = text::message(reason);
                     widgets::told(("action", at), Role::Note, format!("{name} isn't possible. {reason}"))
                         .px(px(10.))
                         .py(px(7.))
@@ -337,6 +340,19 @@ impl Screen {
             .children(actions);
         let actions = div().relative().flex().flex_col().min_h_0().child(actions);
         let actions = actions.child(scrollbar("actions scrollbar".to_owned(), &offered.scroll, theme));
+        // The same as for rows: what has the keyboard can always be seen.
+        let (scroll, known) = (offered.scroll.clone(), offered.place);
+        let screen = cx.weak_entity();
+        let actions = actions.child(canvas(
+            move |_, window, cx| {
+                if known != Some(Offered::place_of(&scroll)) {
+                    window.defer(cx, move |window, cx| {
+                        let _ = screen.update(cx, |screen, cx| screen.actions_laid_out(window, cx));
+                    });
+                }
+            },
+            |_, (), _, _| (),
+        ));
         let offers = div().flex().flex_col().flex_none().max_h(relative(0.5)).border_t_1().border_color(theme.line);
         let tally = tally.map(|tally| div().flex_none().px(px(12. + inset)).child(tally));
         Some(offers.pt(px(10.)).pb(px(12.)).children(tally).child(actions).into_any_element())

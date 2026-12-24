@@ -27,7 +27,7 @@ use reclaim_screen::{
 };
 
 use crate::{
-    disks::{DISKS, Sample},
+    disks::{DISKS, MadeUp, Sample, Trouble},
     pretend::Job,
 };
 
@@ -36,6 +36,7 @@ struct Test<'a> {
     cx: &'a mut TestAppContext,
     window: AnyWindowHandle,
     screen: Entity<Screen>,
+    made_up: MadeUp,
     sample: Rc<Sample>,
     events: Rc<RefCell<Vec<Event>>>,
 }
@@ -50,8 +51,8 @@ impl<'a> Test<'a> {
             gpui_kit::init(cx);
             reclaim_screen::init(cx).unwrap();
         });
-        let (_, sample) = DISKS.into_iter().find(|(name, _)| *name == disk).unwrap();
-        let sample = Rc::new(sample());
+        let (_, made_up) = DISKS.into_iter().find(|(name, _)| *name == disk).unwrap();
+        let sample = Rc::new(made_up(false));
         let events = Rc::new(RefCell::new(Vec::new()));
         let mut opened = None;
         let window = cx.open_window(size(px(width), px(height)), |window, cx| {
@@ -62,7 +63,7 @@ impl<'a> Test<'a> {
             opened = Some(screen.clone());
             Root::new(screen, window, cx)
         });
-        let mut test = Self { cx, window: window.into(), screen: opened.unwrap(), sample, events };
+        let mut test = Self { cx, window: window.into(), screen: opened.unwrap(), made_up, sample, events };
         VisualTestContext::from_window(test.window, test.cx).simulate_accessibility_activation();
         // Only the window in front is told what has the keyboard.
         test.in_window(|window, _| window.activate_window());
@@ -249,18 +250,20 @@ impl<'a> Test<'a> {
         self.wait();
     }
 
-    /// Finishes the last run, with these steps of the plan not done. Returns the finished run.
-    fn finish(&mut self, not_done: &[(usize, Progress)]) -> Run {
+    /// Finishes the last run. Something goes wrong with these parts. Returns the finished run.
+    fn finish(&mut self, troubles: &[(&str, Trouble)]) -> Run {
         let confirmed = self.confirmed();
-        let mut job = Job::new(&self.sample, &confirmed);
         let mut after = (*self.sample).clone();
-        let mut run = confirmed.start();
-        run.recovery = run.recovery.map(|_| Progress::Done);
-        for (at, step) in run.steps.iter_mut().enumerate() {
-            let other = not_done.iter().find(|(other, _)| *other == at);
-            step.1 = other.map_or_else(|| job.carry_out(&mut after, at), |(_, progress)| progress.clone());
+        for ((_, part), facts) in &mut after.facts {
+            let trouble = troubles.iter().find(|(name, _)| part.ends_with(name));
+            facts.trouble = trouble.map(|(_, trouble)| trouble.clone());
         }
-        run.result = Some(job.result(&after, &run));
+        let mut job = Job::new(&after, &confirmed);
+        let mut run = confirmed.start();
+        while job.begin(&mut run) {
+            job.carry_out(&mut after, &mut run);
+        }
+        run.result = Some(job.result(&after));
         self.show(after);
         self.show_run(run.clone());
         run
@@ -270,6 +273,11 @@ impl<'a> Test<'a> {
         let screen = self.screen.clone();
         self.in_window(|window, cx| screen.update(cx, |screen, cx| screen.show_run(run, window, cx)));
         self.wait();
+    }
+
+    /// Shows the disk as it is a while later.
+    fn later(&mut self) {
+        self.show((self.made_up)(true));
     }
 
     fn show(&mut self, sample: Sample) {

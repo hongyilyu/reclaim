@@ -7,24 +7,24 @@ use reclaim_screen::data::{
     Contents, Disk, Finding, Freed, Hue, Noun, Part, Section, Unit, UnitId, Unreadable, Warning, Words,
 };
 
-/// The name of a disk and what makes it.
-type MadeUp = (&'static str, fn() -> Sample);
+/// Makes a disk, now or a while later. Only `big` and `crowd` are different then.
+pub type MadeUp = fn(bool) -> Sample;
 
 /// The disks that can be opened by name.
-pub const DISKS: [MadeUp; 13] = [
+pub const DISKS: [(&str, MadeUp); 13] = [
     ("big", big),
-    ("full", full),
-    ("many", many),
+    ("full", |_| full()),
+    ("many", |_| many()),
     ("crowd", crowd),
-    ("no-space", no_space),
-    ("one", one),
-    ("giant", giant),
-    ("missing-kind", missing_kind),
-    ("empty", empty),
-    ("names", names),
-    ("trouble", trouble),
-    ("folders", folders),
-    ("over", over),
+    ("no-space", |_| no_space()),
+    ("one", |_| one()),
+    ("giant", |_| giant()),
+    ("missing-kind", |_| missing_kind()),
+    ("empty", |_| empty()),
+    ("names", |_| names()),
+    ("trouble", |_| trouble()),
+    ("folders", |_| folders()),
+    ("over", |_| over()),
 ];
 
 /// A made-up disk, with what the pretend cleanup knows about its parts.
@@ -32,16 +32,6 @@ pub const DISKS: [MadeUp; 13] = [
 pub struct Sample {
     pub disk: Disk,
     pub facts: HashMap<(UnitId, SharedString), Facts>,
-    pub together: Vec<Together>,
-}
-
-/// Bytes that are only freed when all of these parts of a unit are cleared.
-#[derive(Clone, Debug)]
-pub struct Together {
-    pub unit: UnitId,
-    pub parts: [SharedString; 2],
-    pub bytes: u64,
-    pub is_certain: bool,
 }
 
 /// What the pretend cleanup knows about a part. For a unit without parts, the key is empty.
@@ -94,7 +84,6 @@ impl Dice {
 struct Builder {
     sections: [Section; 4],
     facts: HashMap<(UnitId, SharedString), Facts>,
-    together: Vec<Together>,
 }
 
 /// Positions in [`Builder::sections`].
@@ -173,7 +162,6 @@ impl Builder {
                 ),
             ],
             facts: HashMap::new(),
-            together: Vec::new(),
         }
     }
 
@@ -265,7 +253,7 @@ impl Builder {
             warnings: Vec::new(),
             home: HOME.into(),
         };
-        Sample { disk, facts: self.facts, together: self.together }
+        Sample { disk, facts: self.facts }
     }
 }
 
@@ -298,7 +286,7 @@ fn suggested(why: &str) -> Option<Finding> {
     Some(Finding::Suggested(vec![why.to_owned().into()]))
 }
 
-fn your_call(why: &str) -> Option<Finding> {
+pub fn your_call(why: &str) -> Option<Finding> {
     Some(Finding::YourCall(vec![why.to_owned().into()]))
 }
 
@@ -308,7 +296,7 @@ fn worktree(project: &str, branch: &str, gb: f64, finding: Option<Finding>) -> (
     (part, Facts { branch: Some(branch.to_owned()), build: bytes(gb * 0.9), ..Facts::default() })
 }
 
-fn branch(name: &str, finding: Option<Finding>, commits: Vec<String>) -> (Part, Facts) {
+pub fn branch(name: &str, finding: Option<Finding>, commits: Vec<String>) -> (Part, Facts) {
     let part = part(&format!("branch {name}"), name, &BRANCH, None, finding, &[]);
     (part, Facts { branch: Some(name.to_owned()), commits, ..Facts::default() })
 }
@@ -326,7 +314,7 @@ fn commits(count: usize) -> Vec<String> {
     (0..count).map(|at| format!("{:07x} {}", 0x8c1_f20e ^ (at * 0x1f_3a7d), WORK[at % WORK.len()])).collect()
 }
 
-fn lantern(b: &mut Builder, k: f64) {
+fn lantern(b: &mut Builder, k: f64, is_later: bool) {
     let project = "lantern";
     let mut parts = vec![
         worktree(project, "reader-highlights", 17.8 * k, suggested("Merged in #418, 19 days ago")),
@@ -359,14 +347,13 @@ fn lantern(b: &mut Builder, k: f64) {
     let with_commits = |count| Facts { commits: commits(count), ..Facts::default() };
     call("sync-engine", 18.2, "9 commits not merged. Last used 4 months ago", with_commits(9));
     call("typography-experiments", 13.7, "3 commits that were never pushed. Last used 7 months ago", with_commits(3));
-    let changed = ["src/billing.rs", "src/webhooks.rs", "tests/webhooks.rs", "README.md"].map(str::to_owned).into();
+    let mut changed = vec!["src/billing.rs", "src/webhooks.rs", "tests/webhooks.rs", "README.md"];
+    // Later there is more to lose and more build output.
+    changed.extend(is_later.then_some("src/invoices.rs"));
+    let why = format!("Merged in #410, but {} files have uncommitted changes", changed.len());
+    let changed = changed.into_iter().map(str::to_owned).collect();
     let ignored = ["local/customers.csv", "local/notes.txt"].map(str::to_owned).into();
-    call(
-        "billing-webhooks",
-        10.3,
-        "Merged in #410, but 4 files have uncommitted changes",
-        Facts { changed, ignored, ..Facts::default() },
-    );
+    call("billing-webhooks", 10.3, &why, Facts { changed, ignored, ..Facts::default() });
     let env = Some("local-summaries/.env".to_owned());
     call("local-summaries", 9.1, "Merged in #399, but it has its own .env", Facts { env, ..Facts::default() });
     call("pdf-reflow", 5.0, "Pull request #425 is open. Used today", with_commits(6));
@@ -377,7 +364,7 @@ fn lantern(b: &mut Builder, k: f64) {
     for (name, count) in [("collections-v2", 14), ("try-search-index", 5), ("notes-from-train", 2)] {
         parts.push(branch(name, your_call(&format!("{count} commits not merged")), commits(count)));
     }
-    for (name, gb) in [("target", 41.7), ("node_modules", 3.9)] {
+    for (name, gb) in [("target", if is_later { 43.5 } else { 41.7 }), ("node_modules", 3.9)] {
         let path = format!("~/code/{project}/{name}");
         parts.push((part(&path, name, &BUILD, Some(gb * k), Some(Finding::GrowsBack), &[&path]), Facts::default()));
     }
@@ -507,11 +494,16 @@ fn large_folders(b: &mut Builder, k: f64) {
     b.folder(11.9 * k, "~/Downloads/old-laptop/out", unsaved);
 }
 
-fn big() -> Sample {
+fn big(is_later: bool) -> Sample {
     let (mut b, mut dice) = (Builder::new(), Dice(7));
-    lantern(&mut b, 1.);
+    lantern(&mut b, 1., is_later);
     let projects = [
-        ("platform-services-monorepo-with-legacy-billing-and-reporting", 41.2),
+        // Later one project is gone, and a new one is there.
+        if is_later {
+            ("new-app", 13.9)
+        } else {
+            ("platform-services-monorepo-with-legacy-billing-and-reporting", 41.2)
+        },
         ("atlas-mobile", 28.6),
         ("marginalia", 14.1),
         ("paper-round", 9.8),
@@ -543,7 +535,7 @@ fn big() -> Sample {
         b.app(name, program, data, cache);
     }
     small_apps(&mut b, 22, &mut dice, [0.4, 0.2, 0.25]);
-    let node = b.cache(
+    b.cache(
         "Node",
         &[
             ("pnpm", 9.8, "~/.local/share/pnpm/store", Some((6.1, true))),
@@ -552,9 +544,6 @@ fn big() -> Sample {
             ("Yarn", 1.9, "~/.cache/yarn", None),
         ],
     );
-    // Both hold the same packages, so clearing one alone frees less than clearing both.
-    let parts = ["pnpm".into(), "Bun".into()];
-    b.together.push(Together { unit: node, parts, bytes: bytes(0.9), is_certain: false });
     b.cache("Rust", &[("Cargo", 16.4, "~/.cargo/registry", None)]);
     b.cache("Python", &[("uv", 6.6, "~/.cache/uv", Some((4.4, true))), ("pip", 2.3, "~/.cache/pip", None)]);
     large_folders(&mut b, 1.);
@@ -573,7 +562,7 @@ fn big() -> Sample {
 
 fn full() -> Sample {
     let (mut b, mut dice) = (Builder::new(), Dice(21));
-    lantern(&mut b, 0.62);
+    lantern(&mut b, 0.62, false);
     let projects = [
         ("atlas-mobile", 31.6),
         ("platform-services-monorepo-with-legacy-billing-and-reporting", 22.8),
@@ -647,12 +636,15 @@ fn many() -> Sample {
     b.disk(994., 22.)
 }
 
-/// 1,500 projects, and 60 large folders that often share a name.
-fn crowd() -> Sample {
+/// 1,500 projects, of which the second one is gone later, and 60 large folders that often share a name.
+fn crowd(is_later: bool) -> Sample {
     let (mut b, mut dice) = (Builder::new(), Dice(9));
     for at in 1..=1_500 {
         let size = 60. / f64::from(at).powf(1.15) + 0.02;
         project(&mut b, &format!("project-{at:04}"), size, &mut dice);
+    }
+    if is_later {
+        b.sections[PROJECTS].units.remove(1);
     }
     small_apps(&mut b, 22, &mut dice, [4., 2., 2.5]);
     b.cache("Node", &[("npm", 38.2, "~/.npm", None)]);
@@ -768,8 +760,7 @@ fn trouble() -> Sample {
 fn folders() -> Sample {
     let mut b = Builder::new();
     large_folders(&mut b, 1.);
-    // A large file that is inside one of the large folders is counted once, and both are shown.
-    b.file(9., "~/scratch/tests/out/core", "Last opened 3 weeks ago.");
+    b.file(9., "~/scratch/crash/core", "Last opened 3 weeks ago.");
     b.small_files(12.);
     b.disk(200., 6.)
 }

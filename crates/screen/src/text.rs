@@ -73,52 +73,77 @@ pub(crate) fn free_after(free: u64, freed: Freed) -> String {
     if freed.at_least == freed.at_most { after } else { format!("up to {after}") }
 }
 
-/// A name or a message on one line, with nothing in it that hides or reorders what it says.
+/// A message on one line, with nothing in it that hides or reorders what it says.
 ///
 /// A file name can hold line breaks, and characters that make `gnp.exe` read as `exe.png`. Someone who is about to
 /// remove a file has to see its real name. Backslashes stay, because the app has already used them for bytes that
 /// aren't text.
-pub(crate) fn name(name: &str) -> SharedString {
-    if name.is_empty() {
-        return "(no name)".into();
-    }
+pub(crate) fn message(message: &str) -> SharedString {
     let mut shown = String::new();
-    name.chars().for_each(|c| push(&mut shown, c));
-    if shown.trim().is_empty() { format!("\"{shown}\"").into() } else { shown.into() }
+    message.chars().for_each(|c| push(&mut shown, c));
+    shown.into()
+}
+
+/// A name, written like a message. Spaces at its ends would be overlooked, so then it is in quotes.
+pub(crate) fn name(name: &str) -> SharedString {
+    let is_blank = |c: Option<char>| c.is_some_and(char::is_whitespace);
+    match message(name) {
+        shown if shown.is_empty() => "(no name)".into(),
+        shown if is_blank(shown.chars().next()) || is_blank(shown.chars().last()) => format!("\"{shown}\"").into(),
+        shown => shown,
+    }
 }
 
 /// A path as people write it, with `~` for the home folder. Two paths look the same only if they differ in what emoji
-/// and some scripts need. Bytes that aren't text are written as `\xFF`, and a backslash as `\u{5c}`.
+/// and some scripts need. Bytes that aren't text are written as `\xFF`. A backslash is written as its number, and so are
+/// spaces at the ends of a name.
 pub(crate) fn path(path: &Path, home: &Path) -> SharedString {
+    // The top folder is nobody's home.
     let (start, inside) = match path.strip_prefix(home) {
+        Ok(inside) if home.parent().is_none() || home.as_os_str().is_empty() => ("", home.join(inside)),
         Ok(inside) if inside.as_os_str().is_empty() => return "~".into(),
-        Ok(inside) => ("~/", inside),
-        Err(_) => ("", path),
+        Ok(inside) => ("~/", inside.to_owned()),
+        Err(_) => ("", path.to_owned()),
     };
-    let mut shown = start.to_owned();
-    for chunk in inside.as_os_str().as_encoded_bytes().utf8_chunks() {
-        for c in chunk.valid().chars() {
-            if c == '\\' { shown.extend(c.escape_unicode()) } else { push(&mut shown, c) }
+    let names = inside.as_os_str().as_encoded_bytes().split(|byte| *byte == b'/').map(|bytes| {
+        let mut shown = String::new();
+        let last = bytes.trim_ascii_end().len();
+        let mut at = 0;
+        for chunk in bytes.utf8_chunks() {
+            for c in chunk.valid().chars() {
+                let is_end = c == ' ' && (at == 0 || at >= last);
+                if is_end || c == '\\' {
+                    shown.extend(c.escape_unicode())
+                } else {
+                    push(&mut shown, c)
+                }
+                at += c.len_utf8();
+            }
+            shown.extend(chunk.invalid().iter().map(|byte| format!("\\x{byte:02X}")));
+            at += chunk.invalid().len();
         }
-        shown.extend(chunk.invalid().iter().map(|byte| format!("\\x{byte:02X}")));
-    }
-    shown.into()
+        shown
+    });
+    format!("{start}{}", names.collect::<Vec<_>>().join("/")).into()
 }
 
 /// Adds a character, or its number if it would do something else than show itself.
 fn push(shown: &mut String, c: char) {
-    let turns = matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
-    if c.is_control() || turns || is_invisible(c) { shown.extend(c.escape_unicode()) } else { shown.push(c) }
+    if c.is_control() || is_hidden(c) { shown.extend(c.escape_unicode()) } else { shown.push(c) }
 }
 
-/// Whether a character takes no space and can't be seen. Joiners and variation selectors don't count, because emoji and
-/// some scripts look wrong without them.
-fn is_invisible(c: char) -> bool {
+/// Whether a character can't be seen, or changes the direction of the text around it. This is Unicode's list of
+/// characters that a font may ignore, and those that break a line or note something.
+///
+/// Joiners and variation selectors aren't in it, because emoji and some scripts look wrong without them. The flags of
+/// England, Scotland and Wales are made of characters that are, so they show as a black flag with numbers.
+fn is_hidden(c: char) -> bool {
     matches!(
         c,
-        '\u{ad}' | '\u{34f}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}' | '\u{180e}' | '\u{200b}'
-            | '\u{2028}' | '\u{2029}' | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{feff}' | '\u{ffa0}'
-            | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}'
+        '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}' | '\u{180e}' | '\u{200b}'
+            | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{feff}'
+            | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}' | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}'
+            | '\u{e0000}'..='\u{e00ff}' | '\u{e01f0}'..='\u{e0fff}'
     )
 }
 
@@ -163,12 +188,25 @@ mod tests {
     }
 
     #[test]
+    fn paths_show_spaces_that_would_be_overlooked() {
+        let path = |of: &str, home: &str| path(Path::new(of), Path::new(home));
+        assert_eq!(path("/home/me/ a/build ", "/home/me"), r"~/\u{20}a/build\u{20}");
+        assert_eq!(path("/home/me/two words", "/home/me"), "~/two words");
+        for no_home in ["", "/"] {
+            assert_eq!(path("/srv/data", no_home), "/srv/data");
+        }
+    }
+
+    #[test]
     fn a_name_cannot_hide_what_it_says() {
         assert_eq!(name("two\nlines"), r"two\u{a}lines");
         assert_eq!(name("photo\u{202e}gnp.exe"), r"photo\u{202e}gnp.exe");
         assert_eq!(name("👩‍💻 مشروع 项目"), "👩‍💻 مشروع 项目");
         assert_eq!(name(""), "(no name)");
         assert_eq!(name(" "), "\" \"");
+        assert_eq!(name("build "), "\"build \"");
+        assert_eq!(message(""), "", "only a name has to be something");
+        assert_eq!(name("report\u{1d173}.pdf"), r"report\u{1d173}.pdf");
         assert_eq!(name("\t\n"), r"\u{9}\u{a}");
         assert_eq!(name("app\u{200b}"), r"app\u{200b}");
         assert_eq!(name("👩‍👧 می‌خواهم ❤️"), "👩‍👧 می‌خواهم ❤️", "joiners stay");

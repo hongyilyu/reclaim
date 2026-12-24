@@ -6,6 +6,7 @@
 use std::{
     collections::HashMap,
     f32::consts::TAU,
+    ops::Range,
     time::{Duration, Instant},
 };
 
@@ -145,6 +146,8 @@ pub(crate) enum Hit {
 
 pub(crate) struct Ring {
     pub level: Level,
+    /// Whether an opened unit is next to it, so that it has less space.
+    pub is_beside: bool,
     clock: Glide,
     /// One for each item.
     spans: Vec<Way<Span>>,
@@ -162,6 +165,7 @@ impl Ring {
     pub(crate) fn new(now: Instant) -> Self {
         Self {
             level: Level::Disk,
+            is_beside: false,
             clock: Glide::new(1., 1., now, Duration::ZERO),
             spans: Vec::new(),
             bubbles: Vec::new(),
@@ -178,12 +182,19 @@ impl Ring {
     }
 
     /// Whether this is what the ring shows, or what it is on its way to.
-    pub(crate) fn shows(&self, shown: &Shown, level: Level) -> bool {
-        self.level == level && self.version == Some(shown.version)
+    pub(crate) fn shows(&self, shown: &Shown, level: Level, is_beside: bool) -> bool {
+        (self.version, self.level, self.is_beside) == (Some(shown.version), level, is_beside)
     }
 
     /// Starts moving to another level or to new data, from whatever the ring looks like now.
-    pub(crate) fn aim(&mut self, shown: &Shown, level: Level, camera: Option<Camera>, still: bool, now: Instant) {
+    pub(crate) fn aim(
+        &mut self,
+        shown: &Shown,
+        (level, is_beside): (Level, bool),
+        camera: Option<Camera>,
+        still: bool,
+        now: Instant,
+    ) {
         let first = self.is_new();
         if !self.travels(now) {
             let level = self.level;
@@ -212,19 +223,27 @@ impl Ring {
             nth += usize::from(to.r > 0.);
             Bubble { way: Way { from, to }, during: Span { start: begins, end: if first { begins + 0.4 } else { 1. } } }
         });
-        let bubbles = bubbles.collect();
+        let bubbles: Vec<Bubble> = bubbles.collect();
 
         let mut divided = Vec::new();
         for item in 0..shown.items.len() {
             let before = old(item).and_then(|old| self.divided.iter().find(|divided| divided.item == old));
             let unit = &shown.items[item];
-            let opened = level == Level::Item(item) && unit.size > 0 && !unit.parts().is_empty();
-            if opened || before.is_some() {
+            let has_slices = unit.size > 0 && !unit.parts().is_empty();
+            let opened = level == Level::Item(item) && has_slices;
+            if opened || (before.is_some() && has_slices) {
                 divided.push(divide(shown, item, before, self.progress(now), opened, now));
             }
         }
 
+        // Newer data is often the same. Then there is nothing to draw.
+        let moves = (self.level, self.is_beside) != (level, is_beside)
+            || spans.iter().any(Way::moves)
+            || bubbles.iter().any(|bubble| bubble.way.moves())
+            || divided.iter().any(|divided: &Divided| divided.parts.iter().any(|part| part.share.moves()));
+        let still = still || !(first || moves);
         self.camera_from = if first { None } else { camera };
+        self.is_beside = is_beside;
         self.level = level;
         self.version = Some(shown.version);
         self.ids = shown.items.iter().map(|item| item.id.clone()).collect();
@@ -275,6 +294,13 @@ impl Ring {
         let part = ease(((self.progress(now) - start) / (end - start)).clamp(0., 1.));
         let Way { from, to } = bubble.way;
         Circle { x: lerp(from.x, to.x, part), y: lerp(from.y, to.y, part), r: lerp(from.r, to.r, part) }
+    }
+
+    /// The arc of the ring that some items will share, next to each other.
+    pub(crate) fn arc(&self, items: Range<usize>) -> Span {
+        let ways = &self.spans[items];
+        let ends = ways.first().zip(ways.last());
+        ends.map_or(Span::default(), |(first, last)| Span { start: first.to.start, end: last.to.end })
     }
 
     /// Where a bubble will be. `None` if it won't be there.
@@ -353,6 +379,12 @@ impl Ring {
     }
 }
 
+impl<T: PartialEq> Way<T> {
+    fn moves(&self) -> bool {
+        self.from != self.to
+    }
+}
+
 impl Way<Span> {
     fn at(&self, part: f32) -> Span {
         Span { start: lerp(self.from.start, self.to.start, part), end: lerp(self.from.end, self.to.end, part) }
@@ -381,7 +413,7 @@ fn spans(shown: &Shown, level: Level) -> Vec<Span> {
         Level::Section(section) => shown.sections[section].size,
         Level::Item(item) => shown.items[item].size,
     };
-    let mut before = 0_u64;
+    let mut before = 0;
     let span = |(at, item): (usize, &Item)| {
         let there = match level {
             Level::Disk => true,
@@ -393,7 +425,7 @@ fn spans(shown: &Shown, level: Level) -> Vec<Span> {
             return Span { start: 0., end: TAU };
         }
         let start = before;
-        before = before.saturating_add(if there { item.size } else { 0 });
+        before += if there { item.size } else { 0 };
         let angle = |bytes: u64| (bytes as f64 / whole.max(1) as f64) as f32 * TAU;
         Span { start: angle(start), end: angle(before) }
     };
@@ -431,10 +463,10 @@ fn divide(shown: &Shown, item: usize, before: Option<&Divided>, progress: f32, o
     let old = |key: &SharedString| before.and_then(|before| before.parts.iter().find(|piece| piece.key == *key));
     let parts = shown.items[item].parts();
     let share = |bytes: u64| (bytes as f64 / shown.items[item].size.max(1) as f64) as f32;
-    let mut sum = 0_u64;
+    let mut sum = 0;
     let to = parts.iter().map(|part| {
         let start = share(sum);
-        sum = sum.saturating_add(part.size.unwrap_or(0));
+        sum += part.size.unwrap_or(0);
         Span { start, end: share(sum) }
     });
     let to: Vec<_> = to.collect();
@@ -467,8 +499,8 @@ pub(crate) fn ease(part: f32) -> f32 {
 mod tests {
     use super::*;
     use crate::{
-        data::{Contents, Finding, Noun, Part},
-        shown::tests::disk,
+        data::{Contents, Finding},
+        shown::tests::{disk, part},
     };
 
     const CAMERA: Camera = Camera { x: 450., y: 320., r: 250. };
@@ -476,16 +508,6 @@ mod tests {
     /// A disk of 1,000 with 400 free. Its first unit has two parts.
     fn shown() -> Shown {
         let mut disk = disk(1_000, 400, &[&[200, 100, 50], &[150, 60], &[40]]);
-        let part = |key: &'static str, size, finding| Part {
-            key: key.into(),
-            name: key.into(),
-            what: Noun::default(),
-            heading: SharedString::default(),
-            size: Some(size),
-            finding,
-            note: None,
-            paths: Vec::new(),
-        };
         let parts = vec![part("tree", 150, Some(Finding::GrowsBack)), part("history", 50, None)];
         disk.sections[0].units[0].contents = Contents::Parts(parts);
         Shown::new(disk)
@@ -495,21 +517,12 @@ mod tests {
     fn numbers_that_make_no_sense_still_make_a_ring() {
         let start = Instant::now();
         let mut disk = disk(1_000, u64::MAX, &[&[u64::MAX, 1]]);
-        let part = |key: &'static str| Part {
-            key: key.into(),
-            name: key.into(),
-            what: Noun::default(),
-            heading: SharedString::default(),
-            size: Some(u64::MAX),
-            finding: None,
-            note: None,
-            paths: Vec::new(),
-        };
-        disk.sections[0].units[0].contents = Contents::Parts(vec![part("a"), part("b")]);
+        disk.sections[0].units[0].contents =
+            Contents::Parts(vec![part("a", u64::MAX, None), part("b", u64::MAX, None)]);
         let shown = Shown::new(disk);
         for level in [Level::Disk, Level::Section(0), Level::Item(0)] {
             let mut ring = Ring::new(start);
-            ring.aim(&shown, level, None, true, start);
+            ring.aim(&shown, (level, false), None, true, start);
             assert!(ring.slices(start).iter().all(|slice| slice.span.end <= TAU + 1e-3), "{level:?}");
         }
     }
@@ -520,22 +533,12 @@ mod tests {
         let mut disk = disk(100, 0, &[&[50, 50]]);
         for (unit, key) in disk.sections[0].units.iter_mut().zip(["a", "b"]) {
             unit.key = key.into();
-            let output = Part {
-                key: "output".into(),
-                name: "output".into(),
-                what: Noun::default(),
-                heading: SharedString::default(),
-                size: Some(50),
-                finding: Some(Finding::GrowsBack),
-                note: None,
-                paths: Vec::new(),
-            };
-            unit.contents = Contents::Parts(vec![output]);
+            unit.contents = Contents::Parts(vec![part("output", 50, Some(Finding::GrowsBack))]);
         }
         let shown = Shown::new(disk);
         let mut ring = Ring::new(start);
-        ring.aim(&shown, Level::Item(0), None, true, start);
-        ring.aim(&shown, Level::Item(1), Some(CAMERA), false, start);
+        ring.aim(&shown, (Level::Item(0), false), None, true, start);
+        ring.aim(&shown, (Level::Item(1), false), Some(CAMERA), false, start);
         // Both can be seen halfway, with the one that leaves on the right.
         let now = after(start, 310);
         let at = |x: f32| ring.hit(CAMERA.x + x * CAMERA.r, CAMERA.y, CAMERA, now);
@@ -549,12 +552,39 @@ mod tests {
     }
 
     #[test]
+    fn newer_data_that_is_the_same_moves_nothing() {
+        let start = Instant::now();
+        let mut ring = Ring::new(start);
+        let data = || Shown::new(disk(100, 50, &[&[30, 20]]));
+        ring.aim(&data(), (Level::Disk, false), None, true, start);
+        ring.aim(&data(), (Level::Disk, false), Some(CAMERA), false, start);
+        assert!(!ring.moves(start));
+        // With something open next to it, it has to go to another place.
+        ring.aim(&data(), (Level::Disk, true), Some(CAMERA), false, start);
+        assert!(ring.moves(start));
+    }
+
+    #[test]
+    fn an_open_unit_that_gets_to_0_bytes_keeps_its_ring() {
+        let start = Instant::now();
+        let mut ring = Ring::new(start);
+        let data = |size| {
+            let mut disk = disk(100, 50, &[&[1]]);
+            disk.sections[0].units[0].contents = Contents::Parts(vec![part("a", size, Some(Finding::GrowsBack))]);
+            Shown::new(disk)
+        };
+        ring.aim(&data(50), (Level::Item(0), true), None, true, start);
+        ring.aim(&data(0), (Level::Item(0), true), Some(CAMERA), false, start);
+        assert_eq!(bytes(&ring, 100., after(start, 700)), [100.]);
+    }
+
+    #[test]
     fn a_unit_of_0_bytes_fills_the_ring_once_it_is_open() {
         let start = Instant::now();
         let shown = Shown::new(disk(100, 50, &[&[50, 0]]));
         let mut ring = Ring::new(start);
-        ring.aim(&shown, Level::Disk, None, true, start);
-        ring.aim(&shown, Level::Item(1), None, true, start);
+        ring.aim(&shown, (Level::Disk, false), None, true, start);
+        ring.aim(&shown, (Level::Item(1), false), None, true, start);
         let slices = ring.slices(start);
         assert_eq!((slices.len(), slices[0].item, slices[0].span), (1, 1, Span { start: 0., end: TAU }));
     }
@@ -565,7 +595,7 @@ mod tests {
 
     fn ring(shown: &Shown, now: Instant) -> Ring {
         let mut ring = Ring::new(now);
-        ring.aim(shown, Level::Disk, None, true, now);
+        ring.aim(shown, (Level::Disk, false), None, true, now);
         ring
     }
 
@@ -588,7 +618,7 @@ mod tests {
     fn opening_a_unit_turns_its_slice_into_the_whole_ring_and_going_back_reverses_it() {
         let (shown, start) = (shown(), Instant::now());
         let mut ring = ring(&shown, start);
-        ring.aim(&shown, Level::Item(0), Some(CAMERA), false, start);
+        ring.aim(&shown, (Level::Item(0), false), Some(CAMERA), false, start);
         // At first its parts share its slice, in its color.
         assert_eq!(bytes(&ring, 1_000., start), [150., 50., 100., 50., 150., 60., 40.]);
         assert!(ring.slices(start)[..2].iter().all(|slice| slice.part.as_ref().is_some_and(|part| part.tone == 0.)));
@@ -599,7 +629,7 @@ mod tests {
         assert!((1..6).all(|item| ring.circle(item, open).r == 0.), "the other bubbles are gone");
         assert!(!ring.moves(open));
 
-        ring.aim(&shown, Level::Disk, Some(CAMERA), false, open);
+        ring.aim(&shown, (Level::Disk, false), Some(CAMERA), false, open);
         assert_eq!(bytes(&ring, 200., open), [150., 50.]);
         let back = after(open, 1_000);
         assert_eq!(bytes(&ring, 1_000., back), [200., 100., 50., 150., 60., 40.]);
@@ -618,14 +648,14 @@ mod tests {
                 (0..6).map(|item| (ring.span(item, now), ring.circle(item, now).r)).collect()
             };
             let before = look(&ring);
-            ring.aim(&shown, level, Some(CAMERA), false, now);
+            ring.aim(&shown, (level, false), Some(CAMERA), false, now);
             for (before, after) in before.iter().zip(look(&ring)) {
                 assert!((before.0.start - after.0.start).abs() + (before.0.end - after.0.end).abs() < 1e-3);
                 assert!((before.1 - after.1).abs() < 1e-3, "a bubble jumps from {} to {}", before.1, after.1);
             }
             now = after(now, pause);
         }
-        ring.aim(&shown, Level::Disk, Some(CAMERA), false, now);
+        ring.aim(&shown, (Level::Disk, false), Some(CAMERA), false, now);
         now = after(now, 1_000);
         assert_eq!(bytes(&ring, 1_000., now), [200., 100., 50., 150., 60., 40.]);
         assert!(ring.slices(now).iter().all(|slice| slice.part.is_none()));
@@ -641,8 +671,8 @@ mod tests {
             disk.sections[0].units.iter_mut().zip(["a", "b"]).for_each(|(unit, key)| unit.key = key.into());
             Shown::new(disk)
         };
-        ring.aim(&data(60, 40), Level::Disk, None, true, start);
-        ring.aim(&data(40, 60), Level::Disk, Some(CAMERA), false, start);
+        ring.aim(&data(60, 40), (Level::Disk, false), None, true, start);
+        ring.aim(&data(40, 60), (Level::Disk, false), Some(CAMERA), false, start);
         for ms in (0..700).step_by(50) {
             assert_eq!(bytes(&ring, 100., after(start, ms)), [60., 40.]);
         }
@@ -657,8 +687,8 @@ mod tests {
             disk.sections[0].units.iter_mut().zip(keys).for_each(|(unit, &key)| unit.key = key.into());
             Shown::new(disk)
         };
-        ring.aim(&data(&[60, 40], &["a", "b"]), Level::Disk, None, true, start);
-        ring.aim(&data(&[50, 30, 20], &["a", "new", "b"]), Level::Disk, Some(CAMERA), false, start);
+        ring.aim(&data(&[60, 40], &["a", "b"]), (Level::Disk, false), None, true, start);
+        ring.aim(&data(&[50, 30, 20], &["a", "new", "b"]), (Level::Disk, false), Some(CAMERA), false, start);
         assert_eq!(bytes(&ring, 100., start), [60., 40.], "it starts from what was there");
         assert_eq!(bytes(&ring, 100., after(start, 310)), [55., 15., 30.]);
         assert_eq!(bytes(&ring, 100., after(start, 700)), [50., 30., 20.]);

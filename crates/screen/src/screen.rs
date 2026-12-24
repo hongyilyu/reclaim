@@ -1,10 +1,14 @@
 //! The window's content, and what happens when the user does something.
 
-use std::{collections::HashMap, rc::Rc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+    time::Duration,
+};
 
 use gpui_kit::{
     AnyElement, App, Context, EventEmitter, FocusHandle, FontWeight, IntoElement, KeyDownEvent, Pixels, Point, Render,
-    Role, ScrollHandle, SharedString, Size, Subscription, Window, div, prelude::*, px, relative,
+    Role, ScrollHandle, SharedString, Size, Subscription, Window, div, point, prelude::*, px, relative,
 };
 
 use crate::{
@@ -13,9 +17,9 @@ use crate::{
     panel::Which,
     ring::{Camera, Glide, Hit, Level, MOVE, Ring},
     rows::{self, Go, Kept, Rows},
-    shown::{Group, Shown},
+    shown::{Group, Item, Shown},
     stage::{Labels, NOTE, NOTICE, Room},
-    state::{Back, Place, Stage, State},
+    state::{Back, Open, Place, Stage, State},
     text,
     theme::{Appearance, SANS, Theme, fade},
     widgets::{self, ControlExt as _},
@@ -46,12 +50,12 @@ pub struct Screen {
     ring_had_focus: bool,
     /// The bubble the keyboard is on.
     pub(crate) cursor: Option<UnitId>,
-    /// What the pointer is on, on the ring or in the list.
-    pub(crate) hot: Option<Hit>,
-    /// Where the pointer is on the stage.
-    pub(crate) pointer: Option<Point<Pixels>>,
-    /// What the mouse button went down on. By the time it goes up, the ring can have moved.
-    pub(crate) pressed: Option<Hit>,
+    /// Where the pointer is on the stage, and what is there.
+    pub(crate) over_ring: Option<(Point<Pixels>, Option<Hit>)>,
+    /// The part whose row the pointer is on.
+    pub(crate) over_row: Option<SharedString>,
+    /// What the mouse button went down on, if that was on the stage. By the time it goes up, the ring can have moved.
+    pub(crate) pressed: Option<Option<Hit>>,
 
     /// The rows of the list, or of the opened unit.
     pub(crate) page: Rows,
@@ -80,6 +84,19 @@ pub(crate) struct Offered {
     pub scroll: ScrollHandle,
     /// The action that the keyboard is on.
     focused: Option<usize>,
+    /// How far the actions were scrolled, and their space, when they were laid out last.
+    pub place: Option<(Pixels, Size<Pixels>)>,
+}
+
+impl Offered {
+    fn focused(&self, window: &Window) -> Option<usize> {
+        self.actions.iter().position(|(_, focus)| focus.is_focused(window))
+    }
+
+    /// How far the actions are scrolled, and their space.
+    pub(crate) fn place_of(scroll: &ScrollHandle) -> (Pixels, Size<Pixels>) {
+        (scroll.offset().y, scroll.bounds().size)
+    }
 }
 
 impl EventEmitter<Event> for Screen {}
@@ -108,8 +125,8 @@ impl Screen {
             ring_focus,
             ring_had_focus: false,
             cursor: None,
-            hot: None,
-            pointer: None,
+            over_ring: None,
+            over_row: None,
             pressed: None,
             page: Rows::new(cx),
             dialog: Rows::new(cx),
@@ -121,7 +138,7 @@ impl Screen {
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         };
-        screen.page.fill(pages::rows(&screen.shown, &screen.state), None, cx);
+        screen.page.fill(screen.page_rows(), None, cx);
         screen.refresh(cx);
         screen.appear(0., cx);
         screen.enter(window, cx);
@@ -137,7 +154,6 @@ impl Screen {
         let old = std::mem::replace(&mut self.shown, Rc::new(Shown::new(disk)));
         self.answers = answers;
         let request = self.state.follow(&old, &self.shown, &*self.answers);
-        self.hot = None;
         self.labels.forget_widths();
         self.refresh(cx);
         if before != (self.has_dialog(), Page::of(&self.state)) {
@@ -177,8 +193,8 @@ impl Screen {
     pub fn show_run(&mut self, run: Run, window: &mut Window, cx: &mut Context<Self>) {
         let finished = run.result.is_some();
         // The list follows the steps, unless the user looks at something else in it.
-        let is_now = |row: &Row| matches!(row, Row::Step(_, _, Progress::Now));
-        let follows = self.dialog.shows_row(is_now);
+        let has_started = |row: &Row| matches!(row, Row::Step(_, _, progress) if *progress != Progress::Waiting);
+        let follows = self.dialog.shows_last(has_started);
         if !self.state.ran(run) {
             return;
         }
@@ -186,7 +202,7 @@ impl Screen {
         if finished {
             self.enter(window, cx);
         } else if follows {
-            self.dialog.want(is_now);
+            self.dialog.want(|row| matches!(row, Row::Step(_, _, Progress::Now)));
         }
     }
 
@@ -220,8 +236,7 @@ impl Screen {
             return;
         }
         self.view = view;
-        self.hot = None;
-        self.pointer = None;
+        (self.over_ring, self.over_row) = (None, None);
         self.drawn = None;
         self.refresh(cx);
         self.appear(0., cx);
@@ -310,20 +325,29 @@ impl Screen {
         }
     }
 
-    pub(crate) fn point_at(&mut self, hot: Option<Hit>, cx: &mut Context<Self>) {
-        if self.hot != hot {
-            self.hot = hot;
-            self.stand_out(cx);
-            cx.notify();
-        }
+    /// After the pointer moved to something else.
+    pub(crate) fn pointed(&mut self, cx: &mut Context<Self>) {
+        self.stand_out(cx);
+        cx.notify();
+    }
+
+    /// Whether the pointer is on a part, on the ring or in the list.
+    pub(crate) fn is_pointed_at(&self, part: &SharedString) -> bool {
+        let on_ring = matches!(&self.over_ring, Some((_, Some(Hit::Part(key)))) if key == part);
+        on_ring || self.over_row.as_ref() == Some(part)
+    }
+
+    /// The unit that is open, if it is still on the disk.
+    pub(crate) fn opened(&self) -> Option<(&Open, &Item)> {
+        let open = self.state.open()?;
+        Some((open, self.shown.item(&open.id)?))
     }
 
     // What follows from it
 
     /// After opening something else or going back from `closed`.
     fn moved(&mut self, closed: Option<UnitId>, window: &mut Window, cx: &mut Context<Self>) {
-        self.hot = None;
-        self.pointer = None;
+        (self.over_ring, self.over_row, self.pressed) = (None, None, None);
         self.refresh(cx);
         if let Some(closed) = closed {
             self.page.choose(&Stop::Item(closed.clone()));
@@ -369,24 +393,45 @@ impl Screen {
     /// Scrolls to an action when the keyboard comes to it.
     pub(crate) fn reveal_action(&mut self, window: &Window) {
         let Some(offered) = &mut self.offered else { return };
-        let focused = offered.actions.iter().position(|(_, focus)| focus.is_focused(window));
+        let focused = offered.focused(window);
         if let Some(at) = focused.filter(|_| focused != offered.focused && window.last_input_was_keyboard()) {
             offered.scroll.scroll_to_item(at);
         }
         offered.focused = focused;
     }
 
+    /// Follows a layout that moved the actions. One that the user scrolled out of view gives the keyboard to the list,
+    /// like a row does.
+    pub(crate) fn actions_laid_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(offered) = &mut self.offered else { return };
+        let place = Offered::place_of(&offered.scroll);
+        let is_resized = offered.place.replace(place).is_some_and(|before| before.1 != place.1);
+        let Some(at) = offered.focused(window) else { return };
+        let (view, edge) = (offered.scroll.bounds(), px(8.));
+        // GPUI has the place of an action as if nothing was scrolled.
+        let action = offered.scroll.bounds_for_item(at).map(|action| action + point(px(0.), place.0));
+        if action.is_none_or(|action| action.bottom() > view.top() + edge && action.top() < view.bottom() - edge) {
+            return;
+        }
+        if is_resized {
+            offered.scroll.scroll_to_item(at);
+        } else {
+            self.page.focus.focus(window, cx);
+        }
+        cx.notify();
+    }
+
     /// Moves the ring to what is open now, unless it is on its way there already. A ring that isn't on the screen stays
     /// as it is until it is, because finding a place for every bubble takes time.
     fn aim(&mut self, cx: &App) {
         let now = cx.background_executor().now();
-        let level = self.state.level(&self.shown);
-        if !self.has_stage() || self.ring.shows(&self.shown, level) {
+        let (level, is_beside) = (self.state.level(&self.shown), self.state.open().is_some());
+        if !self.has_stage() || self.ring.shows(&self.shown, level, is_beside) {
             return;
         }
         // It moves from where it was drawn last. If it wasn't, there is nothing to move from.
         let is_still = cx.reduce_motion() || (self.drawn.is_none() && !self.ring.is_new());
-        self.ring.aim(&self.shown, level, self.drawn, is_still, now);
+        self.ring.aim(&self.shown, (level, is_beside), self.drawn, is_still, now);
     }
 
     /// Asks what can be done with the selection. The answer stays until the selection or the data changes.
@@ -408,6 +453,7 @@ impl Screen {
                 actions: actions.collect(),
                 scroll: ScrollHandle::new(),
                 focused: None,
+                place: None,
                 asked,
             }
         });
@@ -415,11 +461,12 @@ impl Screen {
 
     /// Lifts the slices of the selected parts, and of the one the pointer is on.
     fn stand_out(&mut self, cx: &App) {
-        let open = self.state.open();
-        let hot = &self.hot;
-        let selected = |key: &SharedString| open.is_some_and(|open| open.selected.contains(key));
-        let pointed = |key: &SharedString| matches!(hot, Some(Hit::Part(hot)) if hot == key);
-        self.ring.pop(|key| selected(key) || pointed(key), cx.reduce_motion(), cx.background_executor().now());
+        let mut lifted = self.state.open().map_or_else(HashSet::new, |open| open.selected.clone());
+        lifted.extend(self.over_row.clone());
+        if let Some((_, Some(Hit::Part(part)))) = &self.over_ring {
+            lifted.insert(part.clone());
+        }
+        self.ring.pop(|part| lifted.contains(part), cx.reduce_motion(), cx.background_executor().now());
     }
 
     /// Lets the page come in, from how far on the right.
@@ -433,10 +480,14 @@ impl Screen {
         self.appears_from = from;
     }
 
+    fn page_rows(&self) -> Vec<Row> {
+        pages::rows(&self.shown, &self.state, !self.has_stage())
+    }
+
     /// Fills the list with what is open. It comes back as it was left.
     fn fill_page(&mut self, cx: &mut Context<Self>) {
         let page = Page::of(&self.state);
-        let rows = pages::rows(&self.shown, &self.state);
+        let rows = self.page_rows();
         let has_newer_data = std::mem::replace(&mut self.filled, self.shown.version) != self.shown.version;
         let left = std::mem::replace(&mut self.on_page, page.clone());
         if left == page {
@@ -506,8 +557,7 @@ impl Screen {
         };
         let section = section.and_then(|key| self.shown.section(key)).map(|at| &self.shown.sections[at]);
         crumbs.extend(section.map(|section| (section.name.clone(), Some(section.key.clone()))));
-        let item = self.state.open().and_then(|open| self.shown.item(&open.id));
-        crumbs.extend(item.map(|item| (item.name.clone(), None)));
+        crumbs.extend(self.opened().map(|(_, item)| (item.name.clone(), None)));
         // A narrow window only has room for the last step back.
         if width <= px(760.) {
             crumbs.drain(..crumbs.len().saturating_sub(2));
@@ -523,7 +573,7 @@ impl Screen {
                     .when(is_last, |crumb| crumb.font_weight(FontWeight::BOLD))
             } else {
                 let ink = theme.ink;
-                let id = format!("crumb {}", leads_to.as_deref().unwrap_or_default());
+                let id = leads_to.as_ref().map_or("disk".to_owned(), |section| format!("crumb {section}"));
                 widgets::button(id, name.clone(), theme)
                     .px(px(5.))
                     .rounded(px(6.))
@@ -655,5 +705,67 @@ impl Render for Screen {
             .children(stage)
             .children(panel)
             .children(tip)
+    }
+}
+
+#[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "a failed step must stop the test")]
+mod tests {
+    use gpui_kit::{MouseMoveEvent, PlatformInput, TestAppContext, VisualTestContext, point, size};
+
+    use super::*;
+    use crate::{
+        data::{Contents, Finding, Selection},
+        shown::tests::{disk, part},
+    };
+
+    struct Nothing;
+
+    impl Answers for Nothing {
+        fn frees(&self, _: &Selection) -> Freed {
+            Freed::default()
+        }
+
+        fn actions(&self, _: &Selection) -> Vec<Action> {
+            Vec::new()
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_part_is_lifted_however_the_pointer_gets_to_it(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init(cx).unwrap());
+        let mut disk = disk(100, 0, &[&[1]]);
+        let grows = || Some(Finding::GrowsBack);
+        disk.sections[0].units[0].contents = Contents::Parts(vec![part("a", 60, grows()), part("b", 40, grows())]);
+        let window = cx.open_window(size(px(900.), px(680.)), |window, cx| {
+            let mut screen = Screen::new(disk, Rc::new(Nothing), View::Bubbles, window, cx);
+            cx.set_reduce_motion(true);
+            screen.go_to_item(&screen.shown.items[0].id.clone(), window, cx);
+            screen
+        });
+        let screen = window.root(cx).unwrap();
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        let lifted = |cx: &mut VisualTestContext, x, y| {
+            let to = MouseMoveEvent { position: point(px(x), px(y)), ..MouseMoveEvent::default() };
+            cx.update(|window, cx| {
+                window.dispatch_event(PlatformInput::MouseMove(to), cx);
+                window.draw(cx).clear(cx);
+            });
+            screen.read_with(cx, |screen, cx| {
+                let slices = screen.ring.slices(cx.background_executor().now());
+                let parts = slices.into_iter().filter_map(|slice| slice.part);
+                parts.filter(|part| part.pop > 0.).map(|part| part.key.to_string()).collect::<Vec<_>>()
+            })
+        };
+        let row = screen.read_with(&cx, |screen, _| {
+            let is_it = |at: &usize| matches!(screen.page.row(*at), Some(Row::Part(key, _)) if key == "b");
+            screen.page.list.bounds_for_item((0..9).find(is_it).unwrap()).unwrap().center()
+        });
+        // The ring has the 500 pixels on the left.
+        assert_eq!(lifted(&mut cx, 470., 362.), ["a"]);
+        assert_eq!(lifted(&mut cx, row.x.into(), row.y.into()), ["b"]);
+        assert_eq!(lifted(&mut cx, 470., 362.), ["a"]);
+        assert!(lifted(&mut cx, 10., 60.).is_empty());
     }
 }

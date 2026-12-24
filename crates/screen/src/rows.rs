@@ -25,6 +25,8 @@ pub(crate) struct Rows {
     place: Option<Place>,
     /// A row to scroll to once the list is laid out.
     wanted: Option<usize>,
+    /// Whether the Tab key leads to a row. If none in view can be used, it leads to the list as a whole.
+    leads_to_row: bool,
 }
 
 /// Where a list is in its rows, and its size.
@@ -105,6 +107,7 @@ impl Rows {
             focus: cx.focus_handle(),
             place: None,
             wanted: None,
+            leads_to_row: false,
         }
     }
 
@@ -149,7 +152,7 @@ impl Rows {
             });
         }
         self.current = current.or_else(|| self.stops.iter().flatten().next().map(|(stop, _)| stop.clone()));
-        (self.place, self.wanted) = (None, None);
+        (self.place, self.wanted, self.leads_to_row) = (None, None, self.current.is_some());
     }
 
     pub(crate) fn kept(&self) -> Kept {
@@ -163,9 +166,8 @@ impl Rows {
         self.rows.is_empty()
     }
 
-    /// Whether anything in it can be used.
-    pub(crate) fn has_stops(&self) -> bool {
-        self.stops.iter().any(Option::is_some)
+    pub(crate) fn leads_to_row(&self) -> bool {
+        self.leads_to_row
     }
 
     pub(crate) fn row(&self, at: usize) -> Option<&Row> {
@@ -221,9 +223,9 @@ impl Rows {
         self.wanted = self.rows.iter().position(is_it);
     }
 
-    /// Whether the first row like this is in view.
-    pub(crate) fn shows_row(&self, is_it: impl Fn(&Row) -> bool) -> bool {
-        self.rows.iter().position(is_it).is_none_or(|at| self.shows(at))
+    /// Whether the last row like this is in view, or there is none.
+    pub(crate) fn shows_last(&self, is_it: impl Fn(&Row) -> bool) -> bool {
+        self.rows.iter().rposition(is_it).is_none_or(|at| self.shows(at))
     }
 
     /// The place that [`Rows::laid_out`] knows about. `None` if it has something to do in any case.
@@ -239,22 +241,27 @@ impl Rows {
         }
         let is_resized = self.place.replace(place).is_some_and(|before| before.size != place.size);
         let focused = self.focused_at(window);
-        if let Some(wanted) = self.wanted.take().or(focused.filter(|_| is_resized)) {
-            self.reveal(wanted);
+        if let Some(wanted) = self.wanted.take().or(focused.filter(|_| is_resized))
+            && self.reveal(wanted)
+        {
             return true;
         }
-        let Some(at) = focused.or_else(|| self.current_at()).filter(|&at| !self.shows(at)) else { return false };
-        // The user scrolled away from it. A key would now do something that can't be seen, and the Tab key leads
-        // nowhere, because rows out of view aren't drawn.
-        if focused == Some(at) {
-            self.focus.focus(window, cx);
+        let scrolled_away = focused.or_else(|| self.current_at()).filter(|&at| !self.shows(at));
+        if let Some(at) = scrolled_away {
+            // A key would now do something that can't be seen, and the Tab key leads nowhere, because rows out of view
+            // aren't drawn.
+            if focused == Some(at) {
+                self.focus.focus(window, cx);
+            }
+            let below = place.row..self.stops.len();
+            let mut drawn = below.take_while(|&at| self.list.bounds_for_item(at).is_some());
+            if let Some(next) = drawn.find(|&at| self.stops[at].is_some() && self.shows(at)) {
+                self.current = self.stops[next].as_ref().map(|(stop, _)| stop.clone());
+            }
         }
-        let below = place.row..self.stops.len();
-        let mut drawn = below.take_while(|&at| self.list.bounds_for_item(at).is_some());
-        if let Some(next) = drawn.find(|&at| self.stops[at].is_some() && self.shows(at)) {
-            self.current = self.stops[next].as_ref().map(|(stop, _)| stop.clone());
-        }
-        true
+        let leads_to_row = self.current_at().is_some_and(|at| self.shows(at));
+        let has_changed = std::mem::replace(&mut self.leads_to_row, leads_to_row) != leads_to_row;
+        scrolled_away.is_some() || has_changed
     }
 
     /// Follows a key to another row. Without one it scrolls.
@@ -283,14 +290,16 @@ impl Rows {
         }
     }
 
-    fn reveal(&self, at: usize) {
+    /// Scrolls to a row. Returns whether it had to.
+    fn reveal(&self, at: usize) -> bool {
         let view = self.list.viewport_bounds();
         match self.list.bounds_for_item(at) {
-            Some(row) if row.top() >= view.top() && row.bottom() <= view.bottom() => {}
+            Some(row) if row.top() >= view.top() && row.bottom() <= view.bottom() => return false,
             Some(_) => self.list.scroll_to_reveal_item(at),
             // It is above the view, or it wasn't drawn yet and its place is only a guess.
             None => self.list.scroll_to(ListOffset { item_ix: at, offset_in_item: px(0.) }),
         }
+        true
     }
 }
 

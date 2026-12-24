@@ -1,16 +1,16 @@
 //! Sends real X11 input to a window on the current DISPLAY, and takes pictures of what the X server shows.
 //!
-//! `x11-drive TITLE` waits for the window and then reads one command per line. It answers `ok` to each, and ends at the
-//! first one that fails. It only works on the private display of `walk/display.sh`.
+//! `x11-drive TITLE FOLDER` waits for the window and then reads one command per line. It answers `ok` to each, and ends
+//! at the first one that fails. It only works on the private display of `walk/display.sh`, and only writes new files
+//! into FOLDER.
 //!
 //! ```text
 //! move X Y | click X Y [TIMES] | press X Y | release X Y | wheel X Y NOTCHES | key NAME [TIMES] | resize W H
-//! shot FILE | still FILE
+//! shot NAME | still NAME
 //! ```
 //!
-//! `still` waits until two pictures in a row are the same. Both only write new files.
-//!
-//! Positions are pixels inside the window. Positive notches scroll down. `shift-tab` holds Shift.
+//! Positions are pixels inside the window. Positive notches scroll down. `shift-tab` holds Shift. `shot` saves a picture
+//! as FOLDER/NAME.png, and `still` waits until two pictures in a row are the same.
 
 #[cfg(not(target_os = "linux"))]
 fn main() {
@@ -24,7 +24,7 @@ fn main() -> linux::Result<()> {
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use std::{error::Error, io::BufRead as _, thread::sleep, time::Duration};
+    use std::{error::Error, io::BufRead as _, path::PathBuf, thread::sleep, time::Duration};
 
     use x11rb::{
         connection::Connection as _,
@@ -41,7 +41,9 @@ mod linux {
     pub type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
     pub fn main() -> Result<()> {
-        let title = std::env::args().nth(1).ok_or("missing window title")?;
+        let (Some(title), Some(folder)) = (std::env::args().nth(1), std::env::args_os().nth(2)) else {
+            return Err("x11-drive needs the title of the window and a folder for pictures".into());
+        };
         let private = std::env::var_os("WALK_DISPLAY");
         if private.is_none() || private != std::env::var_os("DISPLAY") {
             return Err("run this inside walk/display.sh, so that it can't click on a real desktop".into());
@@ -49,7 +51,7 @@ mod linux {
         let (connection, screen) = x11rb::connect(None)?;
         let root = connection.setup().roots[screen].root;
         let window = wait_for_window(&connection, root, &title)?;
-        let driver = Driver { connection, root, window };
+        let driver = Driver { connection, root, window, folder: folder.into() };
         println!("ok");
         for line in std::io::stdin().lock().lines() {
             let line = line?;
@@ -63,16 +65,11 @@ mod linux {
         connection: RustConnection,
         root: Window,
         window: Window,
+        folder: PathBuf,
     }
 
     impl Driver {
         fn run(&self, line: &str) -> Result<()> {
-            if let Some(file) = line.strip_prefix("shot ") {
-                return save(&self.picture()?, file);
-            }
-            if let Some(file) = line.strip_prefix("still ") {
-                return self.still(file);
-            }
             let words: Vec<&str> = line.split_whitespace().collect();
             match *words.as_slice() {
                 ["move", x, y] => self.move_to(x.parse()?, y.parse()?),
@@ -97,6 +94,8 @@ mod linux {
                     let size = ConfigureWindowAux::new().width(width.parse::<u32>()?).height(height.parse::<u32>()?);
                     Ok(self.connection.configure_window(self.window, &size)?.check()?)
                 }
+                ["shot", name] => self.save(&self.picture()?, name),
+                ["still", name] => self.save(&self.still()?, name),
                 _ => Err(format!("unknown command {line:?}").into()),
             }
         }
@@ -129,16 +128,11 @@ mod linux {
                 "space" => 0x20,
                 "shift" => 0xffe1,
                 "home" => 0xff50,
-                "left" => 0xff51,
-                "up" => 0xff52,
                 "right" => 0xff53,
                 "down" => 0xff54,
-                "pageup" => 0xff55,
                 "pagedown" => 0xff56,
                 "end" => 0xff57,
                 "f5" => 0xffc2,
-                "f6" => 0xffc3,
-                "f7" => 0xffc4,
                 "f8" => 0xffc5,
                 _ => return Err(format!("unknown key {name}").into()),
             };
@@ -166,18 +160,33 @@ mod linux {
             Ok(())
         }
 
-        /// Saves what the window shows once it doesn't change anymore.
-        fn still(&self, file: &str) -> Result<()> {
+        /// What the window shows once it doesn't change anymore.
+        fn still(&self) -> Result<Picture> {
             let mut before = self.picture()?;
             for _ in 0..80 {
                 sleep(Duration::from_millis(120));
                 let picture = self.picture()?;
                 if picture == before {
-                    return save(&picture, file);
+                    return Ok(picture);
                 }
                 before = picture;
             }
             Err("the window never looks the same".into())
+        }
+
+        /// Writes a picture into a file that doesn't exist yet.
+        fn save(&self, picture: &Picture, name: &str) -> Result<()> {
+            if name.contains('/') {
+                return Err("a picture has a name and no path".into());
+            }
+            let file = std::fs::File::create_new(self.folder.join(name).with_extension("png"))?;
+            let mut encoder =
+                png::Encoder::new(std::io::BufWriter::new(file), picture.width.into(), picture.height.into());
+            encoder.set_color(png::ColorType::Rgb);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header()?;
+            writer.write_image_data(&picture.rgb)?;
+            Ok(writer.finish()?)
         }
 
         fn picture(&self) -> Result<Picture> {
@@ -195,16 +204,6 @@ mod linux {
         width: u16,
         height: u16,
         rgb: Vec<u8>,
-    }
-
-    /// Writes a picture into a file that doesn't exist yet.
-    fn save(picture: &Picture, file: &str) -> Result<()> {
-        let file = std::io::BufWriter::new(std::fs::File::create_new(file)?);
-        let mut encoder = png::Encoder::new(file, picture.width.into(), picture.height.into());
-        encoder.set_color(png::ColorType::Rgb);
-        encoder.set_depth(png::BitDepth::Eight);
-        encoder.write_header()?.write_image_data(&picture.rgb)?;
-        Ok(())
     }
 
     fn wait_for_window(connection: &RustConnection, root: Window, title: &str) -> Result<Window> {

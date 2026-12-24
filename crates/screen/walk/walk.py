@@ -9,14 +9,13 @@ OUT/PART. OUT can't exist yet. Without PART all of them run, side by side.
 A part stops at the first step that doesn't lead where it should. The others go on, because no part needs another one,
 and the end says which ones went wrong.
 
-Input goes through the X server, like a real mouse and keyboard. Only finding things uses gpui-kit's driver: it says
-what is on the screen by accessible name, so a control without a name can't be found.
+Input goes through the X server, like a real mouse and keyboard. Only finding things asks the program: it says what is
+on the screen by accessible name, so a control without a name can't be found.
 """
 
 import json
 import os
 import queue
-import re
 import subprocess
 import sys
 import threading
@@ -26,7 +25,6 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
-ROLES = "button checkbox switch listitem heading status note alert group label tooltip list".split()
 ARROWS = ("up", "down", "left", "right")
 
 
@@ -37,28 +35,25 @@ class Wrong(Exception):
 class App:
     """The sample program in its window."""
 
-    # A bubble is called after its section and its unit, with the character 0 between them.
-    SECTIONS = ("projects\0", "applications\0", "caches\0", "rest\0", "\0unread\0")
-
     def __init__(self, out, disk, *args):
-        self.out, self.shots, self.disk = Path(out), 0, disk
-        self.out.mkdir()
+        self.shots, self.lines, self.answers = 0, [], queue.Queue()
+        out.mkdir()
         binaries = Path(os.environ["WALK_BINARIES"])
-        self.log = open(self.out / "log.txt", "w")
-        # The driver answers on the standard output, where the program also says what the screen asks it for.
-        self.app = subprocess.Popen(
-            [binaries / "sample", disk, *args],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=self.log,
-            text=True,
-            env={**os.environ, "GPUI_KIT_DRIVER": "stdin"},
-        )
-        self.lines, self.replies = [], queue.Queue()
+        pipes = {"stdin": subprocess.PIPE, "stdout": subprocess.PIPE, "text": True}
+        self.log = open(out / "log.txt", "w")
+        self.app = subprocess.Popen([binaries / "sample", disk, "--answer", *args], stderr=self.log, **pipes)
         threading.Thread(target=self.listen, daemon=True).start()
-        self.x11 = subprocess.Popen(
-            [binaries / "x11-drive", "reclaim sample"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
-        )
+        self.x11 = subprocess.Popen([binaries / "x11-drive", "reclaim sample", out], **pipes)
+
+    def listen(self):
+        """The program answers questions with a list, and also prints what the screen asks it for."""
+        for line in self.app.stdout:
+            if line.startswith("["):
+                self.answers.put(json.loads(line))
+            else:
+                self.lines.append(line.rstrip("\n"))
+                self.log.write(line)
+                self.log.flush()
 
     def start(self):
         """Waits for the window."""
@@ -66,19 +61,19 @@ class App:
         self.find("This laptop", "label", seconds=20)
         self.settle()
 
-    def listen(self):
-        for line in self.app.stdout:
-            if line.startswith("{"):
-                self.replies.put(json.loads(line))
-            else:
-                self.lines.append(line.rstrip("\n"))
-                self.log.write(line)
-                self.log.flush()
-
     def close(self):
         for process in (self.x11, self.app):
             process.terminate()
             process.wait()
+
+    def until(self, what, test, seconds=5):
+        """Waits until the test gives something, and returns that."""
+        end = time.monotonic() + seconds
+        while not (found := test()):
+            if time.monotonic() > end:
+                raise Wrong(what)
+            self.rest(0.1)
+        return found
 
     # Input
 
@@ -92,70 +87,48 @@ class App:
         self.x11.stdin.flush()
         self.answer()
 
-    def rest(self, seconds=0.8):
+    def rest(self, seconds):
         time.sleep(seconds)
         if self.app.poll() is not None:
             raise Wrong(f"the program ended with {self.app.returncode}")
 
-    def settle(self, seconds=10):
+    def settle(self):
         """Waits until nothing moves or changes anymore."""
-        end, before = time.time() + seconds, None
-        while time.time() < end:
-            # With thousands of bubbles every question takes half a second, so this asks for few roles.
-            now = [self.all(role) for role in ("button", "heading", "status")]
-            if now == before:
-                return
-            before = now
-            self.rest(0.12)
-        raise Wrong(f"it still moves after {seconds} seconds")
+        before = [None]
 
-    def click(self, start, times=1, rest=None, role=None):
+        def is_same():
+            now, before[0] = before[0], self.all()
+            return now == before[0]
+
+        self.until("it never stops moving", is_same, seconds=10)
+
+    def click(self, start, role=None, times=1, rest=None):
         self.x("click", *self.middle(self.find(start, role)), times)
         self.settle() if rest is None else self.rest(rest)
 
-    def open(self, start, role="button", times=1):
+    def open(self, start, times=1):
         """Clicks a unit and makes sure that it is the one that opens."""
-        self.open_this(self.find(start, role), times)
+        self.open_this(self.find(start, "button"), times)
 
     def open_this(self, unit, times=1):
         self.x("click", *self.middle(unit), times)
-        end = time.time() + 5
-        while time.time() < end:
+
+        def is_open():
             heading = self.look("", "heading")
-            if heading and unit["label"].startswith(heading["label"] + ", "):
-                return self.settle()
-            self.rest(0.1)
-        raise Wrong(f"{unit['label']!r} didn't open")
+            return heading and unit["label"].startswith(heading["label"] + ", ")
+
+        self.until(f"{unit['label']!r} didn't open", is_open)
+        self.settle()
 
     def view(self, name):
         """Switches the view, and waits until it did."""
         self.x("click", *self.middle(self.find(name, "button")))
-        end = time.time() + 5
-        while not self.find(name, "button").get("checked"):
-            if time.time() > end:
-                raise Wrong(f"the view didn't change to {name}")
-            self.rest(0.1)
+        self.until(f"the view didn't change to {name}", lambda: self.find(name, "button")["checked"])
         self.settle()
-
-    def next_disk(self):
-        """Shows the next disk, and waits until it is there. Returns its name."""
-        before = self.free()
-        self.x("key", "f6")
-        end = time.time() + 10
-        while self.free() == before:
-            if time.time() > end:
-                raise Wrong("the next disk didn't appear")
-            self.rest(0.1)
-        self.settle()
-        return [line for line in self.lines if line.startswith("disk: ")][-1].removeprefix("disk: ")
-
-    def free(self):
-        found = [e["label"] for e in self.all("status") if " free of " in (e["label"] or "")]
-        return found[0] if found else None
 
     def hover(self, start):
         self.x("move", *self.middle(self.find(start)))
-        self.rest(0.3)
+        self.settle()
 
     def key(self, *names, rest=None):
         """Presses keys. Without a time to rest, it waits until nothing moves after the last one."""
@@ -166,6 +139,10 @@ class App:
         if rest is None:
             self.settle()
 
+    def wheel(self, element, notches):
+        self.x("wheel", *self.middle(element), notches)
+        self.settle()
+
     def resize(self, width, height):
         self.x("resize", width, height)
         self.rest(0.2)
@@ -174,66 +151,44 @@ class App:
     def shot(self, name, moves=False):
         """Takes a picture. Unless it is about a movement, it waits until nothing in the window changes anymore."""
         self.shots += 1
-        self.x("shot" if moves else "still", self.out / f"{self.shots:02}-{name}.png")
+        self.x("shot" if moves else "still", f"{self.shots:02}-{name}")
 
     # What is there
 
-    def ask(self, command):
-        self.app.stdin.write(command + "\n")
+    def all(self):
+        self.app.stdin.write("\n")
         self.app.stdin.flush()
         try:
-            reply = self.replies.get(timeout=20)
+            return self.answers.get(timeout=20)
         except queue.Empty:
-            raise Wrong(f"the program doesn't answer {command!r}") from None
-        if not reply["ok"]:
-            raise Wrong(f"the driver can't {command!r}: {reply['error']}")
-        return reply
-
-    def all(self, role=None):
-        found = []
-        for role in [role] if role else ROLES:
-            found += self.ask(f"find role:{role}")["elements"]
-        return found
+            raise Wrong("the program doesn't answer") from None
 
     def look(self, start, role=None):
-        fits = [e for e in self.all(role) if (e["label"] or "").startswith(start) and e["visible"]]
-        return fits[0] if fits else None
-
-    def wait_for(self, start, role=None, seconds=3):
-        """The software graphics driver can be slow, so what isn't there yet gets some time."""
-        end = time.time() + seconds
-        while True:
-            found = self.look(start, role)
-            if found or time.time() > end:
-                return found
-            self.rest(0.1)
+        for element in self.all():
+            if (element["label"] or "").startswith(start) and element["visible"] and role in (None, element["role"]):
+                return element
+        return None
 
     def find(self, start, role=None, seconds=3):
-        found = self.wait_for(start, role, seconds)
-        if not found:
-            labels = "\n  ".join(e["label"] or "-" for e in self.all())
-            raise Wrong(f"nothing starts with {start!r}. There is\n  {labels}")
-        return found
+        try:
+            return self.until("", lambda: self.look(start, role), seconds)
+        except Wrong:
+            labels = "\n  ".join(e["label"] for e in self.all() if e["label"])
+            raise Wrong(f"nothing starts with {start!r}. There is\n  {labels}") from None
 
     @staticmethod
     def middle(element):
-        box = element["bounds"]
-        return int(box["x"] + box["width"] / 2), int(box["y"] + box["height"] / 2)
+        return int(element["x"] + element["width"] / 2), int(element["y"] + element["height"] / 2)
+
+    def rows(self):
+        """The rows of the list that can be seen as a whole, from the top."""
+        contents = self.find("Contents", "list")
+        rows = [e for e in self.all() if (e["id"] or "").startswith("row ") and self.is_in(e, contents)]
+        return sorted(rows, key=lambda row: row["y"])
 
     @staticmethod
-    def size(unit):
-        """The size in the name of a bubble or a row, in bytes."""
-        number, letter = re.search(r", ([\d.]+) ([KMGT]?)B(?:,|$)", unit["label"]).groups()
-        return round(float(number) * 1000 ** " KMGT".index(letter or " "))
-
-    def units(self):
-        """The bubbles, or the rows in view, with the biggest first."""
-        rows = self.find("Contents", "list")["bounds"] if self.look("Contents", "list") else None
-        units = [e for e in self.all("button") if e["visible"] and e["path"][-1].startswith(("row ", *self.SECTIONS))]
-        if rows:
-            ends = lambda e: (e["bounds"]["y"], e["bounds"]["y"] + e["bounds"]["height"])
-            units = [e for e in units if rows["y"] <= ends(e)[0] and ends(e)[1] <= rows["y"] + rows["height"]]
-        return sorted(units, key=self.size, reverse=True)
+    def is_in(element, area):
+        return area["y"] <= element["y"] and element["y"] + element["height"] <= area["y"] + area["height"] + 1
 
     def sees(self, *starts, role=None):
         for start in starts:
@@ -245,7 +200,7 @@ class App:
                 raise Wrong(f"{start!r} shouldn't be there")
 
     def said(self, start):
-        """How often the program was asked for this."""
+        """How often the program printed this, such as what the screen asked it for."""
         self.rest(0.1)
         return sum(line.startswith(start) for line in self.lines)
 
@@ -258,9 +213,8 @@ class App:
 
         def frames():
             known = self.said("frames: ")
-            self.key("f8", rest=0.1)
-            while self.said("frames: ") == known:
-                self.rest(0.1)
+            self.x("key", "f8")
+            self.until("it doesn't say how many frames it drew", lambda: self.said("frames: ") > known)
             return int([line for line in self.lines if line.startswith("frames: ")][-1].removeprefix("frames: "))
 
         self.rest(1)
@@ -280,9 +234,8 @@ def pointer(app):
     app.sees("lantern. 187 GB. 71.8 GB suggested")
     app.shot("point-at-bubble")
     # The slice of the biggest project is on the right of the top.
-    ring = app.find("What takes the space on")["bounds"]
+    ring = app.find("What takes the space on")
     app.x("move", int(ring["x"] + ring["width"] / 2 + 120), int(ring["y"] + 76))
-    app.rest(0.3)
     app.sees("lantern. 187 GB. 71.8 GB suggested. Click to look inside Projects")
     app.shot("point-at-slice")
     app.click("Projects, 308 GB", rest=0.25)
@@ -292,12 +245,10 @@ def pointer(app):
     app.shot("opening-lantern", moves=True)
     app.sees("Suggested, 71.8 GB", "Select all", "reader-highlights, 17.8 GB")
     app.shot("open-project")
-    app.x("wheel", 700, 400, 60)
-    app.rest(0.3)
+    app.wheel(app.find("Contents", "list"), 60)
     app.sees("Build output, 45.6 GB", "The rest stays: Git history 6.9 GB and main folder 3.4 GB.")
     app.shot("scrolled")
-    app.x("wheel", 700, 400, -80)
-    app.rest(0.3)
+    app.wheel(app.find("Contents", "list"), -80)
     app.click("reader-highlights")
     app.sees("1 worktree selected", "329 GB free, 347 GB after this")
     app.shot("one-selected")
@@ -346,11 +297,13 @@ def pointer(app):
     app.shot("could-not-be-read")
     app.click("This laptop")
     # Pressing the button on one bubble and letting go on another one opens nothing.
-    browser, there = app.find("Web Browser", "button"), app.find("Projects, 236 GB")
-    app.x("press", *app.middle(browser))
+    there = app.find("Projects, 236 GB")
+    app.x("press", *app.middle(app.find("Web Browser", "button")))
     app.x("release", *app.middle(app.find("Phone Simulator", "button")))
     app.settle()
-    app.expect("the first screen", app.find("Projects, 236 GB")["bounds"], there["bounds"])
+    app.expect("the first screen", app.find("Projects, 236 GB"), there)
+    # A bit later, so that it isn't the second half of a double click.
+    app.rest(0.5)
     app.open("Web Browser")
     app.sees("Data, 2.4 GB")
     app.misses("Select all")
@@ -363,15 +316,13 @@ def pointer(app):
     for kind in ("Applications, 13%", "Package caches, 4.7%", "Everything else, 15%", "Projects, 24%"):
         app.click(kind)
         app.shot("list-" + kind.split(",")[0].lower().replace(" ", "-"))
-    app.x("wheel", 450, 500, 80)
-    app.rest(0.3)
-    rows = [e for e in app.all("button") if re.search(r"%$", e["label"] or "") and e["visible"]]
-    last = max(rows, key=lambda e: e["bounds"]["y"])
+    app.wheel(app.find("Contents", "list"), 80)
+    last = app.rows()[-1]
     app.shot("list-end")
     app.open_this(last)
     app.shot("last-row-open")
     app.click("Projects")
-    app.expect("the place of the last row", app.find(last["label"])["bounds"]["y"], last["bounds"]["y"])
+    app.expect("the place of the last row", app.find(last["label"])["y"], last["y"])
     app.shot("list-end-again")
 
 
@@ -442,7 +393,7 @@ def hurry(app):
             app.rest(pause)
     app.shot("in-a-hurry")
     app.key("escape*3")
-    app.rest(1)
+    app.settle()
     app.sees("Projects, 308 GB", "lantern, 187 GB")
     app.expect("the bubble is", app.middle(app.find("lantern, 187 GB")), lantern)
     for _ in range(6):
@@ -476,10 +427,19 @@ def hurry(app):
 
 def narrow(app):
     """A narrow window, where an opened unit is below the ring."""
+    app.resize(560, 680)
     app.shot("first-screen")
     app.click("lantern")
     app.click("Select all")
     app.shot("selected")
+    # The last action is out of view. The Tab key brings it into view, and the wheel takes the keyboard away from it.
+    app.key("home", "tab*6")
+    app.expect("the last action is in view", app.find("Delete 7 branches")["visible"], True)
+    app.shot("keyboard-on-the-last-action")
+    app.wheel(app.find("Clear build output in 5 worktrees"), -20)
+    app.key("enter")
+    app.expect("plans", app.said("prepare:"), 0)
+    app.shot("last-action-out-of-view")
     app.click("Remove everything selected")
     app.shot("plan")
     app.click("Go back")
@@ -497,14 +457,13 @@ def losses(app):
     app.click("lantern, 187 GB")
     for part in ("sync-engine", "billing-webhooks", "local-summaries"):
         for _ in range(40):
-            row, rows = app.look(part, "checkbox"), app.find("Contents")["bounds"]
-            if row and row["bounds"]["y"] + row["bounds"]["height"] < rows["y"] + rows["height"]:
+            row = app.look(part, "checkbox")
+            if row and app.is_in(row, app.find("Contents", "list")):
                 break
-            app.x("wheel", 700, 300, 2)
-            app.rest(0.1)
-        app.click(part, rest=0.3)
-        row, rows = app.find(part, "checkbox")["bounds"], app.find("Contents")["bounds"]
-        app.expect("the clicked row is in view", row["y"] + row["height"] <= rows["y"] + rows["height"] + 1, True)
+            app.wheel(app.find("Contents", "list"), 2)
+        app.click(part)
+        in_view = app.is_in(app.find(part, "checkbox"), app.find("Contents", "list"))
+        app.expect("the clicked row is in view", in_view, True)
     app.click("Remove 3 worktrees and their branches")
     app.sees("2 ignored files in billing-webhooks", "local/customers.csv")
     app.misses("9 commits in sync-engine")
@@ -512,8 +471,7 @@ def losses(app):
     app.click("Save a recovery file first")
     app.sees("9 commits in sync-engine", "8c1f20e Try another way")
     app.shot("without-recovery-file")
-    app.x("wheel", 700, 300, 6)
-    app.rest(0.2)
+    app.wheel(app.find("What will happen", "list"), 6)
     app.sees("Uncommitted changes in 4 files in billing-webhooks", "src/billing.rs")
     app.shot("without-recovery-file-more")
     # In newer data one more file has changes. The plan didn't name it, so it can't be confirmed.
@@ -524,16 +482,13 @@ def losses(app):
     app.click("Remove 3 worktrees and their branches")
     app.click("Save a recovery file first")
     app.sees("Uncommitted changes in 5 files in billing-webhooks")
-    # Another disk starts from the beginning, whatever was open.
-    app.next_disk()
-    app.sees("What takes the space on This laptop")
     app.expect("runs", app.said("run:"), 0)
 
 
 def folders(app):
     """Large folders: one that can go, one with a worktree in the way, and one with unsaved work."""
     app.shot("first-screen")
-    app.sees("out/core, 9.0 GB")
+    app.sees("crash/core, 9.0 GB")
     app.open("tests/out, 17.4 GB")
     app.sees("Remove the folder isn't possible. The worktree nightly of test-bench is inside.")
     app.shot("something-is-in-the-way")
@@ -576,8 +531,7 @@ def trouble(app):
     app.find("Back to leaky-boat", seconds=8)
     app.sees("Done, except for 3 steps", "23.0 GB freed.")
     app.shot("result")
-    app.x("wheel", 700, 400, 10)
-    app.rest(0.3)
+    app.wheel(app.find("What happened", "list"), 10)
     app.shot("result-end")
     app.click("Back to leaky-boat")
     app.sees("in-use, 11.0 GB")
@@ -595,11 +549,25 @@ def trouble(app):
     app.shot("no-plan")
 
 
+def full_disk(app):
+    """A disk without any space left, where not even the recovery file fits."""
+    app.sees("0 B free of 491 GB")
+    app.open("lantern, 116 GB")
+    app.click("Select all")
+    app.click("Delete 7 branches")
+    app.click("Delete 7 branches", role="button")
+    app.find("Nothing was removed", seconds=8)
+    app.sees("Step 1, Write the recovery file", "0 B freed. You now have 0 B free.")
+    app.shot("no-space-for-a-recovery-file")
+    app.click("Back to lantern")
+    app.sees("dark-mode-covers")
+
+
 def crowd(app):
     """1,500 projects and 60 large folders."""
     app.shot("first-screen")
     app.is_still()
-    app.click("Projects, 332 GB", role="button")
+    app.click("Projects, 332 GB")
     app.shot("inside-projects")
     app.key("end")
     app.sees("project-1500. 33 MB", role="tooltip")
@@ -616,8 +584,7 @@ def crowd(app):
     app.view("List")
     app.shot("list-of-large-folders")
     app.click("Projects, 17%", role="button")
-    app.x("wheel", 450, 500, 1200)
-    app.rest(0.5)
+    app.wheel(app.find("Contents", "list"), 1200)
     app.sees("project-1500, 33 MB", role="button")
     app.shot("end-of-the-list")
     app.open("project-1500, 33 MB")
@@ -626,45 +593,47 @@ def crowd(app):
 
 
 def hard(app):
-    """Opens the biggest and the smallest unit of four sample disks, in both views."""
-    for nth in range(4):
-        name = app.next_disk() if nth else app.disk
-        app.shot(name)
-        bubbles = app.units()
-        for which, unit in (("biggest", bubbles[0]), ("smallest", bubbles[-1])):
-            app.open_this(unit)
-            app.shot(f"{name}-{which}")
-            app.key("escape")
-        app.view("List")
-        app.shot(f"{name}-list")
-        for which, key, at in (("biggest", "home", 0), ("smallest", "end", -1)):
-            app.key(key)
-            row = app.units()[at]
-            app.expect(f"the size of the {which} unit", app.size(row), app.size(bubbles[at]))
-            app.open_this(row)
-            app.shot(f"{name}-list-{which}")
-            app.key("escape")
-        app.view("Bubbles")
+    """Opens the biggest and the smallest unit, in both views."""
+    app.shot("bubbles")
+    app.view("List")
+    app.shot("list")
+    units = []
+    for which, key, at in (("biggest", "home", 0), ("smallest", "end", -1)):
+        app.key(key)
+        row = app.rows()[at]
+        app.open_this(row)
+        app.shot(f"list-{which}")
+        app.key("escape")
+        # A bubble has the same name, without the share.
+        units.append((which, row["label"].rpartition(", ")[0]))
+    app.view("Bubbles")
+    for which, name in units:
+        app.open(name)
+        app.shot(which)
+        app.key("escape")
 
 
+def hard_and_wide(app):
+    app.resize(1300, 860)
+    hard(app)
+
+
+DISKS = "big full many crowd no-space one giant missing-kind empty names trouble folders over".split()
 PARTS = {
     "pointer-light": (pointer, ["big", "--light"]),
     "pointer-dark": (pointer, ["big", "--dark"]),
     "keyboard-light": (keyboard, ["big", "--light"]),
     "keyboard-dark": (keyboard, ["big", "--dark"]),
     "hurry": (hurry, ["big", "--light"]),
-    "narrow-light": (narrow, ["big", "--light", "--size", "560x680"]),
-    "narrow-dark": (narrow, ["full", "--dark", "--size", "560x680"]),
+    "narrow-light": (narrow, ["big", "--light"]),
+    "narrow-dark": (narrow, ["full", "--dark"]),
     "losses": (losses, ["big", "--dark"]),
     "folders": (folders, ["folders", "--light"]),
     "trouble": (trouble, ["trouble", "--light"]),
     "crowd": (crowd, ["crowd", "--light"]),
-    # Each goes through four of the 13 disks.
-    **{f"hard-light-{disk}": (hard, [disk, "--light"]) for disk in ("big", "no-space", "empty", "over")},
-    **{
-        f"hard-dark-wide-{disk}": (hard, [disk, "--dark", "--size", "1300x860"])
-        for disk in ("big", "no-space", "empty")
-    },
+    "full-disk": (full_disk, ["no-space", "--light"]),
+    **{f"hard-light-{disk}": (hard, [disk, "--light"]) for disk in DISKS},
+    **{f"hard-dark-wide-{disk}": (hard_and_wide, [disk, "--dark"]) for disk in DISKS},
     "still": (pointer, ["big", "--light", "--still"]),
 }
 
@@ -677,8 +646,9 @@ def walk(part, out):
         app.start()
         run(app)
     except Wrong as error:
-        app.shot("wrong") if app.app.poll() is None else None
-        print(f"{part}: WRONG after picture {app.shots - 1}. {error}")
+        print(f"{part}: WRONG after picture {app.shots}. {error}")
+        if app.app.poll() is None and app.x11.poll() is None:
+            app.shot("wrong", moves=True)
         return 1
     finally:
         app.close()
@@ -688,7 +658,7 @@ def walk(part, out):
 
 def main():
     if sys.argv[1:2] == ["--here"]:
-        return walk(sys.argv[2], sys.argv[3])
+        return walk(sys.argv[2], Path(sys.argv[3]))
     if len(sys.argv) < 2 or not set(sys.argv[2:]) <= set(PARTS):
         print(__doc__, "\nParts:", *PARTS)
         return 2
@@ -703,7 +673,7 @@ def main():
         return 2
     if not subprocess.run(["fc-list", ":charset=1f3d5"], capture_output=True).stdout:
         print("This system has no emoji font, so emoji show as boxes in the pictures.")
-    build = ["cargo", "build", "-p", "reclaim-screen", "--examples", "--features", "walk"]
+    build = ["cargo", "build", "-p", "reclaim-screen", "--examples"]
     subprocess.run(build, cwd=ROOT, check=True)
     target = os.environ.get("CARGO_TARGET_DIR", ROOT / "target")
     env = {**os.environ, "WALK_BINARIES": str(Path(target) / "debug" / "examples")}

@@ -8,10 +8,8 @@ use crate::{
     data::{Event, Part, Progress, Step, UnitId},
     pages::{self, Row},
     panel::{SHARES, Which},
-    ring::Hit,
     screen::Screen,
-    shown::{Group, Item},
-    state::Open,
+    shown::Group,
     text,
     theme::Theme,
     widgets::{self, Control, ControlExt as _},
@@ -83,12 +81,6 @@ impl Screen {
             }
             Row::Named(name) => line(Role::ListItem, name.to_string(), small(name.clone()).pl(px(27.)).pr(px(8.))),
         })
-    }
-
-    /// The unit that is open, if it is still on the disk.
-    fn opened(&self) -> Option<(&Open, &Item)> {
-        let open = self.state.open()?;
-        Some((open, self.shown.item(&open.id)?))
     }
 
     fn item_row(&self, id: &UnitId, theme: &Theme, cx: &mut Context<Self>) -> Option<Control> {
@@ -185,7 +177,7 @@ impl Screen {
         let (open, item) = self.opened()?;
         let part: &Part = item.parts().iter().find(|part| part.key == *key)?;
         let is_checked = open.selected.contains(key);
-        let is_hot = matches!(&self.hot, Some(Hit::Part(hot)) if hot == key);
+        let is_hot = self.is_pointed_at(key);
         let name = text::name(&part.name);
         let size = part.size.map(text::size);
         let share = part.size.filter(|_| !self.has_stage()).map(|size| text::share(size, item.size));
@@ -205,12 +197,12 @@ impl Screen {
             .on_hover(cx.listener({
                 let key = key.clone();
                 move |screen, is_inside: &bool, _, cx| {
-                    let hit = Hit::Part(key.clone());
                     if *is_inside {
-                        screen.point_at(Some(hit), cx);
-                    } else if screen.hot.as_ref() == Some(&hit) {
-                        screen.point_at(None, cx);
+                        screen.over_row = Some(key.clone());
+                    } else if screen.over_row.as_ref() == Some(&key) {
+                        screen.over_row = None;
                     }
+                    screen.pointed(cx);
                 }
             }))
             .when(can_select, |row| row.child(widgets::checkbox(is_checked, theme)))
@@ -253,7 +245,7 @@ impl Screen {
     }
 
     fn step_row(&self, number: usize, step: &Step, progress: &Progress, theme: &Theme) -> AnyElement {
-        let (what, target) = (text::name(&step.what), self.shown.target(&step.target));
+        let (what, target) = (text::message(&step.what), self.shown.target(&step.target));
         let mark = div().w(px(22.)).flex_none().text_color(theme.ink2);
         let mark = match progress {
             Progress::Done => mark.pt(px(2.)).child(widgets::check_mark(theme.ink)),
@@ -262,8 +254,8 @@ impl Screen {
             Progress::Waiting | Progress::Now => mark.child(number.to_string()),
         };
         let became = match progress {
-            Progress::Skipped(reason) => Some(format!("Left out. {}", text::name(reason))),
-            Progress::Failed(reason) => Some(format!("Didn't work. {}", text::name(reason))),
+            Progress::Skipped(reason) => Some(format!("Left out. {}", text::message(reason))),
+            Progress::Failed(reason) => Some(format!("Didn't work. {}", text::message(reason))),
             Progress::NotReached => Some("Not started, because a step before it didn't work.".to_owned()),
             _ => None,
         };

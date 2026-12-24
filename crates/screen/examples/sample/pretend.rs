@@ -2,11 +2,11 @@
 
 use gpui_kit::SharedString;
 use reclaim_screen::data::{
-    Action, Answers, Confirmed, Contents, Finding, Freed, Loss, Noun, Offer, Part, Plan, Progress, Recovery, Request,
-    Run, RunResult, Selection, Step, Target, UnitId,
+    Action, Answers, Confirmed, Contents, Finding, Freed, Loss, Offer, Part, Plan, Progress, Recovery, Request, Run,
+    RunResult, Selection, Step, Target, Unit, UnitId,
 };
 
-use crate::disks::{Facts, Sample, Together, Trouble};
+use crate::disks::{Facts, Sample, Trouble, branch, your_call};
 
 const KEEP: &str = "remove, keep branches";
 const REMOVE: &str = "remove";
@@ -16,256 +16,303 @@ const CLEAR: &str = "clear";
 const EVERYTHING: &str = "everything";
 const FOLDER: &str = "remove folder";
 
-/// What the actions are for.
-const TREE: [&str; 1] = ["worktree"];
-const ALL: [&str; 4] = ["worktree", "branch", "build folder", "cache"];
-
 impl Answers for Sample {
     fn frees(&self, selection: &Selection) -> Freed {
-        let parts = self.parts(selection);
-        let mut freed = Freed::default();
-        for (part, facts) in &parts {
-            let size = part.map_or_else(|| self.size(&selection.unit), |part| part.size.unwrap_or(0));
-            let own = facts.frees.unwrap_or(Freed { at_least: size, at_most: size });
-            freed = add(freed, own);
+        match self.unit(&selection.unit) {
+            Some(unit) if selection.parts.is_empty() => exactly(unit.size()),
+            _ => all(&self.parts(selection)),
         }
-        for Together { unit, parts, bytes, is_certain } in &self.together {
-            if *unit == selection.unit && parts.iter().all(|part| selection.parts.contains(part)) {
-                freed = add(freed, Freed { at_least: if *is_certain { *bytes } else { 0 }, at_most: *bytes });
-            }
-        }
-        freed
     }
 
     fn actions(&self, selection: &Selection) -> Vec<Action> {
-        // Nothing can be done with applications yet.
-        if selection.unit.section == "applications" {
-            return Vec::new();
-        }
-        let parts = self.parts(selection);
-        let action = |key: &'static str, name: String, kinds: &[&str], frees: Freed| {
+        let action = |key: &'static str, name: String, frees: Freed, blocked: Option<String>| {
             // What is known to be in the way is said before anybody asks for a plan.
-            let is_for = |part: Option<&Part>| part.is_none_or(|part| kinds.contains(&part.what.one.as_ref()));
-            let blocked = parts.iter().filter(|(part, _)| is_for(*part)).find_map(|(_, facts)| facts.blocked.clone());
             let offer = blocked.map_or(Offer::Frees(frees), |reason| Offer::Blocked(reason.into()));
             Action { key: key.into(), name: name.into(), offer }
         };
+        if selection.unit.section == "applications" {
+            // Nothing can be done with them yet.
+            return Vec::new();
+        }
         if selection.parts.is_empty() {
-            let is_folder = self.unit(&selection.unit).is_some_and(|unit| matches!(unit, Contents::Folder { .. }));
-            let remove = action(FOLDER, "Remove the folder".to_owned(), &[], self.frees(selection));
-            return if is_folder { vec![remove] } else { Vec::new() };
+            let facts = self.facts(&selection.unit, "");
+            let blocked = facts.blocked.clone().or_else(|| self.is_in_the_way(&facts));
+            return vec![action(FOLDER, "Remove the folder".to_owned(), self.frees(selection), blocked)];
         }
 
-        let of = |kind: &str| -> Vec<_> {
-            parts.iter().filter(|(part, _)| part.is_some_and(|part| part.what.one == kind)).collect()
-        };
-        let frees = |kinds: &[&str]| {
-            let is_one = |part: &Part| kinds.contains(&part.what.one.as_ref());
-            let parts = parts.iter().filter_map(|(part, _)| *part).filter(|part| is_one(part));
-            self.frees(&Selection { unit: selection.unit.clone(), parts: parts.map(|part| part.key.clone()).collect() })
-        };
-        let (trees, branches) = (of("worktree"), of("branch"));
+        let parts = self.parts(selection);
+        let of = |kind: &str| -> Vec<_> { parts.iter().filter(|(part, _)| part.what.one == kind).cloned().collect() };
+        let blocked = |parts: &[(Part, Facts)]| parts.iter().find_map(|(_, facts)| facts.blocked.clone());
+        let (trees, branches, builds, caches) = (of("worktree"), of("branch"), of("build folder"), of("cache"));
         let mut actions = Vec::new();
-        if [&trees, &branches, &of("build folder"), &of("cache")].iter().filter(|kind| !kind.is_empty()).count() > 1 {
-            let all = self.frees(selection);
-            actions.push(action(EVERYTHING, "Remove everything selected".to_owned(), &ALL, all));
+        if [&trees, &branches, &builds, &caches].iter().filter(|kind| !kind.is_empty()).count() > 1 {
+            actions.push(action(EVERYTHING, "Remove everything selected".to_owned(), all(&parts), blocked(&parts)));
         }
         if !trees.is_empty() {
-            let (trees_named, theirs) = match trees.len() {
-                1 => ("1 worktree".to_owned(), "its branch"),
-                count => (format!("{count} worktrees"), "their branches"),
-            };
-            let all = frees(&TREE);
+            let named = count(trees.len(), "worktree", "worktrees");
+            let theirs = if trees.len() == 1 { "its branch" } else { "their branches" };
+            let mut add = |key, name, frees| actions.push(action(key, name, frees, blocked(&trees)));
             if trees.iter().any(|(_, facts)| facts.branch.is_some()) {
-                actions.push(action(KEEP, format!("Remove {trees_named}, keep {theirs}"), &TREE, all));
-                actions.push(action(REMOVE, format!("Remove {trees_named} and {theirs}"), &TREE, all));
+                add(KEEP, format!("Remove {named}, keep {theirs}"), all(&trees));
+                add(REMOVE, format!("Remove {named} and {theirs}"), all(&trees));
             } else {
-                actions.push(action(REMOVE, format!("Remove {trees_named}"), &TREE, all));
+                add(REMOVE, format!("Remove {named}"), all(&trees));
             }
             let build = trees.iter().map(|(_, facts)| facts.build).sum();
             if build > 0 {
-                let build = Freed { at_least: build, at_most: build };
-                actions.push(action(BUILD, format!("Clear build output in {trees_named}"), &TREE, build));
+                add(BUILD, format!("Clear build output in {named}"), exactly(build));
             }
         }
         if !branches.is_empty() {
-            let name = if branches.len() == 1 { "1 branch".to_owned() } else { format!("{} branches", branches.len()) };
-            actions.push(action(BRANCHES, format!("Delete {name}"), &["branch"], Freed::default()));
+            let name = format!("Delete {}", count(branches.len(), "branch", "branches"));
+            actions.push(action(BRANCHES, name, Freed::default(), None));
         }
-        for (kind, name) in [("build folder", "Clear build output"), ("cache", "Clear this cache")] {
-            let name = if of(kind).len() > 1 && kind == "cache" { "Clear these caches" } else { name };
-            if !of(kind).is_empty() {
-                actions.push(action(CLEAR, name.to_owned(), &[kind], frees(&[kind])));
+        for (parts, name) in [(builds, "Clear build output"), (caches, "Clear what is selected")] {
+            if !parts.is_empty() {
+                actions.push(action(CLEAR, name.to_owned(), all(&parts), None));
             }
         }
         actions
     }
 }
 
-fn branch_key(name: &str) -> SharedString {
-    format!("branch {name}").into()
+fn exactly(bytes: u64) -> Freed {
+    Freed { at_least: bytes, at_most: bytes }
 }
 
 fn add(a: Freed, b: Freed) -> Freed {
     Freed { at_least: a.at_least + b.at_least, at_most: a.at_most + b.at_most }
 }
 
-/// What a step does to a part.
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum Change {
-    /// The part goes.
-    Gone,
-    /// The folder of a worktree goes. Its branch stays, at least until its own step.
-    BranchStays,
-    /// The branch that a worktree left behind goes too.
-    BranchToo,
-    /// The part stays and loses its build output.
-    Smaller,
+/// What clearing a part frees. Something else can still use some of it.
+fn own((part, facts): &(Part, Facts)) -> Freed {
+    facts.frees.unwrap_or(exactly(part.size.unwrap_or(0)))
 }
 
-/// A removal as it was confirmed. Newer data that comes in the meantime changes nothing about it.
+fn all(parts: &[(Part, Facts)]) -> Freed {
+    parts.iter().map(own).fold(Freed::default(), add)
+}
+
+fn count(count: usize, one: &str, many: &str) -> String {
+    format!("{count} {}", if count == 1 { one } else { many })
+}
+
+/// What a step does to a part.
+struct Change {
+    /// The key of the part. It is empty for a large folder, which goes as a whole.
+    part: SharedString,
+    step: Step,
+    /// What is there afterwards, such as the branch of a worktree.
+    leaves: Option<(Part, Facts)>,
+    trouble: Option<Trouble>,
+}
+
+/// A removal as it was confirmed.
 pub struct Job {
-    confirmed: Confirmed,
-    /// For each step the part it is about, what it does to it, and what goes wrong.
-    changes: Vec<(SharedString, Change, Option<Trouble>)>,
+    unit: UnitId,
+    changes: Vec<Change>,
+    recovery: Option<Recovery>,
     freed: Freed,
 }
 
 impl Job {
     pub fn new(sample: &Sample, confirmed: &Confirmed) -> Self {
-        let unit = &confirmed.request.selection.unit;
-        let changes = sample.changes(&confirmed.request).into_iter().map(|(part, change, _)| {
-            let facts = sample.facts.get(&(unit.clone(), part.clone()));
-            let trouble = facts.and_then(|facts| facts.trouble.clone());
-            (part, change, trouble)
-        });
-        Self { confirmed: confirmed.clone(), changes: changes.collect(), freed: Freed::default() }
+        let Confirmed { request, plan, write_recovery } = confirmed;
+        Self {
+            unit: request.selection.unit.clone(),
+            changes: sample.changes(request).0,
+            recovery: plan.recovery.clone().filter(|_| *write_recovery),
+            freed: Freed::default(),
+        }
     }
 
-    /// Carries out a step of the plan on the disk as it is now, and says what became of it.
-    pub fn carry_out(&mut self, sample: &mut Sample, step: usize) -> Progress {
-        let (part, change, trouble) = &self.changes[step];
+    /// Starts what comes next. Returns whether there is anything.
+    pub fn begin(&self, run: &mut Run) -> bool {
+        let next = run.recovery.iter_mut().chain(&mut run.steps).find(|progress| **progress == Progress::Waiting);
+        next.map(|progress| *progress = Progress::Now).is_some()
+    }
+
+    /// Does what was started. After something that doesn't work, nothing else is started.
+    pub fn carry_out(&mut self, sample: &mut Sample, run: &mut Run) {
+        let is_now = |progress: &Progress| *progress == Progress::Now;
+        let outcome = if run.recovery.as_ref().is_some_and(is_now) {
+            let outcome = self.write_recovery(sample);
+            run.recovery = Some(outcome.clone());
+            outcome
+        } else {
+            let Some(at) = run.steps.iter().position(is_now) else { return };
+            run.steps[at] = self.step(at, sample);
+            run.steps[at].clone()
+        };
+        if matches!(outcome, Progress::Failed(_)) {
+            let waiting = run.steps.iter_mut().filter(|progress| **progress == Progress::Waiting);
+            waiting.for_each(|progress| *progress = Progress::NotReached);
+        }
+    }
+
+    fn write_recovery(&self, sample: &mut Sample) -> Progress {
+        let size = self.recovery.as_ref().map_or(0, |file| file.size);
+        if size > sample.disk.free {
+            return Progress::Failed("There is no space left for it.".into());
+        }
+        sample.disk.free -= size;
+        let units = sample.disk.sections.iter_mut().flat_map(|section| &mut section.units);
+        for unit in units {
+            if let Contents::SmallFiles { size: small } = &mut unit.contents {
+                *small += size;
+            }
+        }
+        Progress::Done
+    }
+
+    fn step(&mut self, at: usize, sample: &mut Sample) -> Progress {
+        let Change { part, step, leaves, trouble } = &self.changes[at];
         match trouble {
             Some(Trouble::Skip(reason)) => return Progress::Skipped(reason.clone().into()),
             Some(Trouble::Fail(reason)) => return Progress::Failed(reason.clone().into()),
             None => {}
         }
-        let Some(freed) = sample.change(&self.confirmed.request.selection.unit, part, *change) else {
-            return Progress::Skipped("It isn't there anymore.".into());
-        };
+        let freed = step.frees.unwrap_or_default();
         self.freed = add(self.freed, freed);
-        sample.disk.free = (sample.disk.free + freed.at_most).min(sample.disk.size);
+        sample.disk.free += freed.at_most;
+        sample.replace(&self.unit, part, leaves.clone());
         Progress::Done
     }
 
-    /// What the steps so far achieved.
-    pub fn result(&self, sample: &Sample, run: &Run) -> RunResult {
-        let recovery = self.confirmed.plan.recovery.as_ref().filter(|_| run.recovery == Some(Progress::Done));
-        RunResult { freed: self.freed, free: sample.disk.free, recovery: recovery.map(|file| file.path.clone()) }
+    /// What was achieved.
+    pub fn result(&self, sample: &Sample) -> RunResult {
+        RunResult { freed: self.freed, free: sample.disk.free }
     }
 }
 
 impl Sample {
-    fn unit(&self, id: &UnitId) -> Option<&Contents> {
+    fn unit(&self, id: &UnitId) -> Option<&Unit> {
         let section = self.disk.sections.iter().find(|section| section.key == id.section)?;
-        section.units.iter().find(|unit| unit.key == id.unit).map(|unit| &unit.contents)
+        section.units.iter().find(|unit| unit.key == id.unit)
     }
 
-    fn place(&self, id: &UnitId) -> Target {
-        let units =
-            self.disk.sections.iter().filter(|section| section.key == id.section).flat_map(|section| &section.units);
-        let place = units.into_iter().find(|unit| unit.key == id.unit).and_then(|unit| unit.place.clone());
-        Target::Path(place.unwrap_or_default())
+    fn facts(&self, unit: &UnitId, part: &str) -> Facts {
+        self.facts.get(&(unit.clone(), part.to_owned().into())).cloned().unwrap_or_default()
     }
 
-    fn size(&self, id: &UnitId) -> u64 {
-        match self.unit(id) {
-            Some(Contents::Folder { size, .. }) => *size,
-            _ => 0,
-        }
-    }
-
-    /// Why a unit or a part can't be removed.
-    fn blocker(&self, facts: &Facts) -> Option<String> {
-        let (unit, part) = facts.holds.as_ref()?;
-        let units = self.disk.sections.iter().filter(|section| section.key == unit.section);
-        let unit = units.flat_map(|section| &section.units).find(|other| other.key == unit.unit)?;
-        let part = unit.parts().iter().find(|other| other.key == *part)?;
+    /// The worktree inside a folder, as long as it is there.
+    fn is_in_the_way(&self, facts: &Facts) -> Option<String> {
+        let (id, key) = facts.holds.as_ref()?;
+        let unit = self.unit(id)?;
+        let part = unit.parts().iter().find(|part| part.key == *key)?;
         Some(format!("The worktree {} of {} is inside. Remove that first.", part.name, unit.name))
     }
 
-    /// The selected parts with what is known about them. For a unit without parts that is the unit itself.
-    fn parts(&self, selection: &Selection) -> Vec<(Option<&Part>, Facts)> {
-        let facts = |key: &SharedString| {
-            let mut facts = self.facts.get(&(selection.unit.clone(), key.clone())).cloned().unwrap_or_default();
-            facts.blocked = facts.blocked.take().or_else(|| self.blocker(&facts));
-            facts
-        };
-        if selection.parts.is_empty() {
-            return vec![(None, facts(&SharedString::default()))];
-        }
-        let Some(Contents::Parts(parts)) = self.unit(&selection.unit) else { return Vec::new() };
-        let selected = parts.iter().filter(|part| selection.parts.contains(&part.key));
-        selected.map(|part| (Some(part), facts(&part.key))).collect()
+    /// The selected parts with what is known about them.
+    fn parts(&self, selection: &Selection) -> Vec<(Part, Facts)> {
+        let parts = self.unit(&selection.unit).map_or(&[][..], Unit::parts).iter();
+        let selected = parts.filter(|part| selection.parts.contains(&part.key));
+        selected.map(|part| (part.clone(), self.facts(&selection.unit, &part.key))).collect()
     }
 
-    /// The exact changes, with the key of the part that each one is about.
-    fn changes(&self, request: &Request) -> Vec<(SharedString, Change, Step)> {
-        let mut changes = Vec::new();
-        let mut later = Vec::new();
+    /// The exact changes, and what they lose.
+    fn changes(&self, request: &Request) -> (Vec<Change>, Vec<Loss>) {
+        let (mut changes, mut last, mut losses) = (Vec::new(), Vec::new(), Vec::new());
+        let action = request.action.key.as_ref();
+        let step = |what: &'static str, target, frees| Step { what: what.into(), target, frees };
+        let lose = |what: String, names: &[String], recoverable| {
+            let names: Vec<_> = names.iter().map(|name| name.clone().into()).collect();
+            (!names.is_empty()).then(|| Loss { what: what.into(), names, recoverable })
+        };
+        let work = |of: &str, facts: &Facts, commits: &[String], recoverable: bool| {
+            let files = |names: &[String], one: &str| count(names.len(), one, &format!("{one}s"));
+            let lost = [
+                lose(format!("{} in {of}", files(commits, "commit")), commits, recoverable),
+                lose(
+                    format!("Uncommitted changes in {} in {of}", files(&facts.changed, "file")),
+                    &facts.changed,
+                    recoverable,
+                ),
+                lose(format!("The .env of {of}"), facts.env.as_slice(), recoverable),
+                lose(
+                    format!("{} in {of} that the recovery file leaves out", files(&facts.ignored, "ignored file")),
+                    &facts.ignored,
+                    false,
+                ),
+            ];
+            lost.into_iter().flatten()
+        };
+        let note = |what: &'static str| Loss { what: what.into(), names: Vec::new(), recoverable: false };
+
+        if action == FOLDER {
+            let facts = self.facts(&request.selection.unit, "");
+            let place = self.unit(&request.selection.unit).and_then(|unit| unit.place.clone()).unwrap_or_default();
+            let frees = Some(self.frees(&request.selection));
+            let step = step("Remove the folder", Target::Path(place), frees);
+            losses.extend(work("a repository inside it", &facts, &facts.commits, false));
+            losses.push(note("The folder and everything in it. There is no recovery file for a large folder."));
+            changes.push(Change { part: SharedString::default(), step, leaves: None, trouble: facts.trouble });
+            return (changes, losses);
+        }
+        let (mut has_build, mut has_cache) = (false, false);
         for (part, facts) in self.parts(&request.selection) {
-            let Some(part) = part else {
-                let target = self.place(&request.selection.unit);
-                let frees = Some(self.frees(&request.selection));
-                changes.push((
-                    SharedString::default(),
-                    Change::Gone,
-                    Step { what: "Remove the folder".into(), target, frees },
-                ));
-                continue;
-            };
-            let kind = part.what.one.as_ref();
-            let action = request.action.key.as_ref();
-            let applies = match action {
-                KEEP | REMOVE | BUILD => kind == "worktree",
-                BRANCHES => kind == "branch",
-                CLEAR => kind != "worktree" && kind != "branch",
-                _ => true,
-            };
-            if !applies {
-                continue;
-            }
+            let frees = Some(own(&(part.clone(), facts.clone())));
+            let folder = part.paths.first().cloned().unwrap_or_default();
+            let trouble = facts.trouble.clone();
             let key = part.key.clone();
-            let alone = Selection { unit: request.selection.unit.clone(), parts: vec![key.clone()] };
-            let mut step = |change, what: &'static str, target: Target, frees| {
-                changes.push((key.clone(), change, Step { what: what.into(), target, frees }));
-            };
-            let path = |inside: Option<&str>| {
-                let folder = part.paths.first().cloned().unwrap_or_default();
-                Target::Path(inside.map_or_else(|| folder.clone(), |inside| folder.join(inside)))
-            };
-            let size = facts.build;
-            match (kind, action) {
-                ("worktree", BUILD) if size > 0 => {
-                    let frees = Some(Freed { at_least: size, at_most: size });
-                    step(Change::Smaller, "Clear build output", path(Some("target")), frees);
+            match (part.what.one.as_ref(), action) {
+                ("worktree", BUILD) => {
+                    has_build = true;
+                    let step =
+                        step("Clear build output", Target::Path(folder.join("target")), Some(exactly(facts.build)));
+                    let left = Part { size: part.size.map(|size| size - facts.build), ..part };
+                    let leaves = Some((left, Facts { build: 0, ..facts }));
+                    changes.push(Change { part: key, step, leaves, trouble });
                 }
-                ("worktree", BUILD) => {}
-                ("worktree", _) => {
-                    let change = if facts.branch.is_some() { Change::BranchStays } else { Change::Gone };
-                    step(change, "Remove the folder", path(None), Some(self.frees(&alone)));
-                    if let Some(branch) = facts.branch.filter(|_| action != KEEP) {
-                        let target = Target::Named(branch.into());
-                        let step = Step { what: "Delete the branch".into(), target, frees: None };
-                        later.push((key.clone(), Change::BranchToo, step));
+                ("worktree", KEEP | REMOVE | EVERYTHING) => {
+                    has_build |= facts.build > 0;
+                    // A commit is safe as long as its branch stays.
+                    let keeps = action == KEEP && facts.branch.is_some();
+                    losses.extend(work(&part.name, &facts, if keeps { &[] } else { &facts.commits }, true));
+                    let leaves = facts.branch.as_ref().map(|name| {
+                        let finding = match facts.commits.len() {
+                            0 => Some(Finding::Suggested(vec!["Already merged".into()])),
+                            commits => your_call(&format!("{} not merged", count(commits, "commit", "commits"))),
+                        };
+                        branch(name, finding, facts.commits.clone())
+                    });
+                    if let Some((left, _)) = leaves.as_ref().filter(|_| !keeps) {
+                        let step = step("Delete the branch", Target::Named(left.name.clone()), None);
+                        last.push(Change { part: left.key.clone(), step, leaves: None, trouble: None });
                     }
+                    let step = step("Remove the folder", Target::Path(folder), frees);
+                    changes.push(Change { part: key, step, leaves, trouble });
                 }
-                ("branch", _) => step(Change::Gone, "Delete the branch", Target::Named(part.name.clone()), None),
-                _ => step(Change::Gone, "Clear the folder", path(None), Some(self.frees(&alone))),
+                ("branch", BRANCHES | EVERYTHING) => {
+                    losses.extend(work(&part.name, &facts, &facts.commits, true));
+                    let step = step("Delete the branch", Target::Named(part.name.clone()), None);
+                    changes.push(Change { part: key, step, leaves: None, trouble });
+                }
+                (kind @ ("build folder" | "cache"), CLEAR | EVERYTHING) => {
+                    (has_build, has_cache) = (has_build || kind == "build folder", has_cache || kind == "cache");
+                    // What other units still use of a cache stays.
+                    let left = part.size.unwrap_or(0) - frees.map_or(0, |frees| frees.at_most);
+                    let leaves = (left > 0).then(|| {
+                        let note = Some("Projects still use all of it".into());
+                        let facts = Facts { frees: Some(Freed::default()), ..facts };
+                        (Part { size: Some(left), note, ..part }, facts)
+                    });
+                    changes.push(Change {
+                        part: key,
+                        step: step("Clear the folder", Target::Path(folder), frees),
+                        leaves,
+                        trouble,
+                    });
+                }
+                _ => {}
             }
         }
-        changes.extend(later);
-        changes
+        changes.append(&mut last);
+        losses.extend(has_build.then(|| note("Build output isn't saved. It comes back when you build again.")));
+        losses.extend(
+            has_cache.then(|| note("The next install downloads these packages again, so this space fills up again.")),
+        );
+        (changes, losses)
     }
 
     /// The exact steps, or why they can't be worked out.
@@ -274,187 +321,41 @@ impl Sample {
         if let Some(reason) = parts.iter().find_map(|(_, facts)| facts.has_no_plan.clone()) {
             return Err(format!("The steps couldn't be worked out. {reason}").into());
         }
-        let changes = self.changes(request);
-        // What happens to a part, and whether its branch goes with it.
-        let change = |part: Option<&Part>| {
-            let key = part.map_or_else(SharedString::default, |part| part.key.clone());
-            let changes = || changes.iter().filter(|(changed, ..)| *changed == key).map(|(_, change, _)| *change);
-            changes().next().map(|first| (first, changes().any(|change| change == Change::BranchToo)))
-        };
-        let is_folder = request.action.key == FOLDER;
-        let mut losses = Vec::new();
-        let mut lose = |what: String, names: Vec<String>, recoverable: bool| {
-            if !names.is_empty() {
-                let names = names.into_iter().map(SharedString::from).collect();
-                losses.push(Loss { what: what.into(), names, recoverable });
-            }
-        };
-        for (part, facts) in &parts {
-            let Some((change, takes_branch)) = change(*part).filter(|(change, _)| *change != Change::Smaller) else {
-                continue;
-            };
-            let name = part.map_or("a repository inside it", |part| part.name.as_ref());
-            let count = |count: usize, one: &str| format!("{count} {one}{}", if count == 1 { "" } else { "s" });
-            // A commit is safe as long as its branch stays.
-            if change == Change::Gone || takes_branch {
-                let what = format!("{} in {name}", count(facts.commits.len(), "commit"));
-                lose(what, facts.commits.clone(), !is_folder);
-            }
-            let changed = facts.changed.clone();
-            lose(format!("Uncommitted changes in {} in {name}", count(changed.len(), "file")), changed, !is_folder);
-            lose(format!("The .env of {name}"), facts.env.clone().into_iter().collect(), !is_folder);
-            let what =
-                format!("{} in {name} that the recovery file leaves out", count(facts.ignored.len(), "ignored file"));
-            lose(what, facts.ignored.clone(), false);
-        }
-        let mut note =
-            |what: &'static str| losses.push(Loss { what: what.into(), names: Vec::new(), recoverable: false });
-        if is_folder {
-            note("The folder and everything in it. There is no recovery file for a large folder.");
-        }
-        let has = |test: &dyn Fn(&Part, &Facts) -> bool| {
-            parts.iter().any(|(part, facts)| part.is_some_and(|part| change(Some(part)).is_some() && test(part, facts)))
-        };
-        if has(&|part, facts| facts.build > 0 || part.what.one == "build folder") {
-            note("Build output isn't saved. It comes back when you build again.");
-        }
-        if has(&|part, _| part.what.one == "cache") {
-            note("The next install downloads these packages again, so this space fills up again.");
-        }
-
         let frees = match &request.action.offer {
             Offer::Frees(frees) => *frees,
             Offer::Blocked(reason) => return Err(reason.clone()),
         };
-        let is_git = matches!(request.action.key.as_ref(), KEEP | REMOVE | BRANCHES)
-            || (request.action.key == EVERYTHING
-                && has(&|part, _| ["worktree", "branch"].contains(&part.what.one.as_ref())));
-        Ok(Plan {
-            frees,
-            recovery: is_git.then(|| Recovery {
-                path: self.disk.home.join(".reclaim/recovery/2026-12-24.tar.zst"),
-                size: 6_000_000 + 3_400_000 * changes.len() as u64,
-                holds: "Keeps the commits, uncommitted changes and .env files.".into(),
-            }),
-            steps: changes.into_iter().map(|(_, _, step)| step).collect(),
-            losses,
-        })
+        let (changes, losses) = self.changes(request);
+        let is_git = |part: &Part| ["worktree", "branch"].contains(&part.what.one.as_ref());
+        let has_file = matches!(request.action.key.as_ref(), KEEP | REMOVE | BRANCHES | EVERYTHING);
+        let has_file = has_file && parts.iter().any(|(part, _)| is_git(part));
+        let recovery = has_file.then(|| Recovery {
+            path: self.disk.home.join(".reclaim/recovery/2026-12-24.tar.zst"),
+            size: 6_000_000 + 3_400_000 * changes.len() as u64,
+            holds: "Keeps the commits, uncommitted changes and .env files.".into(),
+        });
+        Ok(Plan { frees, recovery, steps: changes.into_iter().map(|change| change.step).collect(), losses })
     }
 
-    /// Changes a part. Returns what that frees, or `None` if the part isn't there.
-    fn change(&mut self, id: &UnitId, key: &SharedString, change: Change) -> Option<Freed> {
-        let sections = &mut self.disk.sections;
-        let section = sections.iter_mut().find(|section| section.key == id.section)?;
-        let at = section.units.iter().position(|unit| unit.key == id.unit)?;
-        if key.is_empty() {
-            let size = section.units.remove(at).size();
-            return Some(Freed { at_least: size, at_most: size });
-        }
-        let Contents::Parts(parts) = &mut section.units[at].contents else { return None };
-        // By now, the branch of a worktree is a part of its own.
-        let branch = self.facts.get(&(id.clone(), key.clone())).and_then(|facts| facts.branch.clone());
-        let (key, change) = match (change, branch) {
-            (Change::BranchToo, Some(branch)) => (&branch_key(&branch), Change::Gone),
-            _ => (key, change),
-        };
-        let part = parts.iter().position(|part| part.key == *key)?;
-        let size = parts[part].size.unwrap_or(0);
-        let facts = self.facts.entry((id.clone(), key.clone())).or_default();
-        let all = Freed { at_least: size, at_most: size };
-        let freed = match change {
-            Change::Gone => {
-                // What other units still use of a cache stays.
-                let freed = facts.frees.replace(Freed::default()).unwrap_or(all);
-                let left = size.saturating_sub(freed.at_most);
-                if left > 0 {
-                    parts[part].size = Some(left);
-                    parts[part].note = Some("Projects still use all of it".into());
-                } else {
-                    parts.remove(part);
+    /// Puts something else in the place of a part. Without a part, the unit goes.
+    fn replace(&mut self, id: &UnitId, key: &SharedString, new: Option<(Part, Facts)>) {
+        let Some(section) = self.disk.sections.iter_mut().find(|section| section.key == id.section) else { return };
+        section.units.retain_mut(|unit| {
+            if unit.key != id.unit {
+                return true;
+            }
+            let Contents::Parts(parts) = &mut unit.contents else { return false };
+            let Some(at) = parts.iter().position(|part| part.key == *key) else { return true };
+            match new.clone() {
+                Some((part, facts)) => {
+                    self.facts.insert((id.clone(), part.key.clone()), facts);
+                    parts[at] = part;
                 }
-                // What it shared with another part is now only used there.
-                let shared = self.together.iter().position(|both| both.unit == *id && both.parts.contains(key));
-                if let Some(Together { parts: both, bytes, is_certain, .. }) = shared.map(|at| self.together.remove(at))
-                {
-                    let other = both.into_iter().find(|part| part != key).unwrap_or_default();
-                    let more = Freed { at_least: if is_certain { bytes } else { 0 }, at_most: bytes };
-                    let facts = self.facts.entry((id.clone(), other)).or_default();
-                    facts.frees = facts.frees.map(|frees| add(frees, more));
+                None => {
+                    parts.remove(at);
                 }
-                freed
             }
-            Change::Smaller => {
-                let build = std::mem::take(&mut facts.build);
-                parts[part].size = Some(size.saturating_sub(build));
-                Freed { at_least: build, at_most: build }
-            }
-            Change::BranchStays | Change::BranchToo => {
-                let name = facts.branch.clone().unwrap_or_default();
-                // What was said about its folder doesn't count for the branch.
-                let kept = Facts { branch: facts.branch.clone(), commits: facts.commits.clone(), ..Facts::default() };
-                let finding = match kept.commits.len() {
-                    0 => Finding::Suggested(vec!["Already merged".into()]),
-                    1 => Finding::YourCall(vec!["1 commit not merged".into()]),
-                    count => Finding::YourCall(vec![format!("{count} commits not merged").into()]),
-                };
-                parts[part] = Part {
-                    key: branch_key(&name),
-                    name: name.into(),
-                    what: Noun { one: "branch".into(), many: "branches".into() },
-                    heading: "Branches without a worktree".into(),
-                    size: None,
-                    finding: Some(finding),
-                    note: None,
-                    paths: Vec::new(),
-                };
-                self.facts.insert((id.clone(), parts[part].key.clone()), kept);
-                all
-            }
-        };
-        if parts.is_empty() {
-            section.units.remove(at);
-        }
-        Some(freed)
-    }
-
-    /// The same disk a while later: some things grew, one project is gone, and one is new.
-    pub fn later(&self) -> Self {
-        let mut later = self.clone();
-        let used = |sample: &Self| -> u64 {
-            sample.disk.sections.iter().flat_map(|section| &section.units).map(|unit| unit.size()).sum()
-        };
-        for section in &mut later.disk.sections {
-            if section.key == "projects" && section.units.len() > 2 {
-                let mut new = section.units.remove(1);
-                let old = UnitId { section: section.key.clone(), unit: new.key.clone() };
-                new.key = format!("{} again", new.key).into();
-                new.name = format!("new-{}", new.name).into();
-                let id = UnitId { section: section.key.clone(), unit: new.key.clone() };
-                if let Contents::Parts(parts) = &mut new.contents {
-                    for part in parts {
-                        part.size = part.size.map(|size| size / 3);
-                        if let Some(mut facts) = later.facts.remove(&(old.clone(), part.key.clone())) {
-                            facts.build /= 3;
-                            later.facts.insert((id.clone(), part.key.clone()), facts);
-                        }
-                    }
-                }
-                section.units.push(new);
-            }
-            let parts = section.units.iter_mut().filter_map(|unit| match &mut unit.contents {
-                Contents::Parts(parts) => Some(parts),
-                _ => None,
-            });
-            for part in parts.flatten().filter(|part| matches!(part.finding, Some(Finding::GrowsBack))) {
-                part.size = part.size.map(|size| size + size / 20);
-            }
-        }
-        // Someone also went on working. That changes nothing in the list of parts, only what a removal would lose.
-        for facts in later.facts.values_mut().filter(|facts| !facts.changed.is_empty()) {
-            facts.changed.push(format!("src/work-{}.rs", facts.changed.len()));
-        }
-        // What couldn't be read stays the same.
-        later.disk.free = (self.disk.free + used(self)).saturating_sub(used(&later));
-        later
+            !parts.is_empty()
+        });
     }
 }

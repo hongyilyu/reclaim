@@ -66,7 +66,7 @@ fn speed() {
     let bubbles = ["big", "names", "crowd"].map(|name| (name, View::Bubbles));
     for (name, view) in bubbles.into_iter().chain([("crowd", View::List)]) {
         let (_, sample) = disks::DISKS.into_iter().find(|(disk, _)| *disk == name).unwrap();
-        let sample = sample();
+        let sample = sample(false);
         // The first bubble, which is the one that opens below.
         let first = sample.disk.sections[0].units.iter().max_by_key(|unit| unit.size()).unwrap();
         let first = format!("{}, ", first.name);

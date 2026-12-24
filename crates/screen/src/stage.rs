@@ -1,6 +1,10 @@
 //! The part of the window with the ring, and what the pointer and the keyboard do on it.
 
-use std::{cell::RefCell, collections::HashMap, f32::consts::TAU, time::Instant};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    time::Instant,
+};
 
 use gpui_kit::{
     AccessibleAction, AnyElement, ClickEvent, Context, FontWeight, Hsla, IntoElement, KeyDownEvent, MouseButton,
@@ -13,8 +17,7 @@ use crate::{
     label::{Label, Measure},
     pages::Page,
     paint::{Ball, Band, Caption, Fill, Picture, shape},
-    panel::Which,
-    ring::{Camera, Glide, Hit, Level, Slice, Span, ease},
+    ring::{Camera, Glide, Hit, Level, Slice, ease},
     screen::{Screen, TITLE},
     shown::Item,
     text,
@@ -86,6 +89,8 @@ impl Room {
 pub(crate) struct Labels {
     fitted: Option<Fitted>,
     now: HashMap<UnitId, Label>,
+    /// Labels that newer data brought. They wait until their bubble has grown.
+    fresh: HashSet<UnitId>,
     /// What was on the screen when the ring started to move somewhere else, and how much of it could be seen.
     before: HashMap<UnitId, Label>,
     before_alpha: f32,
@@ -118,9 +123,18 @@ impl Labels {
         if !self.drawn.is_before {
             self.before = std::mem::take(&mut self.now);
         }
+        self.fresh = labels.keys().cloned().collect();
         self.now = labels;
         self.before_alpha = self.drawn.alpha;
         self.clock = Some(clock);
+    }
+
+    /// The same place with newer data. Labels that are there stay as they are.
+    fn follow(&mut self, labels: HashMap<UnitId, Label>) {
+        let (now, fresh) = (&self.now, &self.fresh);
+        let is_fresh = |id: &&UnitId| !now.contains_key(*id) || fresh.contains(*id);
+        self.fresh = labels.keys().filter(is_fresh).cloned().collect();
+        self.now = labels;
     }
 
     /// Labels fade out at their old size and then in at their new one. The names around the ring follow at the end.
@@ -138,9 +152,8 @@ impl Labels {
 struct Fitted {
     /// [`Shown::version`].
     version: u64,
-    level: Level,
-    /// The same as the level, in words that stay the same with newer data.
-    stands_for: Page,
+    /// What the ring stands for, in words that stay the same with newer data, and whether something is next to it.
+    place: (Page, bool),
     radius: f32,
     third: Option<String>,
 }
@@ -180,7 +193,7 @@ impl Screen {
     pub(crate) fn stage(&mut self, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let now = cx.background_executor().now();
         let room = self.room(window);
-        let goal = room.camera(self.ring.level);
+        let goal = self.goal(window);
         let camera = self.ring.camera(goal, now);
         self.drawn = Some(camera);
         self.fit_labels(goal.r, window);
@@ -190,7 +203,7 @@ impl Screen {
         let captions = self.captions(theme, camera, now);
         let bubbles = self.bubble_elements(camera, now, cx);
         let around = self.around(theme, room, camera, cx);
-        let can_click = self.hot.is_some();
+        let can_click = matches!(self.over_ring, Some((_, Some(_))));
         let is_open = self.state.open().is_some();
         let has_keys = self.ring_has_keys();
 
@@ -206,14 +219,14 @@ impl Screen {
             .on_mouse_move(cx.listener(Self::on_stage_move))
             .on_hover(cx.listener(|screen, is_inside: &bool, _, cx| {
                 if !is_inside {
-                    screen.pointer = None;
-                    screen.point_at(None, cx);
+                    screen.over_ring = None;
+                    screen.pointed(cx);
                 }
             }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|screen, event: &MouseDownEvent, window, cx| {
-                    screen.pressed = screen.hit(event.position, window, cx);
+                    screen.pressed = Some(screen.hit(event.position, window, cx));
                 }),
             )
             .on_click(cx.listener(Self::on_stage_click))
@@ -241,7 +254,9 @@ impl Screen {
             .overflow_hidden()
             .child(ring)
             .children(around)
-            .children(self.notice(theme, Which::Page).filter(|_| !is_open).map(|notice| {
+            .children(self.notice(theme).filter(|_| !is_open).map(|notice| {
+                // There is room for two lines. A name can be longer than that.
+                let notice = notice.line_clamp(2).text_ellipsis();
                 let notice =
                     div().absolute().bottom(px(room.below - NOTICE)).h(px(NOTICE)).left_0().right_0().child(notice);
                 notice.flex().items_center().justify_center().px(px(16.)).pb(px(10.))
@@ -255,8 +270,14 @@ impl Screen {
         let third = third.map(|freed| format!("frees {}", text::freed(freed)));
         let (shown, level) = (&self.shown, self.ring.level);
         let old = self.labels.fitted.as_ref();
+        let stands_for = match level {
+            Level::Disk => Page::Items(None),
+            Level::Section(section) => Page::Items(Some(shown.sections[section].key.clone())),
+            Level::Item(item) => Page::Unit(shown.items[item].id.clone()),
+        };
+        let place = (stands_for, self.ring.is_beside);
         let is_done =
-            |old: &Fitted| (old.version, old.level, old.radius) == (shown.version, level, radius) && old.third == third;
+            |old: &Fitted| (old.version, &old.place, old.radius, &old.third) == (shown.version, &place, radius, &third);
         if old.is_some_and(is_done) {
             return;
         }
@@ -270,17 +291,12 @@ impl Screen {
             Some((item.id.clone(), label))
         };
         let labels = shown.items.iter().enumerate().filter_map(fit).collect();
-        let stands_for = match level {
-            Level::Disk => Page::Items(None),
-            Level::Section(section) => Page::Items(Some(shown.sections[section].key.clone())),
-            Level::Item(item) => Page::Unit(shown.items[item].id.clone()),
-        };
-        if old.is_some_and(|old| old.stands_for == stands_for) {
-            self.labels.now = labels;
+        if old.is_some_and(|old| old.place == place) {
+            self.labels.follow(labels);
         } else {
             self.labels.turn(labels, self.ring.clock());
         }
-        self.labels.fitted = Some(Fitted { version: shown.version, level, stands_for, radius, third });
+        self.labels.fitted = Some(Fitted { version: shown.version, place, radius, third });
     }
 
     fn captions(&self, theme: &Theme, camera: Camera, now: Instant) -> Vec<Caption> {
@@ -290,7 +306,8 @@ impl Screen {
             let at = self.shown.find(id)?;
             let circle = self.ring.circle(at, now);
             // A bubble that still grows has no room for its label yet.
-            let grown = self.ring.goal(at).filter(|_| !is_before).map_or(1., |goal| circle.r / goal.r);
+            let waits = !is_before && self.labels.fresh.contains(id);
+            let grown = self.ring.goal(at).filter(|_| waits).map_or(1., |goal| circle.r / goal.r);
             let alpha = alpha * (grown * 3. - 2.).clamp(0., 1.);
             let hue = self.shown.section_of(&self.shown.items[at]).hue;
             Some(Caption {
@@ -317,8 +334,8 @@ impl Screen {
                     && part.is_some_and(|part| open.is_some_and(|open| open.selected.contains(&part.key))),
             }
         };
-        let pointed = match &self.hot {
-            Some(Hit::Bubble(id) | Hit::Slice(id)) => self.shown.find(id),
+        let pointed = match &self.over_ring {
+            Some((_, Some(Hit::Bubble(id) | Hit::Slice(id)))) => self.shown.find(id),
             _ => None,
         };
         let cursor = self.cursor(window);
@@ -416,17 +433,11 @@ impl Screen {
             }));
         }
         let shown = &self.shown;
-        let angle = |bytes: u64| (bytes as f64 / shown.total.max(1) as f64) as f32 * TAU;
-        let mut before = 0_u64;
-        let sections = shown.sections.iter().enumerate().filter_map(|(at, section)| {
-            let start = before;
-            before = before.saturating_add(section.size);
-            (section.size > 0).then(|| (at, Span { start: angle(start), end: angle(before) }))
-        });
-        let (sections, spans): (Vec<_>, Vec<_>) = sections.unzip();
+        let arcs = shown.sections.iter().map(|section| self.ring.arc(section.items.clone())).enumerate();
+        let (sections, arcs): (Vec<_>, Vec<_>) = arcs.filter(|(_, arc)| arc.end > arc.start).unzip();
         let free = shown.free_share();
         let inside = around::free_inside(free);
-        let spots = around::spots(&spans, camera, room.height - room.below, inside.is_none());
+        let spots = around::spots(&arcs, camera, room.height - room.below, inside.is_none());
 
         let alpha = self.labels.drawn.names;
         let mut around: Vec<_> = sections
@@ -523,24 +534,24 @@ impl Screen {
         }
     }
 
-    fn camera(&self, window: &Window, cx: &Context<Self>) -> Camera {
-        let goal = self.room(window).camera(self.ring.level);
-        self.ring.camera(goal, cx.background_executor().now())
+    /// Where the ring goes in this window.
+    fn goal(&self, window: &Window) -> Camera {
+        self.room(window).camera(self.ring.level)
     }
 
     fn hit(&self, at: Point<Pixels>, window: &Window, cx: &Context<Self>) -> Option<Hit> {
+        let now = cx.background_executor().now();
         let (x, y) = (f32::from(at.x), f32::from(at.y) - TITLE);
-        self.ring.hit(x, y, self.camera(window, cx), cx.background_executor().now())
+        self.ring.hit(x, y, self.ring.camera(self.goal(window), now), now)
     }
 
     fn on_stage_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
-        self.pointer = Some(event.position);
         let hit = self.hit(event.position, window, cx);
-        if hit.is_some() {
-            // The note next to the pointer follows it.
-            cx.notify();
+        let was = self.over_ring.replace((event.position, hit.clone())).and_then(|(_, hit)| hit);
+        // The note next to the pointer follows it. Where there is nothing, nothing has to be drawn.
+        if hit.is_some() || was.is_some() {
+            self.pointed(cx);
         }
-        self.point_at(hit, cx);
     }
 
     fn on_stage_click(&mut self, event: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -554,7 +565,8 @@ impl Screen {
             }
             ClickEvent::Touch(_) => return,
         };
-        let pressed = self.pressed.take();
+        // Going somewhere else in between has ended the press.
+        let Some(pressed) = self.pressed.take() else { return };
         // What the first click of a double click opened isn't what the second one was meant for.
         if event.click_count() > 1 || self.hit(click.up.position, window, cx) != pressed {
             return;
@@ -607,9 +619,9 @@ impl Screen {
         if !self.has_stage() {
             return None;
         }
-        let goal = self.room(window).camera(self.ring.level);
-        let (hit, x, y) = match (&self.hot, self.pointer) {
-            (Some(hit), Some(at)) => (hit.clone(), f32::from(at.x) + 16., f32::from(at.y) + 18.),
+        let goal = self.goal(window);
+        let (hit, x, y) = match &self.over_ring {
+            Some((at, Some(hit))) => (hit.clone(), f32::from(at.x) + 16., f32::from(at.y) + 18.),
             _ => {
                 let item = self.cursor(window).filter(|_| !self.ring.travels(cx.background_executor().now()))?;
                 let circle = self.ring.goal(item)?;
@@ -622,14 +634,15 @@ impl Screen {
                 let item = self.shown.item(id)?;
                 let mut about = vec![text::size(item.size)];
                 about.extend(item.line.iter().map(ToString::to_string));
-                if matches!(hit, Hit::Slice(_)) && self.ring.level == Level::Disk {
-                    about.push(format!("Click to look inside {}", self.shown.section_of(item).name));
+                let section = self.shown.section_of(item);
+                if matches!(hit, Hit::Slice(_)) && self.ring.level == Level::Disk && section.is_kind() {
+                    about.push(format!("Click to look inside {}", section.name));
                 }
                 (item.name.clone(), about)
             }
             Hit::Opened => return None,
             Hit::Part(key) => {
-                let item = self.shown.item(&self.state.open()?.id)?;
+                let (_, item) = self.opened()?;
                 let part = item.parts().iter().find(|part| part.key == *key)?;
                 let known = crate::pages::what_is_known(&self.shown, part);
                 let about = part.size.map(text::size).into_iter().chain(known.iter().map(ToString::to_string));
