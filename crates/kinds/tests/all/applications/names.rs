@@ -20,6 +20,8 @@ fn a_name_that_two_programs_have_is_no_evidence() {
         "home/.nix-profile/bin",
         "snap/bin",
         "home/linuxbrew/.linuxbrew/bin",
+        "usr/sbin",
+        "usr/local/sbin",
     ];
     for other in others {
         let fixture = Fixture::new();
@@ -247,6 +249,26 @@ fn a_program_behind_a_link_makes_its_own_name_doubtful() {
             fixture.fill("home/.config/viewer/file", 1);
             assert_eq!(fixture.on_linux().applications(), [""; 0], "{link} {starts}");
         }
+    }
+}
+
+/// None of these makes an application, and each shows that there is another program.
+#[test]
+fn a_program_that_the_system_or_the_desktop_starts_makes_a_name_doubtful() {
+    for (file, group, command) in [
+        ("home/.config/autostart/notes.desktop", "Desktop Entry", "Exec"),
+        ("etc/xdg/autostart/notes.desktop", "Desktop Entry", "Exec"),
+        ("etc/systemd/system/notes.service", "Service", "ExecStart"),
+    ] {
+        let fixture = Fixture::new();
+        fixture.program("home/bin/notes", 0);
+        fixture.program("home/apps/notes", 0);
+        fixture.write(file, &format!("[{group}]\n{command}={}\n", fixture.path("home/apps/notes").display()));
+        fixture.fill("home/.notes/file", 1);
+        assert_eq!(fixture.on_linux().applications(), [""; 0], "{file}");
+        // Alone it is no application either (44).
+        fs::remove_file(fixture.path("home/bin/notes")).unwrap();
+        assert_eq!(fixture.on_linux().applications(), [""; 0], "{file}");
     }
 }
 

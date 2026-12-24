@@ -22,9 +22,13 @@ pub struct OnLinux<'a> {
 // Folders of the user are below the home folder, and those of the system below its root.
 const USERS_BIN: &[&str] = &[".local/bin", "bin"];
 const SYSTEMS_BIN: &[&str] = &["usr/local/bin", "usr/bin", "usr/games"];
-// Where other package managers put programs. Those aren't applications (44), and can have the same names.
+// Where the system and other package managers put more programs. Those aren't applications (44), and can have
+// the same names. The same goes for what starts with the system or the desktop.
 const USERS_OTHER_BIN: &[&str] = &[".bun/bin", ".cargo/bin", ".nix-profile/bin", "go/bin"];
-const SYSTEMS_OTHER_BIN: &[&str] = &["snap/bin", "home/linuxbrew/.linuxbrew/bin"];
+const SYSTEMS_OTHER_BIN: &[&str] = &["snap/bin", "home/linuxbrew/.linuxbrew/bin", "usr/sbin", "usr/local/sbin"];
+const USERS_AUTOSTART: &[&str] = &[".config/autostart"];
+const SYSTEMS_AUTOSTART: &[&str] = &["etc/xdg/autostart"];
+const SYSTEMS_SERVICES: &[&str] = &["etc/systemd/system"];
 /// Where a package gets a folder of its own. One inside of another comes first.
 const INSTALLED: &[&str] = &[
     "usr/lib/node_modules",
@@ -98,8 +102,6 @@ struct Search<'a> {
     own_bin: Vec<PathBuf>,
     other_bin: Vec<PathBuf>,
     installed: Vec<PathBuf>,
-    entries: Vec<PathBuf>,
-    services: Vec<PathBuf>,
 }
 
 impl Kind for OnLinux<'_> {
@@ -117,11 +119,14 @@ impl Kind for OnLinux<'_> {
             users_bin,
             other_bin: [folders(home, USERS_OTHER_BIN), folders(root, SYSTEMS_OTHER_BIN)].concat(),
             installed: folders(root, INSTALLED),
-            entries: [folders(home, USERS_ENTRIES), folders(root, SYSTEMS_ENTRIES)].concat(),
-            services: folders(home, USERS_SERVICES),
         };
-        let mut descriptions = search.descriptions(&search.services, &SERVICE);
-        descriptions.extend(search.descriptions(&search.entries, &ENTRY));
+        let entries = [folders(home, USERS_ENTRIES), folders(root, SYSTEMS_ENTRIES)].concat();
+        let mut descriptions = search.descriptions(&folders(home, USERS_SERVICES), &SERVICE);
+        descriptions.extend(search.descriptions(&entries, &ENTRY));
+        let autostart = [folders(home, USERS_AUTOSTART), folders(root, SYSTEMS_AUTOSTART)].concat();
+        let mut others = search.descriptions(&autostart, &ENTRY);
+        others.extend(search.descriptions(&folders(root, SYSTEMS_SERVICES), &SERVICE));
+        descriptions.extend(others.into_iter().map(|other| Description { program: None, ..other }));
         let origins = search.origins(&descriptions);
         let programs = search.programs(descriptions);
         let mut applications: Vec<_> =
