@@ -4,10 +4,10 @@ Each milestone ends with something the owner can run. The main thread may split 
 
 | # | Milestone | Needs | Status |
 |---|---|---|---|
-| 1 | Sizes and ownership | nothing | not started |
+| 1 | Sizes and ownership | nothing | done |
 | 2 | Git projects | 1 | not started |
 | 3 | The app, as a list | 1, 2 | not started |
-| 4 | Applications | 1 | not started |
+| 4 | Applications | 1 | done |
 | 5 | Cleaning up | 2, 3 | not started |
 
 Decision numbers refer to [decisions.md](decisions.md), and trap numbers to [known-traps.md](known-traps.md).
@@ -60,6 +60,15 @@ Installed applications with the data that belongs to them, on macOS and Linux.
 - **4b.** The accepted evidence for matching a folder is a short list with a test for each entry. Any other folder stays in everything else.
 - **4c.** T3 Code's unit has no worktrees in it (11).
 - **4d.** The interface from milestone 1 needed no special case for applications. If it did, change the interface.
+
+Unchecked, because it needs a Mac or programs this machine doesn't have:
+
+- Everything about real applications on macOS. The same code is tested on made-up bundles with text and binary property lists, and it runs on Linux too.
+- iPad applications on a Mac. Their bundles have no `Contents/Info.plist`, so they show only the program.
+- Whether macOS asks the user before the app may look into the containers of other applications.
+- T3 Code's desktop application. Its names and folders are from its source code, and only its command runs here.
+- Steam. Its folders are from memory, because it isn't installed here.
+- Applications on Linux whose folders have the name of the desktop entry and not of the program (72). None is installed here, so only made-up ones are tested.
 
 ## 5. Cleaning up
 

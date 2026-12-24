@@ -1,6 +1,7 @@
 //! A home folder of its own for each test, and Git commands that can't leave it.
 
 use std::{
+    collections::HashSet,
     env, fs,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
@@ -8,7 +9,8 @@ use std::{
     sync::Arc,
 };
 
-use reclaim_core::{Kind, Options, Part, Scan, Unit, scan};
+use reclaim_core::{FoundUnit, Kind, Options, Part, Scan, Unit, scan};
+use reclaim_kinds::applications::{OnLinux, OnMacos};
 use tempfile::TempDir;
 
 pub const MIB: u64 = 1 << 20;
@@ -118,13 +120,31 @@ impl Fixture {
         self.fill(&format!("{folder}/debug/program"), mib);
     }
 
+    /// Scans with the kinds of this system. What is installed on this machine doesn't count.
     pub fn scan(&self) -> Found {
-        self.scan_folder("", reclaim_kinds::ALL)
+        if cfg!(target_os = "macos") { self.on_macos() } else { self.on_linux() }
+    }
+
+    pub fn on_linux(&self) -> Found {
+        self.scan_with(&OnLinux { root: self.root.to_str().unwrap() })
+    }
+
+    pub fn on_macos(&self) -> Found {
+        self.scan_with(&OnMacos { root: self.root.to_str().unwrap() })
+    }
+
+    /// Scans with this kind in place of the one that finds applications of the real system.
+    pub fn scan_with(&self, applications: &dyn Kind) -> Found {
+        let others = reclaim_kinds::ALL.iter().filter(|kind| kind.name() != applications.name()).copied();
+        self.scan_folder("", &others.chain([applications]).collect::<Vec<_>>())
     }
 
     pub fn scan_folder(&self, folder: &str, kinds: &[&dyn Kind]) -> Found {
         let options = Options { folder: Some(self.path(folder)), home: self.home.clone(), threads: 4 };
-        Found { root: self.root.clone(), scan: scan(kinds, &options, &Arc::default()).unwrap() }
+        let scan = scan(kinds, &options, &Arc::default()).unwrap();
+        let mut keys = HashSet::new();
+        assert!(scan.units.iter().all(|unit| keys.insert((&unit.kind, &unit.unit.key))), "a key is there twice");
+        Found { root: self.root.clone(), scan }
     }
 
     /// Everything about each file and folder that a scan could change. Reading may change when a
@@ -170,16 +190,21 @@ impl Found {
         self.units("Git projects")
     }
 
+    /// A unit by where it is, relative to the fixture, or by key if it is spread.
+    pub fn unit(&self, unit: &str) -> &FoundUnit {
+        self.scan.units.iter().find(|found| self.place(&found.unit) == unit).unwrap()
+    }
+
     /// The parts of a unit that own at least one MiB, as `key: MiB`, relative to the fixture.
     pub fn sizes(&self, unit: &str) -> Vec<String> {
         let sizes = self.scan.sizes();
-        let unit = self.scan.units.iter().find(|found| self.place(&found.unit) == unit).unwrap();
+        let unit = self.unit(unit);
         let parts = unit.holders().zip(&unit.unit.parts).filter(|(holder, _)| sizes[*holder] >= MIB);
         parts.map(|(holder, part)| format!("{}: {}", self.relative(&part.key), sizes[holder] / MIB)).collect()
     }
 
     pub fn part(&self, unit: &str, key: &str) -> &Part {
-        let unit = self.scan.units.iter().find(|found| self.place(&found.unit) == unit).unwrap();
+        let unit = self.unit(unit);
         unit.unit.parts.iter().find(|part| self.relative(&part.key) == key).unwrap()
     }
 

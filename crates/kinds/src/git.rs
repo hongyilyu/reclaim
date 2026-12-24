@@ -20,7 +20,8 @@ use reclaim_core::{Disk, Finding, Kind, Part, Rank, Unit, text};
 use crate::language::{TOOL_SIGNS, cache_folders, find_build_output, find_tool_folders, is_tagged_as_cache, signs};
 use command::{GitError, any, check_git, has_commit_by, has_submodule, identities, remotes, resolve};
 use edits::has_edits;
-use repository::{Repository, checkout_around, find_repositories};
+pub(crate) use repository::checkout_around;
+use repository::{Repository, find_repositories};
 
 pub(crate) struct GitProjects;
 

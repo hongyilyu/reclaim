@@ -25,8 +25,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// List projects, package caches, large folders and everything else by size. This never changes
-    /// anything
+    /// List projects, applications, package caches, large folders and everything else by size. This
+    /// never changes anything
     Scan(ScanArguments),
 }
 

@@ -16,6 +16,18 @@ _Avoid_: plugin, category, provider
 Something inside a unit that is listed in its detail view, such as a worktree, a branch, build output or an application's data.
 _Avoid_: child, component
 
+**Application**:
+An installed program with what it keeps on the disk: its program, data and caches. A small command-line tool that keeps nothing isn't one.
+_Avoid_: app (that is reclaim itself), software, package
+
+**Evidence**:
+What shows that a folder belongs to an application, such as a name that is exactly the same. The accepted evidence is a short list, and a part says which one it has.
+_Avoid_: guess, heuristic
+
+**Launcher**:
+A file that says how to start a program: a desktop entry, a service, a drop-in that changes one, or a D-Bus service.
+_Avoid_: shortcut, starter
+
 **Large folder**:
 A folder with a lot of space that no unit owns, such as a scratch folder or what a build left behind. It has a name the user recognizes, and counts everything in it that no unit owns. When a unit's part is inside, large single files in it are shown on their own.
 _Avoid_: junk, leftovers
