@@ -652,24 +652,29 @@ impl Screen {
                 (Hit::Bubble(self.shown.items[item].id.clone()), goal.x + circle.x * goal.r + 8., below + 8.)
             }
         };
-        let (name, about) = match &hit {
+        // The same words as in a row of the list, for the eyes and for screen readers.
+        let (name, lines, says) = match &hit {
             Hit::Bubble(id) | Hit::Slice(id) => {
                 let item = self.shown.item(id)?;
-                let mut about = vec![text::size(item.size)];
-                about.extend(item.about());
+                let about: Vec<_> = [text::size(item.size)].into_iter().chain(item.about()).collect();
+                let (mut lines, mut says) = (vec![about.join(", ")], item.says());
                 let section = self.shown.section_of(item);
                 if matches!(hit, Hit::Slice(_)) && self.ring.level == Level::Disk && section.is_kind() {
-                    about.push(format!("Click to look inside {}", section.name));
+                    let hint = format!("Click to look inside {}", section.name);
+                    says = format!("{says}. {hint}");
+                    lines.push(hint);
                 }
-                (item.name.clone(), about)
+                (item.name.clone(), lines, says)
             }
             Hit::Opened => return None,
             Hit::Part(key) => {
                 let (_, item) = self.opened()?;
                 let part = item.parts().iter().find(|part| part.key == *key)?;
-                let known = crate::pages::what_is_known(&self.shown, part);
-                let about = part.size.map(text::size).into_iter().chain(known.iter().map(ToString::to_string));
-                (text::name(&part.name), about.collect())
+                let known = crate::pages::what_is_known(&self.shown, part).map(|known| known.to_string());
+                let name = text::name(&part.name);
+                let lines: Vec<_> = part.size.map(text::size).into_iter().chain(known).collect();
+                let says: Vec<_> = [name.to_string()].into_iter().chain(lines.iter().cloned()).collect();
+                (name, lines, says.join(", "))
             }
         };
         let size = window.viewport_size();
@@ -677,9 +682,7 @@ impl Screen {
         const WIDE: f32 = 280.;
         // Near an edge it goes to the other side.
         let left = x.min(width - WIDE - 8.).max(8.);
-        let about = about.join(". ");
-        let tip =
-            widgets::told("tip", Role::Tooltip, format!("{name}. {about}")).absolute().left(px(left)).max_w(px(WIDE));
+        let tip = widgets::told("tip", Role::Tooltip, says).absolute().left(px(left)).max_w(px(WIDE));
         let tip = if y > height - 90. { tip.bottom(px(height - y + 30.)) } else { tip.top(px(y)) };
         Some(
             tip.px(px(10.))
@@ -689,7 +692,7 @@ impl Screen {
                 .text_color(theme.ground)
                 .text_size(px(14.))
                 .child(div().font_weight(FontWeight::BOLD).line_clamp(4).text_ellipsis().child(name))
-                .child(div().line_clamp(4).text_ellipsis().child(about))
+                .children(lines.into_iter().map(|line| div().line_clamp(4).text_ellipsis().child(line)))
                 .into_any_element(),
         )
     }

@@ -238,3 +238,28 @@ fn everything_says_what_it_is_and_names_that_repeat_say_where(cx: &mut TestAppCo
         test.starting("5 worktrees and 7 branches. Already merged, with nothing left behind.");
     }
 }
+
+#[gpui_kit::test]
+fn the_note_next_to_the_pointer_says_the_same_as_a_row(cx: &mut TestAppContext) {
+    let mut test = Test::open(cx, "big", View::Bubbles);
+    let tip = |test: &mut Test, at| {
+        test.in_window(|window, cx| window.pointer_move(at, None, cx));
+        let tip = test.in_window(|window, _| window.find_all_by_role(gpui_kit::Role::Tooltip).pop());
+        tip.unwrap().label().unwrap().to_owned()
+    };
+    let bubble = test.starting("lantern, 187 GB").bounds().center();
+    let project = "lantern, 187 GB, 71.8 GB suggested, project at ~/code/lantern";
+    assert_eq!(tip(&mut test, bubble), project);
+    let ring = test.see("What takes the space on This laptop").bounds();
+    let slice = point(ring.center().x + px(120.), ring.top() + px(76.));
+    assert_eq!(tip(&mut test, slice), format!("{project}. Click to look inside Projects"));
+    let folder = test.starting("frames, 38.2 GB").bounds().center();
+    assert_eq!(tip(&mut test, folder), "frames, 38.2 GB, large folder at ~/scratch/frames");
+    let cache = test.starting("Node, 21.7 GB").bounds().center();
+    assert_eq!(tip(&mut test, cache), "Node, 21.7 GB, Package caches");
+
+    test.click("lantern, 187 GB");
+    let part = tip(&mut test, point(px(470.), px(345.)));
+    let row = test.labels().into_iter().filter(|label| *label == part).count();
+    assert_eq!(row, 2, "{part:?} is the note and a row");
+}
