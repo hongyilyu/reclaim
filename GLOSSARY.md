@@ -53,6 +53,10 @@ What a part says about the folders that belong to it. The deepest claim around a
 **Hold**:
 A part holds every byte its files use, including bytes it shares with other parts. Bytes are freed when everything that holds them is cleared.
 
+**View**:
+Everything in the window, such as the plain list. It shows a scan and says what the user wants. The app around it scans, saves and does what was asked.
+_Avoid_: screen (that is the one with the ring), page
+
 ## Cleaning up
 
 **Finished**:

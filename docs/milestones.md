@@ -60,6 +60,14 @@ The first window. It opens with the last scan at once, and refreshes in the back
 - **3d.** The window stays responsive during a scan and shows its progress. The main thread never pauses for more than 100 ms while a large fixture is scanned.
 - **3e.** The list can be replaced by the bubble screen without changes outside the view (6). A second, trivial view compiled in its place proves it.
 
+`crates/app/walk/walk.py` goes through all of this in a real window, with real mouse and keyboard events. It also measures 3d, by asking the main thread for a sign of life every 5 milliseconds while it scrolls and opens units during scans.
+
+Unchecked, because it needs a Mac or a real display:
+
+- Everything on macOS. GPUI and a cryptography library only build there with Apple's tools, so the app isn't even type-checked for it. Look at whether closing the window saves the last scan, and where the data goes.
+- A real graphics card. Everything here ran with a software driver, on X11 and once on Wayland.
+- Emoji, because no font here has them. Other scripts look right.
+
 ## 4. Applications
 
 Installed applications with the data that belongs to them, on macOS and Linux.
