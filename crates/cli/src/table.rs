@@ -58,6 +58,11 @@ pub(crate) fn write(output: &mut String, scan: &Scan, with_parts: bool, selectio
     output.push_str(&row(scan.space.size, "", "Size of the disk"));
     writeln!(output, "\n\"{FREES}\" is less than the size where something else holds the same files.")?;
     writeln!(output, "An amount after \"up to\" is rounded up.")?;
+    let mut parts = scan.units.iter().flat_map(|unit| &unit.unit.parts);
+    if with_parts && parts.any(|part| matches!(part.finding, Some(Finding::YourCall(_)))) {
+        writeln!(output, "The lines under \"(your call)\" say why the app doesn't suggest it and what it found.")?;
+        writeln!(output, "They aren't a full list of what clearing it would lose.")?;
+    }
 
     if let Some(selection) = selection {
         writeln!(output, "\nClearing the selection frees {}.", freed(selection))?;
@@ -99,8 +104,13 @@ fn part_rows(part: &Part, size: u64, frees: &str) -> String {
     };
     let used = part.last_used.map(|time| format!("  used {}", ago(time))).unwrap_or_default();
     let mut rows = row(size, frees, &format!("    {}{finding}{used}", part.name));
-    for path in &part.paths {
-        rows += &format!("{:>10}  {:>24}        {}\n", "", "", text(path));
+    let paths = part.paths.iter().map(|path| text(path));
+    let reasons = match &part.finding {
+        Some(Finding::Suggested(reasons) | Finding::YourCall(reasons)) => reasons.as_slice(),
+        _ => &[],
+    };
+    for line in paths.chain(reasons.iter().cloned()) {
+        rows += &format!("{:>10}  {:>24}        {line}\n", "", "");
     }
     rows
 }
@@ -309,6 +319,19 @@ Warnings:
         assert_eq!(show(None), (false, serde_json::Value::Null));
         assert_eq!(show(Some(SystemTime::UNIX_EPOCH + day)), (true, 86_400.into()));
         assert_eq!(show(Some(SystemTime::UNIX_EPOCH - day)), (true, (-86_400).into()));
+    }
+
+    #[test]
+    fn a_table_with_reasons_says_that_they_are_not_everything() {
+        let mut scan = scan();
+        let show = |scan: &Scan, with_parts| {
+            let mut table = String::new();
+            write(&mut table, scan, with_parts, None).unwrap_or_default();
+            table.contains("They aren't a full list of what clearing it would lose.")
+        };
+        assert!(!show(&scan, true));
+        scan.units[0].unit.parts[0].finding = Some(Finding::YourCall(vec!["It is locked".to_owned()]));
+        assert_eq!((show(&scan, true), show(&scan, false)), (true, false));
     }
 
     #[test]

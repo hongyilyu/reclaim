@@ -1,10 +1,23 @@
-//! Git projects. This version finds them and says what belongs to them. It doesn't judge what is
-//! merged.
+//! Git projects: what belongs to them, and which of their worktrees and branches are finished.
 
+mod changes;
 mod command;
+mod contents;
 mod edits;
+mod github;
 mod index;
+mod landed;
+mod log;
+mod objects;
+mod own;
+mod private;
+mod process;
+mod reasons;
+mod refs;
 mod repository;
+mod unlinked;
+mod used;
+mod work;
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -22,6 +35,9 @@ use command::{GitError, any, check_git, has_commit_by, has_submodule, identities
 use edits::has_edits;
 pub(crate) use repository::checkout_around;
 use repository::{Repository, find_repositories};
+use unlinked::{lone_worktrees, missing_worktrees};
+use used::{last_change, last_use};
+use work::{Tools, examine};
 
 pub(crate) struct GitProjects;
 
@@ -63,7 +79,11 @@ impl Kind for GitProjects {
         // What is in no project can be a large folder, and its name is the one from outside.
         let repositories = others.iter().flat_map(Repository::folders);
         repositories.chain(find_tool_folders(disk)).for_each(|folder| disk.keep_whole(folder.to_path_buf()));
-        projects.into_iter().map(unit).collect()
+        let owned: Vec<_> =
+            projects.iter().flat_map(Repository::folders).map(Path::to_path_buf).chain(caches).collect();
+        let tools = Tools::new();
+        let units = projects.into_par_iter().map(|project| unit(project, &tools, disk));
+        units.collect::<Vec<_>>().into_iter().chain(lone_worktrees(disk, &owned)).collect()
     }
 }
 
@@ -190,27 +210,37 @@ fn divide_checkouts(projects: &mut [Repository], others: &[Repository], submodul
     }
 }
 
-fn unit(project: Repository) -> Unit {
+fn unit(project: Repository, tools: &Tools, disk: &Disk) -> Unit {
+    let known = examine(&project, tools, disk);
+    let missing = missing_worktrees(&project);
     let place = project.place().to_path_buf();
     // The place depends on what was scanned, and this doesn't.
     let key = text(&project.git_folder);
     let name = |path: &Path| text(path.file_name().map_or(path, Path::new));
-    let part = |key, name, paths, finding| Part { key, name, rank: Rank::Project, paths, last_used: None, finding };
+    let part =
+        |key, name, paths, last_used, finding| Part { key, name, rank: Rank::Project, paths, last_used, finding };
 
     let mut parts = Vec::new();
-    // That of a submodule stays with the project around it, whether it has other worktrees or not (52).
-    if !project.is_submodule {
-        parts.push(part("history".to_owned(), "History".to_owned(), vec![project.git_folder], None));
-    }
-    for checkout in project.checkouts {
+    for (checkout, finding) in project.checkouts.into_iter().zip(known.checkouts) {
+        let last_used = last_use(&checkout);
         let path = text(&checkout.path);
         let title = if checkout.is_linked { name(&checkout.path) } else { "Main checkout".to_owned() };
         let paths = [vec![checkout.path], checkout.inside_build_output].concat();
-        parts.push(part(format!("worktree:{path}"), title.clone(), paths, None));
+        parts.push(part(format!("worktree:{path}"), title.clone(), paths, last_used, finding));
         parts.extend(checkout.build_output.into_iter().map(|(language, folders)| {
             let title = format!("{language} build output in {title}");
-            part(format!("build:{language}:{path}"), title, folders, Some(Finding::GrowsBack))
+            let last_used = folders.iter().filter_map(|folder| last_change(folder)).max();
+            part(format!("build:{language}:{path}"), title, folders, last_used, Some(Finding::GrowsBack))
         }));
+    }
+    parts.extend(missing);
+    parts.extend(known.branches);
+    // That of a submodule stays with the project around it, whether it has other worktrees or not (52).
+    if !project.is_submodule {
+        // Everything that happens in a project leaves something here.
+        let last_used = parts.iter().filter_map(|part| part.last_used).max();
+        let history = part("history".to_owned(), "History".to_owned(), vec![project.git_folder], last_used, None);
+        parts.insert(0, history);
     }
     Unit { key, name: name(&place), place: Some(place), parts }
 }

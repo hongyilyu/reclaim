@@ -5,7 +5,7 @@ Each milestone ends with something the owner can run. The main thread may split 
 | # | Milestone | Needs | Status |
 |---|---|---|---|
 | 1 | Sizes and ownership | nothing | done |
-| 2 | Git projects | 1 | not started |
+| 2 | Git projects | 1 | done |
 | 3 | The app, as a list | 1, 2 | not started |
 | 4 | Applications | 1 | done |
 | 5 | Cleaning up | 2, 3 | not started |
@@ -43,6 +43,12 @@ What a project is made of, and what is finished.
 - **2c.** Everything the app can't prove is your call, with the reason in plain words (19, 20).
 - **2d.** Traps 1 to 13 and 24 to 26 each have a test on a temporary repository. None of them ends as suggested.
 - **2e.** Without `gh`, or without a network, the scan still works and says what it couldn't check.
+
+Unchecked, because it needs a Mac or something this machine doesn't have:
+
+- Everything on macOS. The code is only type-checked for it. Reading a worktree in iCloud can download files.
+- Repositories that keep their refs in Git's newer `reftable` format. There the app finds no logs, so everything is your call.
+- A Git older than 2.50.
 
 ## 3. The app, as a list
 

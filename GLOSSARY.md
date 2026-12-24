@@ -55,6 +55,14 @@ A part holds every byte its files use, including bytes it shares with other part
 
 ## Cleaning up
 
+**Finished**:
+Said of the work on a branch or in a worktree, when the app has proof that all of it reached the default branch.
+_Avoid_: done, safe, stale
+
+**Default branch**:
+The branch that finished work goes to, usually `main` on the project's remote.
+_Avoid_: trunk, master branch
+
 **Suggested**:
 Work the app has proof is finished, such as a merged branch. It is offered, never selected for you.
 _Avoid_: safe

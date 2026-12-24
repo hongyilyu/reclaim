@@ -1,6 +1,6 @@
 //! Finds out whether someone changed a tracked file.
 
-use std::{ffi::OsStr, io, iter, os::unix::ffi::OsStrExt};
+use std::{ffi::OsStr, io, os::unix::ffi::OsStrExt};
 
 use super::{
     command::{GitError, any, entries, git},
@@ -14,30 +14,38 @@ pub(crate) fn has_edits(repository: &Repository) -> Result<bool, GitError> {
 }
 
 fn is_edited(checkout: &Checkout) -> Result<bool, GitError> {
+    any([shows_changes, has_marked_files].into_iter().map(|question| question(checkout)))
+}
+
+/// Whether Git shows that a tracked file differs from the last commit.
+pub(crate) fn shows_changes(checkout: &Checkout) -> Result<bool, GitError> {
     // Tracked is what the index has. A program can clone a repository without checking anything out.
     if !has_index(checkout)? {
         return Ok(false);
     }
-    let ask = |settings: &[_], arguments: &[&str]| git(&checkout.path, Some(&checkout.git_folder), settings, arguments);
-    let configuration = entries(&ask(&[], &["config", "--list", "-z"])?);
-    // A filter is a program that Git would run, and Git LFS writes files when it does.
+    let settings = without_filters(checkout)?;
+    let arguments = ["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=dirty"];
+    Ok(!git(&checkout.path, Some(&checkout.git_folder), &settings, &arguments)?.is_empty())
+}
+
+/// Settings that turn off every filter. A filter is a program that Git would run, and Git LFS writes files
+/// when it does.
+pub(crate) fn without_filters(checkout: &Checkout) -> Result<Vec<(String, &'static str)>, GitError> {
+    let configuration = entries(&git(&checkout.path, Some(&checkout.git_folder), &[], &["config", "--list", "-z"])?);
     let filters = configuration.into_iter().filter(|(key, _)| key.starts_with("filter."));
-    let settings: Vec<_> = filters
-        .map(|(key, _)| {
-            let value = if key.ends_with(".required") { "false" } else { "" };
-            (key, value)
-        })
-        .collect();
-    let status = iter::once_with(|| {
-        let arguments = ["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=dirty"];
-        Ok(!ask(&settings, &arguments)?.is_empty())
+    let settings = filters.map(|(key, _)| {
+        let value = if key.ends_with(".required") { "false" } else { "" };
+        (key, value)
     });
-    any(status.chain(iter::once_with(|| has_marked_files(checkout))))
+    Ok(settings.collect())
 }
 
 /// Whether Git was told to ignore changes to a file, with `assume-unchanged` or `skip-worktree`. `git
 /// status` says nothing about those (51).
-fn has_marked_files(checkout: &Checkout) -> Result<bool, GitError> {
+pub(crate) fn has_marked_files(checkout: &Checkout) -> Result<bool, GitError> {
+    if !has_index(checkout)? {
+        return Ok(false);
+    }
     let ask = |arguments: &[&str]| git(&checkout.path, Some(&checkout.git_folder), &[], arguments);
     let is_missing = |path: &[u8]| {
         let file = checkout.path.join(OsStr::from_bytes(path)).symlink_metadata();
