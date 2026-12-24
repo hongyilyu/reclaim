@@ -18,7 +18,7 @@ pub use kind::{Action, Disk, Finding, Kind, Part, Rank, Step, Unit, Warning};
 pub use ledger::{Frees, Held, Holder};
 pub use progress::Progress;
 pub use scan::{FoundUnit, Freed, LargeFile, LargeFolder, Options, Scan, Space, Unreadable, scan};
-pub use walk::read_small_file;
+pub use walk::read_start;
 
 /// Why a scan has no result.
 #[derive(Debug, thiserror::Error)]
@@ -45,15 +45,20 @@ pub enum Error {
     Cancelled,
 }
 
-/// A path as text that is always valid and stays on one line. Bytes that aren't UTF-8 and control
-/// characters are written as `\xFF`, so a name can't change what a terminal shows.
+/// A path as text that is always valid, stays on one line and is different for every path.
+///
+/// Bytes that aren't UTF-8 are written as `\xFF`. Characters that could change what a terminal shows
+/// are written as `\u{a}`, and so is a backslash.
 #[must_use]
 pub fn text(path: &Path) -> String {
     let mut text = String::new();
     for chunk in path.as_os_str().as_bytes().utf8_chunks() {
         for character in chunk.valid().chars() {
-            if character.is_control() {
-                text.push_str(&format!("\\x{:02X}", u32::from(character)));
+            // The last three ranges change the direction of the text after them.
+            let is_escaped = character.is_control()
+                || matches!(character, '\\' | '\u{61c}' | '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+            if is_escaped {
+                text.extend(character.escape_unicode());
             } else {
                 text.push(character);
             }

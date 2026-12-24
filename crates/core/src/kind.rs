@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::{Mutex, PoisonError},
 };
@@ -122,7 +122,7 @@ pub struct Disk<'a> {
     pub(crate) named: HashMap<&'static str, Vec<PathBuf>>,
     pub(crate) progress: &'a Progress,
     pub(crate) set_apart: Mutex<Vec<PathBuf>>,
-    pub(crate) kept_whole: Mutex<HashSet<PathBuf>>,
+    pub(crate) kept_whole: Mutex<Vec<PathBuf>>,
     pub(crate) warnings: Mutex<Vec<Warning>>,
 }
 
@@ -147,10 +147,10 @@ impl Disk<'_> {
         self.set_apart.lock().unwrap_or_else(PoisonError::into_inner).push(folder);
     }
 
-    /// Says that a tool made this folder. If it is large and nothing owns it, the row is about all of
-    /// it, and never about something inside with a name that only the tool knows.
+    /// Says that only a tool knows the names inside this folder. If it is large and no part claims it,
+    /// the row is about all of it, and never about something inside.
     pub fn keep_whole(&self, folder: PathBuf) {
-        self.kept_whole.lock().unwrap_or_else(PoisonError::into_inner).insert(folder);
+        self.kept_whole.lock().unwrap_or_else(PoisonError::into_inner).push(folder);
     }
 
     /// Adds a warning to the result, on one line.

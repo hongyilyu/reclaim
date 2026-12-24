@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use reclaim_core::{Disk, read_small_file};
+use reclaim_core::{Disk, read_start};
 
 /// A repository, which is one Git folder and any number of checkouts.
 pub(crate) struct Repository {
@@ -27,6 +27,11 @@ pub(crate) struct Checkout {
 }
 
 impl Repository {
+    /// Its Git folder and all of its checkouts.
+    pub(crate) fn folders(&self) -> impl Iterator<Item = &Path> {
+        [self.git_folder.as_path()].into_iter().chain(self.checkouts.iter().map(|checkout| checkout.path.as_path()))
+    }
+
     /// Where a person would say the repository is.
     pub(crate) fn place(&self) -> &Path {
         let main =
@@ -68,12 +73,13 @@ pub(crate) fn find_repositories(disk: &Disk) -> Vec<Repository> {
 /// Returns nothing if that is gone, or if this is a copy of a worktree that is still there.
 fn read_checkout(dot_git: &Path) -> Option<(PathBuf, Checkout)> {
     let path = dot_git.parent()?;
-    let own = if dot_git.is_dir() { dot_git.to_path_buf() } else { path.join(read_path(dot_git, b"gitdir: ")?) };
-    let own = own.canonicalize().ok()?;
+    let own = git_folder_of(dot_git)?;
     let shared = read_path(&own.join("commondir"), b"");
     let is_linked = shared.is_some();
     let original = read_path(&own.join("gitdir"), b"").and_then(|file| own.join(file).canonicalize().ok());
-    if original.is_some_and(|original| dot_git.canonicalize().is_ok_and(|dot_git| dot_git != original)) {
+    let is_another = |original: &PathBuf| dot_git.canonicalize().is_ok_and(|dot_git| dot_git != *original);
+    // Something else can be at the old place of a worktree that was moved.
+    if original.filter(is_another).is_some_and(|original| git_folder_of(&original).as_ref() == Some(&own)) {
         return None;
     }
     let shared = shared.map_or(Some(own.clone()), |shared| own.join(shared).canonicalize().ok())?;
@@ -81,8 +87,14 @@ fn read_checkout(dot_git: &Path) -> Option<(PathBuf, Checkout)> {
     is_git_folder(&shared).then_some((shared, checkout))
 }
 
+fn git_folder_of(dot_git: &Path) -> Option<PathBuf> {
+    let folder =
+        if dot_git.is_dir() { dot_git.to_path_buf() } else { dot_git.parent()?.join(read_path(dot_git, b"gitdir: ")?) };
+    folder.canonicalize().ok()
+}
+
 fn read_path(file: &Path, prefix: &[u8]) -> Option<PathBuf> {
-    let text = read_small_file(file)?;
+    let text = read_start(file)?;
     let path = text.strip_prefix(prefix)?;
     // A name can end in a space, so only the end of the line goes.
     let end = path.iter().rposition(|byte| !b"\r\n".contains(byte))?;

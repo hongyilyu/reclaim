@@ -7,8 +7,8 @@ use std::{
 };
 
 use crate::{
-    ledger::{Holder, Place},
-    measure::{Claims, LARGE},
+    ledger::Holder,
+    measure::{Claim, Claims, LARGE},
 };
 
 /// Every folder by the number the walk gave it. The scanned folder is number 0, and a folder has a
@@ -20,11 +20,14 @@ struct Folder {
     parent: usize,
     /// The scanned folder has its whole path here.
     name: Box<OsStr>,
-    place: Place,
-    is_kept_whole: bool,
-    /// Bytes directly in it that nothing else holds, if no part claims it.
+    /// The part that claims it.
+    part: Option<Holder>,
+    /// Bytes directly in it that nothing else holds, if no part claims it. Large files aren't in this.
     unclaimed: u64,
 }
+
+/// Bytes, and the number of the folder they count for.
+pub(crate) type FolderBytes = Vec<(usize, u64)>;
 
 /// What decides which folders get a row.
 pub(crate) struct Rule<'a> {
@@ -34,41 +37,39 @@ pub(crate) struct Rule<'a> {
 }
 
 impl Folders {
-    /// Adds a folder. Without a claim of its own it belongs to whatever the folder around it does.
+    /// Adds a folder and returns the part it belongs to. Without a claim of its own it belongs to
+    /// whatever the folder around it does.
     pub(crate) fn add(
         &mut self,
         id: usize,
         parent: Option<usize>,
         name: &OsStr,
-        claim: Option<Option<Holder>>,
-        is_kept_whole: bool,
-    ) -> Place {
-        let around = parent.map(|parent| &self.0[parent]);
-        let place = match (claim, around.map(|around| around.place)) {
-            (Some(Some(part)), _) | (None, Some(Place::Part(part))) => Place::Part(part),
-            _ => Place::Folder(id),
+        claim: Option<Claim>,
+    ) -> Option<Holder> {
+        let part = match claim {
+            Some(Claim::Part(part)) => Some(part),
+            Some(Claim::SetApart) => None,
+            None => parent.and_then(|parent| self.0[parent].part),
         };
-        let is_kept_whole = is_kept_whole || around.is_some_and(|around| around.is_kept_whole);
-        // Numbers of folders on another disk are skipped, and hold nothing.
+        // Folders arrive out of order, and those on another disk never do. An empty one holds nothing.
         while self.0.len() <= id {
-            let place = Place::Folder(self.0.len());
-            self.0.push(Folder { parent: 0, name: OsStr::new("").into(), place, is_kept_whole: false, unclaimed: 0 });
+            self.0.push(Folder { parent: 0, name: OsStr::new("").into(), part: None, unclaimed: 0 });
         }
-        self.0[id] = Folder { parent: parent.unwrap_or(0), name: name.into(), place, is_kept_whole, unclaimed: 0 };
-        place
+        self.0[id] = Folder { parent: parent.unwrap_or(0), name: name.into(), part, unclaimed: 0 };
+        part
     }
 
-    /// Whom the files directly in a folder belong to, and whether a tool made the folder.
-    pub(crate) fn place(&self, id: usize) -> (Place, bool) {
-        (self.0[id].place, self.0[id].is_kept_whole)
+    /// The part that files directly in a folder belong to.
+    pub(crate) fn part(&self, id: usize) -> Option<Holder> {
+        self.0[id].part
     }
 
     pub(crate) fn add_bytes(&mut self, id: usize, bytes: u64) {
         self.0[id].unclaimed += bytes;
     }
 
-    pub(crate) fn unclaimed(&self) -> impl Iterator<Item = (Place, u64)> {
-        self.0.iter().enumerate().map(|(id, folder)| (Place::Folder(id), folder.unclaimed))
+    pub(crate) fn unclaimed(&self) -> impl Iterator<Item = (usize, u64)> {
+        self.0.iter().map(|folder| folder.unclaimed).enumerate()
     }
 
     pub(crate) fn path(&self, id: usize) -> PathBuf {
@@ -82,40 +83,50 @@ impl Folders {
     }
 
     /// Picks the folders that get a row, in order of their paths. `shared` has the unclaimed bytes
-    /// that several places hold, each counted for one folder.
+    /// that several places hold, and `in_large_files` those of large files, each counted for one folder.
     ///
-    /// The row should have a name the user recognizes. So this starts at the scanned folder and
-    /// opens a folder that only holds what the rows are about: the home folder and those around it,
-    /// one with a part and something large, and one with two large folders.
-    pub(crate) fn choose(&self, rule: &Rule, shared: impl IntoIterator<Item = (usize, u64)>) -> Vec<(PathBuf, usize)> {
-        let mut sizes: Vec<_> = self.0.iter().map(|folder| folder.unclaimed).collect();
-        for (id, bytes) in shared {
-            sizes[id] += bytes;
-        }
+    /// The row should have a name the user recognizes. So this starts at the scanned folder, and opens
+    /// a folder that only holds what the rows are about. A folder that a tool made is never opened,
+    /// because only the tool knows the names inside.
+    pub(crate) fn choose(
+        &self,
+        rule: &Rule,
+        shared: FolderBytes,
+        in_large_files: FolderBytes,
+    ) -> Vec<(PathBuf, usize)> {
+        let mut besides_large_files: Vec<_> = self.0.iter().map(|folder| folder.unclaimed).collect();
+        shared.into_iter().for_each(|(id, bytes)| besides_large_files[id] += bytes);
+        let mut sizes = besides_large_files.clone();
+        in_large_files.into_iter().for_each(|(id, bytes)| sizes[id] += bytes);
+
         let mut large_inside: HashMap<usize, Vec<usize>> = HashMap::new();
         for id in (1..sizes.len()).rev() {
             let parent = self.0[id].parent;
             sizes[parent] += sizes[id];
+            besides_large_files[parent] += besides_large_files[id];
             if sizes[id] >= LARGE {
                 large_inside.entry(parent).or_default().push(id);
             }
         }
 
         let mut rows = Vec::new();
-        let mut candidates = if sizes.first().is_some_and(|all| *all >= LARGE) { vec![0] } else { Vec::new() };
-        while let Some(id) = candidates.pop() {
+        let mut candidates = Vec::new();
+        if sizes.first().is_some_and(|all| *all >= LARGE) {
+            candidates.push((0, false));
+        }
+        while let Some((id, is_in_tool_folder)) = candidates.pop() {
             let path = self.path(id);
             let inside = large_inside.remove(&id).unwrap_or_default();
-            let holds_a_part = rule.claims.iter().any(|(claim, part)| part.is_some() && claim.starts_with(&path));
-            let is_opened = if rule.home.starts_with(&path) || matches!(self.0[id].place, Place::Part(_)) {
-                true
-            } else if holds_a_part {
-                !inside.is_empty()
-            } else {
-                inside.len() > 1 && !rule.kept_whole.contains(&path)
-            };
-            if is_opened {
-                candidates.extend(inside);
+            let is_tool_folder = is_in_tool_folder || rule.kept_whole.contains(&path);
+            let is_part = |claim: &Claim| matches!(claim, Claim::Part(_));
+            let holds_a_part = rule.claims.iter().any(|(claimed, claim)| is_part(claim) && claimed.starts_with(&path));
+
+            let is_never_a_row = rule.home.starts_with(&path) || self.0[id].part.is_some();
+            let is_kept_whole = is_tool_folder && !holds_a_part;
+            let is_split = inside.len() >= if holds_a_part { 1 } else { 2 };
+            let is_about_large_files = besides_large_files[id] < LARGE;
+            if is_never_a_row || (!is_kept_whole && (is_split || is_about_large_files)) {
+                candidates.extend(inside.into_iter().map(|inside| (inside, is_tool_folder)));
             } else {
                 rows.push((path, id));
             }

@@ -63,10 +63,15 @@ impl Fixture {
     /// Makes files that take 1.2 GB together without being written.
     pub fn fill_large(&self, folder: &str) {
         for number in 0..2 {
-            self.write(&format!("{folder}/file-{number}"), "");
-            let file = fs::File::create(self.path(&format!("{folder}/file-{number}"))).unwrap();
-            rustix::fs::fallocate(&file, rustix::fs::FallocateFlags::empty(), 0, 600_000_000).unwrap();
+            let file = format!("{folder}/file-{number}");
+            self.write(&file, "");
+            self.allocate(&file, 600_000_000);
         }
+    }
+
+    pub fn allocate(&self, file: &str, bytes: u64) {
+        let file = fs::File::create(self.path(file)).unwrap();
+        rustix::fs::fallocate(&file, rustix::fs::FallocateFlags::empty(), 0, bytes).unwrap();
     }
 
     /// Runs Git in a folder of the fixture, and stops the test if it fails.

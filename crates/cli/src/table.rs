@@ -23,15 +23,19 @@ pub(crate) fn write(output: &mut String, scan: &Scan, with_parts: bool, selectio
     }
     for folder in &scan.large_folders {
         let names: Vec<_> = folder.units_inside.iter().map(|unit| scan.units[*unit].unit.name.as_str()).collect();
-        let inside = if names.is_empty() { String::new() } else { format!("  (inside: {})", names.join(", ")) };
+        let inside = match names.as_slice() {
+            [] => String::new(),
+            names if names.len() <= 3 => format!("  (inside: {})", names.join(", ")),
+            names => format!("  (inside: {} and {} more)", names[..3].join(", "), names.len() - 3),
+        };
         let size = sizes[folder.holder];
         let name = format!("Large folder  {}{inside}", text(&folder.path));
         rows.push((size, row(size, &frees(&[folder.holder]), &name)));
     }
-    // Something else owns all of a large file without a size, such as a cache or the file it is a copy of.
-    for file in scan.large_files.iter().filter(|file| sizes[file.holder] > 0) {
+    for file in scan.large_files_by_size(&sizes) {
+        // It can only be viewed. It can also have more names than this one, which would keep the space.
         let size = sizes[file.holder];
-        rows.push((size, row(size, &frees(&[file.holder]), &format!("Large file  {}", text(&file.path)))));
+        rows.push((size, row(size, "", &format!("Large file  {}", text(&file.path)))));
     }
     rows.sort_by_key(|(size, _)| Reverse(*size));
 
@@ -123,7 +127,7 @@ mod tests {
 
     use super::*;
 
-    /// 0 is a project's checkout, 1 its build output, 2 a cache, 3 a large folder and 4 a large file.
+    /// 0 is a project's checkout, 1 its build output, 2 a cache, 3 a large folder, and 4 to 6 large files.
     fn scan() -> Scan {
         let part = |key: &str, rank, paths: &[&str], finding| Part {
             key: key.to_owned(),
@@ -158,7 +162,9 @@ mod tests {
                 holder: 3,
                 units_inside: vec![0],
             }],
-            large_files: vec![LargeFile { path: "/home/ada/video".into(), holder: 4 }],
+            large_files: [("a-copy", 4), ("film", 5), ("video", 6)]
+                .map(|(name, holder)| LargeFile { path: format!("/home/ada/{name}").into(), holder })
+                .to_vec(),
             held: vec![
                 held(&[0], Frees::Always, 100),
                 held(&[1], Frees::Always, 200),
@@ -166,7 +172,9 @@ mod tests {
                 held(&[2], Frees::Always, 50),
                 held(&[3], Frees::Always, 2_000),
                 held(&[3], Frees::Maybe, 1_000),
-                held(&[4], Frees::Maybe, 6_000),
+                held(&[3, 4], Frees::Maybe, 1_000),
+                held(&[5], Frees::Always, 1_100),
+                held(&[6], Frees::Maybe, 4_900),
                 held(&[], Frees::Never, 700),
             ],
             unreadable: vec![Unreadable { path: "/root".into(), reason: "permission denied".to_owned() }],
@@ -180,8 +188,9 @@ mod tests {
         let scan = scan();
         write(&mut table, &scan, true, Some(scan.frees(&[1, 2]))).unwrap_or_default();
         let expected = "      Size         Clearing it frees
-    6.0 GB              up to 6.0 GB  Large file  /home/ada/video
-    3.0 GB      2.0 GB, up to 3.0 GB  Large folder  /home/ada/scratch  (inside: app)
+    4.9 GB                            Large file  /home/ada/video
+    4.0 GB      2.0 GB, up to 3.0 GB  Large folder  /home/ada/scratch  (inside: app)
+    1.1 GB                            Large file  /home/ada/film
   450.0 MB                   50.0 MB  Node  Caches
   450.0 MB                   50.0 MB      cache  (grows back)
                                             /home/ada/.npm
@@ -194,7 +203,7 @@ mod tests {
 
   700.0 MB                            Everything else
     5.0 GB                            Free space
-    4.5 GB                            Couldn't be read, on another volume, or used by the file system
+    3.5 GB                            Couldn't be read, on another volume, or used by the file system
    20.0 GB                            Size of the disk
 
 \"Clearing it frees\" is less than the size where something else holds the same files.
@@ -211,6 +220,23 @@ Warnings:
     }
 
     #[test]
+    fn a_key_selects_a_unit_a_part_or_a_large_folder() {
+        let scan = scan();
+        let find = |key| crate::find(&scan, key);
+        assert_eq!((find("Git:app"), find("Git:app#build"), find("Caches:Node")), (vec![0, 1], vec![1], vec![2]));
+        assert_eq!((find("Large folders:/home/ada/scratch"), find("Large folders:/home/ada")), (vec![3], vec![]));
+    }
+
+    #[test]
+    fn a_large_folder_names_only_some_of_what_is_inside() {
+        let mut scan = scan();
+        scan.large_folders[0].units_inside = vec![0, 1, 0, 1, 0];
+        let mut table = String::new();
+        write(&mut table, &scan, false, None).unwrap_or_default();
+        assert!(table.contains("(inside: app, Node, app and 2 more)"), "{table}");
+    }
+
+    #[test]
     fn the_json_is_sorted_and_keeps_both_numbers() {
         let json = crate::json::of(&scan(), None);
         let names: Vec<_> = json["units"].as_array().into_iter().flatten().map(|unit| &unit["name"]).collect();
@@ -218,5 +244,7 @@ Warnings:
         let folder = &json["large_folders"][0];
         assert_eq!(folder["frees"], serde_json::json!({ "at_least": 2_000_000_000_u64, "at_most": 3_000_000_000_u64 }));
         assert_eq!(folder["units_inside"][0], json["units"][1]["key"]);
+        let files: Vec<_> = json["large_files"].as_array().into_iter().flatten().map(|file| &file["path"]).collect();
+        assert_eq!(files, ["/home/ada/video", "/home/ada/film"]);
     }
 }

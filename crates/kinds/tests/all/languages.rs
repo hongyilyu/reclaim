@@ -70,6 +70,16 @@ fn a_name_alone_does_not_make_build_output() {
     assert_eq!(found.everything_else(), 1);
 }
 
+#[test]
+fn a_cache_tag_can_have_a_long_text() {
+    let fixture = Fixture::new();
+    fixture.cargo_target("app/target", 1);
+    let tag = fixture.path("app/target/CACHEDIR.TAG");
+    std::fs::write(&tag, std::fs::read_to_string(&tag).unwrap() + &"# more\n".repeat(20_000)).unwrap();
+    fixture.repository("app", OWNER);
+    assert_eq!(fixture.scan().sizes("app"), ["build:Rust:app: 1"]);
+}
+
 /// Reading a pipe would wait forever for someone to write to it.
 #[test]
 fn a_sign_that_is_not_a_file_is_ignored() {
@@ -77,7 +87,7 @@ fn a_sign_that_is_not_a_file_is_ignored() {
     for (folder, sign) in [("app/target", "CACHEDIR.TAG"), ("app/nested", ".git")] {
         fixture.fill(&format!("{folder}/file"), 1);
         let pipe = fixture.path(folder).join(sign);
-        rustix::fs::mknodat(rustix::fs::CWD, pipe, rustix::fs::FileType::Fifo, 0o600.into(), 0).unwrap();
+        assert!(std::process::Command::new("mkfifo").arg(pipe).status().unwrap().success());
     }
     fixture.write("app/requirements.txt", "");
     fixture.fill("app/.venv/pyvenv.cfg/file", 1);

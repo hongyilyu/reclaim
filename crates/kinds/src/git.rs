@@ -5,14 +5,14 @@ mod command;
 mod repository;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
 };
 
 use rayon::prelude::*;
 use reclaim_core::{Disk, Finding, Kind, Part, Rank, Unit, text};
 
-use crate::language::{cache_folders, find_build_output, is_tagged_as_cache, signs};
+use crate::language::{TOOL_SIGNS, cache_folders, find_build_output, find_tool_folders, is_tagged_as_cache, signs};
 use command::{GitError, has_commit_by, has_edits, identities, remotes};
 use repository::{Repository, find_repositories};
 
@@ -24,7 +24,7 @@ impl Kind for GitProjects {
     }
 
     fn looks_for(&self) -> Vec<&'static str> {
-        [vec![".git", "HEAD"], signs()].concat()
+        [&[".git", "HEAD"], signs().as_slice(), TOOL_SIGNS].concat()
     }
 
     fn find(&self, disk: &Disk) -> Vec<Unit> {
@@ -43,6 +43,9 @@ impl Kind for GitProjects {
             });
 
         divide_build_output(&mut projects, &others, disk);
+        // What is in no project can be a large folder, and its name is the one from outside.
+        let repositories = others.iter().flat_map(Repository::folders);
+        repositories.chain(find_tool_folders(disk)).for_each(|folder| disk.keep_whole(folder.to_path_buf()));
         projects.into_iter().map(unit).collect()
     }
 }
@@ -94,11 +97,13 @@ fn divide_build_output(projects: &mut [Repository], others: &[Repository], disk:
             places.push((checkout.path.clone(), Place::Checkout(project_at, checkout_at)));
         }
     }
-    for repository in others {
-        let folders = repository.checkouts.iter().map(|checkout| &checkout.path).chain([&repository.git_folder]);
-        places.extend(folders.map(|folder| (folder.clone(), Place::OtherRepository)));
-    }
-    places.extend(find_build_output(disk).into_iter().map(|(folder, language)| (folder, Place::BuildOutput(language))));
+    let others_folders = others.iter().flat_map(Repository::folders);
+    places.extend(others_folders.map(|folder| (folder.to_path_buf(), Place::OtherRepository)));
+    // A repository is never build output, whatever its folder is called.
+    let repositories: HashSet<_> =
+        projects.iter().chain(others).flat_map(Repository::folders).map(Path::to_path_buf).collect();
+    let build_output = find_build_output(disk).into_iter().filter(|(folder, _)| !repositories.contains(folder));
+    places.extend(build_output.map(|(folder, language)| (folder, Place::BuildOutput(language))));
     // This puts a folder before everything inside it.
     places.sort_by(|a, b| a.0.cmp(&b.0));
 

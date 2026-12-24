@@ -3,8 +3,8 @@
 use std::{
     collections::{HashMap, HashSet},
     fs::{self, Metadata},
-    io,
-    os::unix::fs::MetadataExt,
+    io::{self, Read},
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError, mpsc::RecvTimeoutError},
     time::Duration,
@@ -64,13 +64,20 @@ impl Tree {
     }
 }
 
-/// Reads a small file, such as one that marks a folder. Returns nothing for anything else, because
-/// reading a pipe never ends, and reading a file that is only in iCloud downloads it.
+/// Reads the first 64 KiB of a file, such as one that marks a folder. Returns nothing for anything
+/// else, because reading a pipe never ends, and reading a file that is only in iCloud downloads it.
 #[must_use]
-pub fn read_small_file(path: &Path) -> Option<Vec<u8>> {
-    let metadata = fs::metadata(path).ok()?;
-    let is_small_file = metadata.is_file() && metadata.len() <= 64 * 1024 && !is_online_only(&metadata);
-    if is_small_file { fs::read(path).ok() } else { None }
+pub fn read_start(path: &Path) -> Option<Vec<u8>> {
+    // Opening a pipe would wait too.
+    let flags = rustix::fs::OFlags::NONBLOCK.bits() as i32;
+    let file = fs::OpenOptions::new().read(true).custom_flags(flags).open(path).ok()?;
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || is_online_only(&metadata) {
+        return None;
+    }
+    let mut start = Vec::new();
+    file.take(64 * 1024).read_to_end(&mut start).ok()?;
+    Some(start)
 }
 
 /// Reading something in iCloud that isn't on this Mac can download it.
@@ -175,15 +182,16 @@ mod tests {
     }
 
     #[test]
-    fn only_small_files_are_read() {
+    fn only_the_start_of_a_file_is_read() {
         let folder = tempfile::tempdir().unwrap();
         let path = |name: &str| folder.path().join(name);
         fs::write(path("small"), "text").unwrap();
         fs::write(path("large"), vec![7; 1 << 20]).unwrap();
-        rustix::fs::mknodat(rustix::fs::CWD, path("pipe"), rustix::fs::FileType::Fifo, 0o600.into(), 0).unwrap();
-        assert_eq!(read_small_file(&path("small")).as_deref(), Some(&b"text"[..]));
-        for name in ["large", "pipe", "missing", "."] {
-            assert_eq!(read_small_file(&path(name)), None, "{name}");
+        assert!(std::process::Command::new("mkfifo").arg(path("pipe")).status().unwrap().success());
+        assert_eq!(read_start(&path("small")).as_deref(), Some(&b"text"[..]));
+        assert_eq!(read_start(&path("large")).map(|start| start.len()), Some(64 * 1024));
+        for name in ["pipe", "missing", "."] {
+            assert_eq!(read_start(&path(name)), None, "{name}");
         }
     }
 }

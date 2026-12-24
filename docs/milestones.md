@@ -23,11 +23,11 @@ The shared core, and the interface every kind implements. It comes with two real
 - **1e.** Adding a kind means one new file and one line that registers it. A test kind in the test suite proves it. It is shaped like an application, with folders in three places, another kind's folder inside one of them, and a part without a folder.
 - **1f.** The interface has a place for actions that return steps (25), even though none exist yet.
 - **1g.** Scanning changes nothing on disk (trap 20), and the traps about sizes have tests.
-- **1h.** A large folder has a name the user recognizes (45). The home folder and those around it are never a row, and neither is a folder that holds projects and a large folder beside them. Tests cover a single large subfolder, two large subfolders, a tagged folder, a worktree inside, and bytes shared with a project.
+- **1h.** A large folder has a name the user recognizes (45). The home folder and those around it are never a row, and neither is a folder that holds projects and a large folder beside them. Tests cover a single large subfolder, two large subfolders, a tagged folder, a worktree inside, a large file inside, and bytes shared with a project.
 
 Unchecked, because it needs a Mac or a disk this machine doesn't have:
 
-- Everything on macOS. The code and its tests are only type-checked for it: clones, the system and data volume as one disk, and leaving iCloud folders alone.
+- Everything on macOS. The code and its tests are only type-checked for it: clones, the system and data volume as one disk, and leaving iCloud folders alone. Git opens files itself, so a repository in iCloud is a case of its own.
 - On macOS only full clones can be matched. A clone that was partly rewritten is counted in full, and what it frees is "up to". The row for the remainder includes the other volumes of the disk.
 - Subvolumes on btrfs. A scan covers the subvolume with the home folder, and the others are in the remainder.
 

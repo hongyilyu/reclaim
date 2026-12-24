@@ -84,13 +84,16 @@ fn a_selection_is_answered_as_a_whole() {
     assert_eq!(frees(&["Package caches:Node"]), 1);
 }
 
-/// A project called `app#history` is not the history of `app`.
+/// A project called `app#history` is not the history of `app`, and a name with a new line is not one
+/// that has the text for it.
 #[test]
 fn a_key_means_one_thing() {
     let home = home();
     fs::rename(home.path().join("app/.git"), home.path().join("app/repo")).unwrap();
     fs::rename(home.path().join("app"), home.path().join("one")).unwrap();
-    make_git_folder(&home.path().join("one/repo#history"));
+    for name in ["repo#history", "repo\n", "repo\\u{a}", "repo%23history"] {
+        make_git_folder(&home.path().join("one").join(name));
+    }
     let scan = json(home.path(), &[]);
     let units = scan["units"].as_array().unwrap();
     let keys = units.iter().flat_map(|unit| {
@@ -100,7 +103,7 @@ fn a_key_means_one_thing() {
     let all = keys.len();
     keys.sort();
     keys.dedup();
-    assert_eq!((all, keys.iter().filter(|key| key.contains("repo")).count()), (keys.len(), 4), "{keys:?}");
+    assert_eq!((all, keys.iter().filter(|key| key.contains("repo")).count()), (keys.len(), 10), "{keys:?}");
 }
 
 #[test]

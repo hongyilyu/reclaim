@@ -37,7 +37,7 @@ pub(crate) enum Place {
     Part(Holder),
     /// The folder it is in, which no part claims, by its number in [`crate::folders::Folders`].
     Folder(usize),
-    /// Itself, because it is large, numbered as the walk found them.
+    /// The file itself, because it is large and may get a row, numbered as the walk found them.
     LargeFile(usize),
 }
 

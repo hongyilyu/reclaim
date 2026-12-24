@@ -168,6 +168,8 @@ fn a_copied_worktree_is_not_part_of_the_project_and_a_moved_one_is() {
     fixture.fill("copy/file", 4);
     fs::copy(fixture.path("kept/.git"), fixture.path("copy/.git")).unwrap();
     fs::rename(fixture.path("moved"), fixture.path("elsewhere")).unwrap();
+    // The old place can have something else now.
+    fixture.repository("moved", OWNER);
 
     let found = fixture.scan();
     assert_eq!(found.sizes("app"), ["worktree:elsewhere: 2", "worktree:kept: 1"]);
@@ -175,15 +177,20 @@ fn a_copied_worktree_is_not_part_of_the_project_and_a_moved_one_is() {
 }
 
 #[test]
-fn a_worktree_called_like_build_output_is_not_build_output() {
+fn a_repository_called_like_build_output_is_not_build_output() {
     let fixture = Fixture::new();
     fixture.repository("app", OWNER);
     fixture.write("app/package.json", "{}");
     fixture.git("app", &["worktree", "add", "--quiet", "-b", "side", "node_modules"]);
     fixture.fill("app/node_modules/file", 1);
+    fixture.write("app/packages/one/package.json", "{}");
+    fixture.git("app", &["clone", "--quiet", "--bare", ".", "packages/one/node_modules"]);
+    fixture.fill("app/packages/one/node_modules/objects/pack/pack", 2);
+
     let found = fixture.scan();
     assert_eq!(found.sizes("app"), ["worktree:app/node_modules: 1"]);
     assert_eq!(found.part("app", "worktree:app/node_modules").finding, None);
+    assert_eq!(found.sizes("app/packages/one/node_modules"), ["history: 2"]);
 }
 
 #[test]
@@ -210,8 +217,11 @@ fn the_key_of_a_project_does_not_depend_on_what_is_scanned() {
 #[test]
 fn what_a_program_or_a_build_left_is_a_large_folder() {
     let fixture = Fixture::on_disk();
-    fixture.repository("home/.program/plugins/one", STRANGER);
-    fixture.fill_large("home/.program/plugins/one/assets");
+    for name in ["one", "two"] {
+        fixture.repository(&format!("home/.plugins/{name}"), STRANGER);
+        fixture.fill_large(&format!("home/.plugins/{name}/assets"));
+        fixture.fill_large(&format!("home/.plugins/{name}/models"));
+    }
     // Cargo's output without a cache tag, beside notes in the same folder.
     fixture.write("home/scratch/2026-01-05-photo-import/notes", "");
     for profile in ["debug", "release"] {
@@ -223,11 +233,31 @@ fn what_a_program_or_a_build_left_is_a_large_folder() {
         fixture.fill_large(&format!("home/scratch/2026-02-11-parser/{profile}/deps"));
     }
 
+    // Mostly one large library with a name that only Python knows.
+    fixture.write("home/scratch/2026-03-02-model/environment/pyvenv.cfg", "");
+    fixture.write("home/scratch/2026-03-02-model/environment/lib/library", "");
+    fixture.allocate("home/scratch/2026-03-02-model/environment/lib/library", 1_100_000_000);
+    // A folder called like a sign isn't one, and neither is a tag without the text for it.
+    fixture.write("home/scratch/2026-04-09-notes/.rustc_info.json/file", "");
+    fixture.write("home/scratch/2026-04-09-notes/CACHEDIR.TAG", "something else");
+    for name in ["one", "two"] {
+        fixture.fill_large(&format!("home/scratch/2026-04-09-notes/{name}"));
+    }
+
     let found = fixture.scan();
     assert_eq!(found.scan.units, []);
+    assert_eq!(found.scan.large_files, []);
     assert_eq!(
         found.large_folders(),
-        ["home/.program", "home/scratch/2026-01-05-photo-import", "home/scratch/2026-02-11-parser"]
+        [
+            "home/.plugins/one",
+            "home/.plugins/two",
+            "home/scratch/2026-01-05-photo-import",
+            "home/scratch/2026-02-11-parser",
+            "home/scratch/2026-03-02-model/environment",
+            "home/scratch/2026-04-09-notes/one",
+            "home/scratch/2026-04-09-notes/two",
+        ]
     );
 }
 

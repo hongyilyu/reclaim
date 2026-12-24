@@ -40,8 +40,8 @@ fn git<S: AsRef<OsStr>>(
     // Reading must not write the index.
     command.env("GIT_OPTIONAL_LOCKS", "0");
     // It must not download what a partial clone left out either. Git before 2.45 ignores the first of
-    // these and tries, and then may not use any protocol.
-    command.env("GIT_NO_LAZY_FETCH", "1").env("GIT_ALLOW_PROTOCOL", "none");
+    // these and tries, and then it finds no protocol in the list of those it may use.
+    command.env("GIT_NO_LAZY_FETCH", "1").env("GIT_ALLOW_PROTOCOL", "");
     command.env("GIT_CONFIG_COUNT", settings.len().to_string());
     for (at, (key, value)) in settings.iter().enumerate() {
         command.env(format!("GIT_CONFIG_KEY_{at}"), key).env(format!("GIT_CONFIG_VALUE_{at}"), value);

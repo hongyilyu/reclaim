@@ -389,6 +389,16 @@ fn the_home_folder_and_those_around_it_are_never_a_row() {
     assert!(scan.everything_else() >= 1_200_000_000);
 }
 
+fn gigabytes(bytes: u64) -> f64 {
+    (bytes as f64 / 1e8).round() / 10.0
+}
+
+/// The large files, relative to `root`.
+fn large_files(root: &Path, scan: &Scan) -> Vec<PathBuf> {
+    let root = root.canonicalize().unwrap();
+    scan.large_files.iter().map(|file| file.path.strip_prefix(&root).unwrap().to_path_buf()).collect()
+}
+
 #[test]
 fn a_folder_that_a_tool_made_is_one_row() {
     let root = folder();
@@ -397,13 +407,77 @@ fn a_folder_that_a_tool_made_is_one_row() {
     fill(&output.join("debug/deps"), 1200);
     fill(&output.join("release/deps"), 1200);
     allocate(&output.join("release/library"), 1000);
-    let (scan, paths) = large_folders(root, &Claims { kept_whole: vec![output.clone()], ..Claims::default() });
+    symlink(&output, root.join("link")).unwrap();
+    let (scan, paths) = large_folders(root, &Claims { kept_whole: vec![root.join("link")], ..Claims::default() });
     assert_eq!(paths, [Path::new("home/output")]);
-    assert_eq!(scan.large_files, []);
+    assert_eq!((gigabytes(scan.sizes()[0]), scan.large_files.len()), (3.4, 0));
+
+    let (_, paths) = large_folders(root, &Claims::default());
+    assert_eq!(paths, [Path::new("home/output/debug"), Path::new("home/output/release")]);
+}
+
+/// The project makes the scan look inside, and what it finds there still has names only a tool knows.
+#[test]
+fn a_folder_that_a_tool_made_is_opened_only_as_far_as_a_part_needs() {
+    let root = folder();
+    let root = root.path();
+    let output = root.join("home/output");
+    for folder in ["debug/deps", "debug/incremental", "release/deps"] {
+        fill(&output.join(folder), 1200);
+    }
+    allocate(&output.join("dump"), 1500);
+    fill(&output.join("project"), 100);
+    let kind = Claims {
+        parts: vec![("project", Rank::Project, vec![output.join("project")])],
+        kept_whole: vec![output],
+        ..Claims::default()
+    };
+    let (scan, paths) = large_folders(root, &kind);
+    assert_eq!(paths, [Path::new("home/output/debug"), Path::new("home/output/release")]);
+    assert_eq!(large_files(root, &scan), [Path::new("home/output/dump")]);
+}
+
+#[test]
+fn a_large_file_counts_for_the_large_folder_it_is_in() {
+    let root = folder();
+    let root = root.path();
+    let scratch = root.join("home/scratch");
+    fill(&scratch.join("2026-01-05-photo-import/raw"), 1200);
+    allocate(&scratch.join("2026-01-05-photo-import/archive"), 1500);
+    // Less than 1 GB besides the file, so there the file is what matters.
+    fill(&scratch.join("2026-02-11-video/clips"), 300);
+    allocate(&scratch.join("2026-02-11-video/film"), 1300);
 
     let (scan, paths) = large_folders(root, &Claims::default());
-    assert_eq!(paths, [Path::new("home/output/debug"), Path::new("home/output/release")]);
-    assert_eq!(scan.large_files.len(), 1);
+    assert_eq!(paths, [Path::new("home/scratch/2026-01-05-photo-import")]);
+    assert_eq!(large_files(root, &scan), [Path::new("home/scratch/2026-02-11-video/film")]);
+    assert_eq!(scan.sizes().into_iter().map(gigabytes).collect::<Vec<_>>(), [2.7, 1.3]);
+    assert_eq!(scan.frees(&[0]), exactly(scan.sizes()[0]));
+}
+
+#[test]
+fn a_folder_of_large_files_shows_the_files() {
+    let root = folder();
+    let root = root.path();
+    fs::create_dir_all(root.join("home/media/films")).unwrap();
+    for name in ["one", "two"] {
+        allocate(&root.join("home/media/films").join(name), 1000);
+    }
+    let (scan, paths) = large_folders(root, &Claims::default());
+    assert_eq!(paths, [""; 0].map(PathBuf::from));
+    assert_eq!(large_files(root, &scan), [Path::new("home/media/films/one"), Path::new("home/media/films/two")]);
+}
+
+#[test]
+fn a_large_file_with_a_name_outside_the_folder_is_not_freed_with_it() {
+    let root = folder();
+    let root = root.path();
+    fill(&root.join("home/scratch"), 1200);
+    allocate(&root.join("home/scratch/film"), 1000);
+    fs::hard_link(root.join("home/scratch/film"), root.join("home/film")).unwrap();
+    let (scan, paths) = large_folders(root, &Claims::default());
+    assert_eq!(paths, [Path::new("home/scratch")]);
+    assert_eq!((gigabytes(scan.sizes()[0]), gigabytes(scan.frees(&[0]).at_most)), (2.2, 1.2));
 }
 
 #[test]
@@ -490,7 +564,9 @@ fn clones_of_a_large_file_have_the_same_owner_in_every_scan() {
     let root = folder();
     let root = root.path();
     // Clones share nothing unless something was written.
-    write(&root.join("e"), 1_000_000_000);
+    let mut file = File::create(root.join("e")).unwrap();
+    let block = vec![7; 10_000_000];
+    (0..100).for_each(|_| file.write_all(&block).unwrap());
     for name in ["d", "c", "b", "a"] {
         clone(&root.join("e"), &root.join(name));
     }

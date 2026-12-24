@@ -1,4 +1,5 @@
 use std::{
+    cmp::Reverse,
     collections::{HashMap, HashSet},
     ops::Range,
     path::{Path, PathBuf},
@@ -7,7 +8,7 @@ use std::{
 
 use crate::{
     Disk, Error, Frees, Held, Holder, Kind, Progress, Rank, Unit, Warning,
-    measure::{Claims, Plan, measure},
+    measure::{Claim, Claims, Plan, measure},
     text,
     walk::{Tree, find_names},
 };
@@ -35,9 +36,9 @@ pub struct Scan {
     pub space: Space,
     /// Every unit found, by kind and then by key.
     pub units: Vec<FoundUnit>,
-    /// Folders with 1 GB or more that nothing else owns, by path.
+    /// Folders with 1 GB or more that no part claims, by path.
     pub large_folders: Vec<LargeFolder>,
-    /// Files of 1 GB or more that no part claims, by path.
+    /// Files of 1 GB or more that no part claims and that are in no large folder, by path.
     pub large_files: Vec<LargeFile>,
     /// Who holds which bytes. This is the source of every size.
     pub held: Vec<Held>,
@@ -72,8 +73,8 @@ impl FoundUnit {
     }
 }
 
-/// A folder that no part claims and that is large. It owns what nothing else does: a project inside
-/// it isn't part of it, and neither is a large file.
+/// A folder that no part claims and that is large. It owns everything in it that nothing else does. A
+/// project inside it isn't part of it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LargeFolder {
     /// Identifies it, and stays the same between scans.
@@ -145,6 +146,15 @@ impl Scan {
         self.held.iter().filter(|held| held.holders.is_empty()).map(|held| held.bytes).sum()
     }
 
+    /// The large files that own something, the largest first. Any other is a copy of something that is
+    /// counted elsewhere. `sizes` comes from [`Scan::sizes`].
+    #[must_use]
+    pub fn large_files_by_size(&self, sizes: &[u64]) -> Vec<&LargeFile> {
+        let mut files: Vec<_> = self.large_files.iter().filter(|file| sizes[file.holder] > 0).collect();
+        files.sort_by_key(|file| Reverse(sizes[file.holder]));
+        files
+    }
+
     /// The rest of the disk: what couldn't be read, what the file system uses itself, and whatever
     /// is outside the scanned folder.
     #[must_use]
@@ -210,6 +220,7 @@ pub fn scan(kinds: &[&dyn Kind], options: &Options, progress: &Arc<Progress>) ->
 
     let set_apart = disk.set_apart.into_inner().unwrap_or_else(PoisonError::into_inner);
     let kept_whole = disk.kept_whole.into_inner().unwrap_or_else(PoisonError::into_inner);
+    let kept_whole = kept_whole.iter().filter_map(|folder| folder.canonicalize().ok()).collect();
     let (units, claims) = claim(found, set_apart, &tree.root);
     let parts = units.last().map_or(0, |unit| unit.holders().end);
     let plan = Plan { home: disk.home, claims, parts, kept_whole, threads: options.threads };
@@ -286,12 +297,12 @@ fn claim(mut units: Vec<FoundUnit>, set_apart: Vec<PathBuf>, root: &Path) -> (Ve
     }
     units.retain(|unit| unit.unit.parts.iter().any(|part| !part.paths.is_empty()));
 
-    let mut claims: Claims = set_apart.iter().filter_map(on_scanned_disk).map(|path| (path, None)).collect();
+    let mut claims: Claims = set_apart.iter().filter_map(on_scanned_disk).map(|path| (path, Claim::SetApart)).collect();
     let mut next = 0;
     for unit in &mut units {
         unit.first = next;
         for part in &unit.unit.parts {
-            claims.extend(part.paths.iter().map(|path| (path.clone(), Some(next))));
+            claims.extend(part.paths.iter().map(|path| (path.clone(), Claim::Part(next))));
             next += 1;
         }
     }

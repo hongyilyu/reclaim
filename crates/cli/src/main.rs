@@ -107,23 +107,30 @@ fn scan_with_progress(options: &Options) -> Result<Scan> {
 /// Stands for a kind in the keys of large folders.
 const LARGE_FOLDERS: &str = "Large folders";
 
-/// A key that is unique in a whole scan. A part's key follows its unit's after a `#`, and so a `#` in
-/// the unit's own key is doubled.
+/// The key of a unit, or of a large folder, that is unique in a whole scan.
 fn key(kind: &str, unit: &str) -> String {
-    format!("{kind}:{}", unit.replace('#', "##"))
+    format!("{kind}:{}", escape(unit))
+}
+
+/// The key of a part that is unique in a whole scan.
+fn part_key(kind: &str, unit: &str, part: &str) -> String {
+    format!("{}#{}", key(kind, unit), escape(part))
+}
+
+/// Keeps `#` for what stands between a unit and its part.
+fn escape(key: &str) -> String {
+    key.replace('%', "%25").replace('#', "%23")
 }
 
 /// The numbers of everything with this key. Empty if there is nothing.
 fn find(scan: &Scan, wanted: &str) -> Vec<Holder> {
     for found in &scan.units {
-        let unit = key(&found.kind, &found.unit.key);
-        if unit == wanted {
+        if key(&found.kind, &found.unit.key) == wanted {
             return found.holders().collect();
         }
-        for (holder, part) in found.holders().zip(&found.unit.parts) {
-            if format!("{unit}#{}", part.key) == wanted {
-                return vec![holder];
-            }
+        let mut parts = found.holders().zip(&found.unit.parts);
+        if let Some((holder, _)) = parts.find(|(_, part)| part_key(&found.kind, &found.unit.key, &part.key) == wanted) {
+            return vec![holder];
         }
     }
     let folder = scan.large_folders.iter().find(|folder| key(LARGE_FOLDERS, &folder.key) == wanted);

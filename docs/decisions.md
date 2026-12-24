@@ -22,7 +22,7 @@ Made in the design discussion of 2026-12-24. **Owner** means the project's owner
 | 9 | Bubbles are sized accurately at the level you are on. What is inside them is only hinted at, because packed circles always look bigger than their contents. | Default |
 | 10 | Free space gets its own bubble with its number. Small scattered files share one "everything else" bubble. | Default |
 | 34 | The scan covers the whole disk that holds the home folder. Space the app can't read, or that the file system uses itself, is shown as its own row, so the parts still add up. | Default |
-| 35 | A large single file is one of 1 GB or more. A large folder has 1 GB or more that nothing else owns. | Default |
+| 35 | A large single file is one of 1 GB or more. A large folder has 1 GB or more that nothing else owns, without counting large files. A large file inside a large folder counts for the folder and has no row of its own. | Default |
 
 ## What belongs to what
 
@@ -45,7 +45,7 @@ Made in the design discussion of 2026-12-24. **Owner** means the project's owner
 | 42 | Build output needs proof besides its name: Cargo's own cache tag, a `package.json` next to `node_modules`, `.next` or `.turbo`, or a file next to a Python environment that lists what to install. | Default |
 | 43 | Package caches are looked for where the tools put them by default, and so are the user's Git settings. A cache that a setting moved isn't recognized. | Default |
 | 44 | On Linux, an application is a program with a desktop entry, or one in the user's own `bin` folder or run as a user service, when it has data folders of its own. | Default |
-| 45 | A large folder is shown under a name the user recognizes. Starting at the scanned folder, a folder is opened when it is the home folder or one around it, when it holds a unit's part and a large folder, or when it holds two large folders. Otherwise it is the row. A folder that a build tool made is never opened, unless it holds a unit's part. | Default |
+| 45 | A large folder is shown under a name the user recognizes. The scan starts at the scanned folder and opens a folder when it is the home folder or one around it, when it holds a unit's part and something large, when it holds two large folders, or when only large files make it large. Otherwise it is the row. A folder is never opened when only a tool knows the names inside, unless it holds a unit's part. Those are folders that a build tool made, Python environments, and repositories that are no project. | Default |
 
 ## Extending it
 
@@ -81,8 +81,8 @@ trait Kind: Sync {
 1. **A kind claims folders and never reports a size.** A `Part` lists the folders it claims. It can also claim a single file, such as a program, or nothing, as a branch does.
 2. **The deepest claim around a file wins.** This is how a worktree inside another program's folder counts under its project.
 3. **When two parts claim the same folder, the first by `Rank` gets it** and the other is left out. `Rank` is the order in decision 30. A kind that fits none of its values adds one.
-4. **A kind can set a folder apart.** What is around it no longer owns it. It can also keep a folder whole, which says that a tool made it (45).
-5. **What no part claims becomes large folders, large files and everything else.** The core finds these after the walk, by the rule in 45.
+4. **A kind can set a folder apart.** What is around it no longer owns it. It can also keep a folder whole, which says that only a tool knows the names inside (45).
+5. **What no part claims becomes large folders, large files and everything else.** The core finds these after the walk, by the rules in 35 and 45. A large folder owns everything in it that no part does.
 6. **Everything that can own bytes is a holder with a number**: parts, then large folders, then large files. Sizes come from one table, which says which holders have which bytes together. The first of them by `Rank` and then by number owns those bytes. Milestone 3 has to save this table, because freed space can't be worked out from sizes.
 7. **Clearing a selection frees the bytes that only the selection holds.** It is always asked for the whole selection, and it has two numbers, what is certain and what is possible (38).
 8. **Keys stay the same between scans.** A unit's key is unique in its kind, a part's key in its unit, and a large folder's key among large folders. A Git project's key is its Git folder, because that is the same for every checkout.

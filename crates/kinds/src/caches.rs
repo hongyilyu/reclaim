@@ -2,7 +2,7 @@
 
 use reclaim_core::{Disk, Finding, Kind, Part, Rank, Unit};
 
-use crate::language::{LANGUAGES, Language, TOOL_SIGNS, find_tool_folders};
+use crate::language::{LANGUAGES, Language};
 
 pub(crate) struct PackageCaches;
 
@@ -11,13 +11,7 @@ impl Kind for PackageCaches {
         "Package caches"
     }
 
-    fn looks_for(&self) -> Vec<&'static str> {
-        TOOL_SIGNS.to_vec()
-    }
-
     fn find(&self, disk: &Disk) -> Vec<Unit> {
-        find_tool_folders(disk).for_each(|folder| disk.keep_whole(folder));
-
         let unit = |language: &Language| Unit {
             key: language.name.to_owned(),
             name: language.name.to_owned(),
