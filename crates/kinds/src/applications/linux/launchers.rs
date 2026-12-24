@@ -18,6 +18,19 @@ const EXTENSIONS: [&str; 3] = ["desktop", "service", "socket"];
 const PREFIXES: [char; 6] = ['-', '@', ':', '+', '!', '|'];
 /// What is between two words or paths in a command.
 const SEPARATORS: [char; 12] = [' ', ';', '&', '|', '<', '>', '(', ')', '`', ',', '=', ':'];
+/// What names a program, or gives it a file or folder, apart from the keys that end in `Directory` or `Paths`.
+const NAMING: [&str; 10] = [
+    "Name",
+    "Description",
+    "StartupWMClass",
+    "BusName",
+    "SyslogIdentifier",
+    "Environment",
+    "EnvironmentFile",
+    "LoadCredential",
+    "StandardOutput",
+    "StandardError",
+];
 /// How a command writes the home folder.
 const HOME: [&str; 4] = ["%h", "~", "$HOME", "${HOME}"];
 
@@ -30,7 +43,7 @@ pub struct Launcher {
     pub class: Option<String>,
     /// All commands, also those in its menu, and those that run before or after.
     pub commands: Vec<Command>,
-    /// What else can name the program: its id, its titles, and folders and settings that it gets.
+    /// What else can name the program: its id, and what [`NAMING`] says.
     others: Vec<String>,
     starts_something: bool,
 }
@@ -43,6 +56,8 @@ pub struct Command {
     arguments: Vec<String>,
     /// Whether it sets something for the program first.
     has_settings: bool,
+    /// Whether a name alone can be any program with it. A service has folders of its own for that.
+    pub looks_for_names: bool,
     /// Every word, also those inside of what a shell gets to read.
     words: Vec<String>,
     /// The words and the command itself to look for names in, without quotes and web addresses. In `C:\notes`,
@@ -50,9 +65,13 @@ pub struct Command {
     texts: [String; 2],
 }
 
-/// Who splits a text into words. All of them know quotes, and a `\` before a character that means itself.
+/// Who reads a value or a text. All of them but the first know quotes, and a `\` before a character that means
+/// itself.
 #[derive(Clone, Copy, PartialEq)]
 enum Reader {
+    /// The desktop, for a value that is one path.
+    Path,
+    /// The desktop and D-Bus.
     Desktop,
     /// It also has signs such as `\x20` for a space, and reads them between all quotes.
     Systemd,
@@ -119,9 +138,17 @@ impl Launcher {
                 continue;
             }
             if key.starts_with("Exec") || key == "TryExec" {
-                mains.extend((is_main_group && key == main_key).then_some(launcher.commands.len()));
-                let command = if is_entry { value } else { value.trim_start_matches(PREFIXES) };
-                launcher.commands.push(Command::new(command, is_entry));
+                let reader = match key {
+                    "TryExec" => Reader::Path,
+                    // D-Bus reads its services like the desktop reads an entry.
+                    _ if is_entry || group == "[D-BUS Service]" => Reader::Desktop,
+                    _ => Reader::Systemd,
+                };
+                let commands = if reader == Reader::Systemd { commands_of_service(value) } else { vec![value] };
+                for command in commands {
+                    mains.extend((is_main_group && key == main_key).then_some(launcher.commands.len()));
+                    launcher.commands.push(Command::new(command, reader));
+                }
                 launcher.starts_something = true;
                 continue;
             }
@@ -131,8 +158,8 @@ impl Launcher {
             if is_main_group && key == "StartupWMClass" {
                 launcher.class.get_or_insert_with(|| value.to_owned());
             }
-            let names_it = ["Name", "Description", "StartupWMClass", "Environment", "EnvironmentFile"].contains(&key);
-            if names_it || key.ends_with("Directory") || is_entry && key == "Path" {
+            let names_it = NAMING.contains(&key) || key.ends_with("Directory") || key.ends_with("Paths");
+            if names_it || is_entry && key == "Path" {
                 launcher.others.push(value.to_owned());
             }
         }
@@ -168,14 +195,12 @@ fn lines(text: &str, is_entry: bool) -> Vec<String> {
 }
 
 impl Command {
-    fn new(command: &str, is_entry: bool) -> Self {
-        // An entry has signs in all of its values, which go before anything else reads them. Not everyone who
-        // writes a file by hand knows which reader it gets, so the words of the other one count too.
-        let in_entry = split(&without_signs(command), Reader::Desktop);
-        let in_service = split(command, Reader::Systemd);
+    fn new(command: &str, reader: Reader) -> Self {
+        let mut arguments = VecDeque::from(reader.read(command));
+        // Not everyone who writes a file by hand knows which reader it gets, so the words of the other one count too.
+        let other = if reader == Reader::Systemd { Reader::Desktop } else { Reader::Systemd };
         let mut words = Vec::new();
-        in_entry.iter().chain(&in_service).for_each(|word| add_words(word, 0, &mut words));
-        let mut arguments = VecDeque::from(if is_entry { in_entry } else { in_service });
+        arguments.iter().chain(&other.read(command)).for_each(|word| add_words(word, &mut words));
         let mut program = arguments.pop_front().unwrap_or_default();
         // This only sets something for a program, and starts it as without that. With an option or a `PATH` of
         // its own, it can start another one, and then the next word isn't a program.
@@ -186,7 +211,8 @@ impl Command {
             has_settings |= is_env;
         }
         let texts = [&words.join(" "), command].map(without_quotes_and_addresses);
-        Self { is_main: false, program, arguments: arguments.into(), has_settings, texts, words }
+        let looks_for_names = reader != Reader::Systemd;
+        Self { is_main: false, program, arguments: arguments.into(), has_settings, looks_for_names, texts, words }
     }
 
     /// Whether the program gets nothing but options without a value, and what the user opens. Anything else
@@ -212,27 +238,26 @@ impl Command {
         })
     }
 
-    /// Whether it is two commands, which only a service can write like this.
-    pub fn has_two(&self) -> bool {
-        self.arguments.iter().any(|argument| argument == ";")
-    }
-
     /// Everything from a place where a path starts to the end of its word, as `/a:/b` and `/b` in `-I/a:/b`.
     pub fn paths(&self) -> impl Iterator<Item = &str> {
-        self.words.iter().flat_map(|word| {
-            let is_part = |character: char| character.is_alphanumeric() || "._-/~".contains(character);
-            let others = word.char_indices().filter(move |(_, character)| !is_part(*character));
-            let starts = [0].into_iter().chain(others.map(|(index, other)| index + other.len_utf8()));
-            let paths = starts.map(|start| &word[start..]).flat_map(|text| {
-                // An option can be right before its path, as in `-e/bin/sh` or `-e%h/start`.
-                let option = text.strip_prefix('-').into_iter();
-                let in_option =
-                    option.flat_map(|text| [text.find('/'), text.find(['%', '$'])].map(|at| at.map(|at| &text[at..])));
-                [Some(text)].into_iter().chain(in_option).flatten()
-            });
-            paths.filter(|path| path.starts_with('/') || without_home(path).is_some())
-        })
+        let paths = self.words.iter().flat_map(|word| starts_of_paths(word).into_iter().map(|start| &word[start..]));
+        paths.filter(|path| path.starts_with('/') || without_home(path).is_some())
     }
+}
+
+fn starts_of_paths(word: &str) -> Vec<usize> {
+    let others = word.match_indices(|character| !is_in_path(character)).map(|(start, other)| start + other.len());
+    let mut starts: Vec<_> = [0].into_iter().chain(others).collect();
+    // An option can be right before its path, as in `-e/bin/sh` or `-e%h/start`.
+    for start in starts.clone().into_iter().filter(|start| word[*start..].starts_with('-')) {
+        starts.extend(['/', '%', '$'].iter().filter_map(|sign| Some(start + word[start..].find(*sign)?)));
+    }
+    starts
+}
+
+/// Whether a character is only a part of a path. Any other can be one too, or be where the path is over.
+pub fn is_in_path(character: char) -> bool {
+    character.is_alphanumeric() || "._-/~".contains(character)
 }
 
 /// What is after the home folder, if a text starts with it.
@@ -244,49 +269,89 @@ fn is_quote(character: char) -> bool {
     ['"', '\'', '\\'].contains(&character)
 }
 
-/// Adds a word, and what is in it if a shell gets to read it, as after `sh -c`. That can have such a word again.
-fn add_words(word: &str, depth: usize, words: &mut Vec<String>) {
+/// The commands in one value. For a service, a `;` between two spaces ends one, unless it is in quotes.
+fn commands_of_service(value: &str) -> Vec<&str> {
+    let (mut commands, mut start) = (Vec::new(), 0);
+    for (end, _) in value.match_indices(';') {
+        let [before, after] = [&value[start..end], &value[end + 1..]];
+        let is_alone = before.ends_with([' ', '\t']) && (after.is_empty() || after.starts_with([' ', '\t']));
+        if is_alone && words(before, Reader::Systemd).1 {
+            commands.push(before);
+            start = end + 1;
+        }
+    }
+    commands.push(&value[start..]);
+    let commands = commands.into_iter().map(|command| command.trim().trim_start_matches(PREFIXES));
+    commands.filter(|command| !command.is_empty()).collect()
+}
+
+/// Adds a word, and what is in it if a shell gets to read it, as after `sh -c`. That can start another shell.
+fn add_words(word: &str, words: &mut Vec<String>) {
     // With this, the home folder has only characters that a path can have.
     words.push(word.replace("${HOME}", "$HOME"));
-    if depth < 3 && word.contains(|character| is_quote(character) || Reader::Shell.ends_word(character)) {
-        split(word, Reader::Shell).iter().for_each(|word| add_words(word, depth + 1, words));
+    let parts = split(word, Reader::Shell);
+    // Each part is shorter than the word, or there is nothing left to read.
+    if parts != [word] {
+        parts.iter().for_each(|part| add_words(part, words));
     }
 }
 
 impl Reader {
-    fn ends_word(self, character: char) -> bool {
-        " \t\n".contains(character) || self == Self::Shell && ";&|<>()`".contains(character)
+    fn read(self, text: &str) -> Vec<String> {
+        // A `%` alone has a meaning for the first three, and for a service a `$` too. So they are written twice.
+        let words = |text: &str| split(text, self).into_iter().map(|word| word.replace("%%", "%"));
+        match self {
+            Self::Path => vec![without_signs(text)],
+            // An entry has signs in all of its values, which go before anything else reads them.
+            Self::Desktop => words(&without_signs(text)).collect(),
+            Self::Systemd => words(text).map(|word| word.replace("$$", "$")).collect(),
+            Self::Shell => split(text, self),
+        }
+    }
+
+    fn ends_word(self, character: u8) -> bool {
+        b" \t\n".contains(&character) || self == Self::Shell && b";&|<>()`".contains(&character)
     }
 
     /// Whether a `\` goes and leaves only this character after it.
-    fn takes(self, character: char, is_quoted: bool) -> bool {
+    fn takes(self, character: u8, is_quoted: bool) -> bool {
         match self {
-            Self::Systemd => is_quote(character),
-            _ => !is_quoted || ['"', '\\', '$', '`'].contains(&character),
+            Self::Systemd => is_quote(char::from(character)),
+            _ => !is_quoted || b"\"\\$`".contains(&character),
         }
     }
 }
 
+/// The words of a text. What is after a quote that never ends is one word, as in a comment with `it's`.
 fn split(text: &str, reader: Reader) -> Vec<String> {
-    let (mut words, mut word, mut quote) = (Vec::new(), None::<String>, None);
-    let mut left = text.chars();
-    while let Some(character) = left.next() {
+    words(text, reader).0
+}
+
+/// The words of a text, and whether each quote in it ends. A sign can stand for a part of a character, so this
+/// reads bytes.
+fn words(text: &str, reader: Reader) -> (Vec<String>, bool) {
+    let (mut words, mut word, mut quote) = (Vec::new(), None::<Vec<u8>>, None);
+    let mut left = text.as_bytes();
+    while let [character, after @ ..] = left {
+        let character = *character;
+        left = after;
         match character {
-            '\\' if quote != Some('\'') || reader == Reader::Systemd => {
+            b'\\' if quote != Some(b'\'') || reader == Reader::Systemd => {
                 let word = word.get_or_insert_default();
-                let sign = (reader == Reader::Systemd).then(|| sign(left.as_str())).flatten();
+                let sign = (reader == Reader::Systemd).then(|| sign(left)).flatten();
                 if let Some((meaning, length)) = sign {
                     word.push(meaning);
-                    left = left.as_str()[length..].chars();
+                    left = &left[length..];
                     continue;
                 }
-                let next = left.next();
-                if !next.is_some_and(|next| reader.takes(next, quote.is_some())) {
-                    word.push('\\');
+                let (next, after) = left.split_at(left.len().min(1));
+                if !next.first().is_some_and(|next| reader.takes(*next, quote.is_some())) {
+                    word.push(b'\\');
                 }
                 word.extend(next);
+                left = after;
             }
-            '"' | '\'' if quote.is_none() => {
+            b'"' | b'\'' if quote.is_none() => {
                 word.get_or_insert_default();
                 quote = Some(character);
             }
@@ -295,26 +360,18 @@ fn split(text: &str, reader: Reader) -> Vec<String> {
             _ => word.get_or_insert_default().push(character),
         }
     }
-    // A quote that never ends isn't one, as in `it's`.
-    if quote.is_some() {
-        return text
-            .split(|character| reader.ends_word(character))
-            .filter(|word| !word.is_empty())
-            .map(str::to_owned)
-            .collect();
-    }
     words.extend(word);
-    words
+    (words.iter().map(|word| String::from_utf8_lossy(word).into_owned()).collect(), quote.is_none())
 }
 
 /// What a sign after a `\` stands for, and how long it is.
-fn sign(text: &str) -> Option<(char, usize)> {
-    match text.chars().next()? {
-        's' => Some((' ', 1)),
-        't' => Some(('\t', 1)),
-        'n' => Some(('\n', 1)),
-        'r' => Some(('\r', 1)),
-        'x' => Some((char::from(u8::from_str_radix(text.get(1..3)?, 16).ok()?), 3)),
+fn sign(text: &[u8]) -> Option<(u8, usize)> {
+    match text.first()? {
+        b's' => Some((b' ', 1)),
+        b't' => Some((b'\t', 1)),
+        b'n' => Some((b'\n', 1)),
+        b'r' => Some((b'\r', 1)),
+        b'x' => Some((u8::from_str_radix(str::from_utf8(text.get(1..3)?).ok()?, 16).ok()?, 3)),
         _ => None,
     }
 }
@@ -324,9 +381,9 @@ fn without_signs(value: &str) -> String {
     let (mut text, mut left) = (String::new(), value);
     while let Some((before, after)) = left.split_once('\\') {
         text.push_str(before);
-        let sign = if after.starts_with('\\') { Some(('\\', 1)) } else { sign(after) };
-        let (meaning, length) = sign.unwrap_or(('\\', 0));
-        text.push(meaning);
+        let sign = if after.starts_with('\\') { Some((b'\\', 1)) } else { sign(after.as_bytes()) };
+        let (meaning, length) = sign.unwrap_or((b'\\', 0));
+        text.push(char::from(meaning));
         left = &after[length..];
     }
     text + left
@@ -379,7 +436,7 @@ fn places(text: &str, name: &str) -> impl Iterator<Item = (usize, usize)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Reader, split, without_signs};
+    use super::{Reader, commands_of_service, split, without_signs};
 
     /// GLib, systemd and Bash read these like this.
     #[test]
@@ -429,11 +486,25 @@ mod tests {
         ("a;b&c|d<e>f(g)h`i", &["a", "b", "c", "d", "e", "f", "g", "h", "i"]),
     ];
 
-    /// None of them would start anything.
     #[test]
-    fn a_quote_that_never_ends_is_a_character_like_any_other() {
+    fn a_service_has_a_semicolon_on_its_own_between_two_commands() {
+        for (value, commands) in [
+            ("a b", &["a b"][..]),
+            ("a ; b", &["a", "b"]),
+            ("a\t;\t-b ;", &["a", "b"]),
+            ("@a ; ; +b", &["a", "b"]),
+            ("a ;b; c", &["a ;b; c"]),
+            (r"a \; b", &[r"a \; b"]),
+            ("a ' ; ' \" ; \" ; b", &["a ' ; ' \" ; \"", "b"]),
+        ] {
+            assert_eq!(commands_of_service(value), commands, "{value}");
+        }
+    }
+
+    #[test]
+    fn what_is_before_a_quote_that_never_ends_has_its_words() {
         for reader in [Reader::Desktop, Reader::Systemd, Reader::Shell] {
-            assert_eq!(split("it's \\ here", reader), ["it's", "\\", "here"]);
+            assert_eq!(split("/my\\\\apps 'a b' # it's not", reader), [r"/my\apps", "a b", "#", "its not"]);
         }
     }
 }

@@ -62,6 +62,7 @@ fn is_evidence_with(file: &str, text: &str) -> bool {
         fixture.link(link, "home/apps/Notes-1.4.AppImage");
     }
     fixture.link("home/link", "home");
+    fixture.link("home/other apps/painter", "home/apps/notes-1.4/notes");
     fixture.fill("home/.config/notes/file", 2);
     let file = match file.rsplit_once('.') {
         _ if file.contains('/') => file.to_owned(),
@@ -89,6 +90,7 @@ fn a_command_that_can_only_mean_this_program_leaves_a_name_as_it_is() {
         "opener $HOME/bin/notes",
         "opener ${HOME}/bin/notes",
         "opener %h/bin/notes",
+        "opener %h//bin/notes",
         "env LANGUAGE=en \"@HOME@/bin/notes\"",
         "env '@HOME@/bin/notes'",
         "sh -c \"@HOME@/bin/notes>/dev/null\"",
@@ -97,7 +99,9 @@ fn a_command_that_can_only_mean_this_program_leaves_a_name_as_it_is() {
         "opener https://example.com/notes",
         "opener notes2 3notes footnotes notesapp",
         // The start of this path isn't the start of a word.
-        "opener data@HOME@/apps/current ./data@HOME@/apps/current",
+        "opener data@HOME@/apps/current ./data@HOME@/apps/current .@HOME@/apps/current",
+        "opener a_@HOME@/apps/current a-@HOME@/apps/current a~@HOME@/apps/current é@HOME@/apps/current",
+        "opener ~apps/current %happs/current",
         "opener\t@HOME@/bin/notes",
         // It starts this program, and what it gets is its own.
         "@HOME@/bin/notes --file=data/notes @HOME@/.config/notes notes",
@@ -109,6 +113,7 @@ fn a_command_that_can_only_mean_this_program_leaves_a_name_as_it_is() {
         let command = format!("sh -c 'x{separator}@HOME@/bin/notes{separator}x'");
         assert!(is_evidence_with("something.desktop", &format!("[Desktop Entry]\nExec={command}")), "{command}");
     }
+    assert!(is_evidence_with("something.desktop", "[Desktop Entry]\nTryExec=notes\nExec=@HOME@/bin/notes %U"));
     // An entry can have the name and start it through something else.
     assert!(is_evidence_with(
         "notes.desktop",
@@ -122,6 +127,8 @@ fn a_command_that_can_only_mean_this_program_leaves_a_name_as_it_is() {
     assert!(is_evidence_with("notes.service", service));
     // Each of these starts the program too, and has its name in its own.
     let service = "[D-BUS Service]\nName=org.example.Notes\nExec=@HOME@/bin/notes --gapplication-service";
+    assert!(is_evidence_with("home/.local/share/dbus-1/services/org.example.Notes.service", service));
+    let service = "[D-BUS Service]\nName=org.example.Notes\nExec=notes --gapplication-service";
     assert!(is_evidence_with("home/.local/share/dbus-1/services/org.example.Notes.service", service));
     let service = "[Service]\nType=oneshot\nExecStart=%h/bin/notes --first\nExecStart=%h/bin/notes --second";
     assert!(is_evidence_with("notes.service", service));
@@ -322,6 +329,19 @@ fn a_command_that_could_mean_another_program_makes_a_name_doubtful() {
         ),
         ("something.service", "[Service]\nExecStart=/usr/bin/python3 %h/srv/main.py\nEnvironment=A=%h/.config/notes/a"),
         ("something.service", "[Service]\nExecStart=/usr/bin/python3 %h/srv/main.py\nDescription=Notes"),
+        ("something.service", "[Service]\nExecStart=/usr/bin/python3 %h/srv/main.py\nReadWritePaths=%h/.config/notes"),
+        (
+            "something.service",
+            "[Service]\nExecStart=/usr/bin/python3 %h/srv/main.py\nLoadCredential=a:%h/.config/notes/a",
+        ),
+        (
+            "something.service",
+            "[Service]\nExecStart=/usr/bin/python3 %h/srv/main.py\nStandardOutput=file:%h/.config/notes/a",
+        ),
+        ("something.service", "[Service]\nExecStart=/usr/bin/python3 %h/srv/main.py\nBusName=org.example.Notes"),
+        ("something.service", "[Service]\nExecStart=/usr/bin/python3 %h/srv/main.py\nSyslogIdentifier=notes"),
+        // This is one path, and no command.
+        ("something.desktop", "[Desktop Entry]\nTryExec=@HOME@/other apps/painter\nExec=opener"),
         ("home/.local/share/dbus-1/services/a.service", "[D-BUS Service]\nName=org.example.Notes\nExec=/usr/bin/start"),
         // Systemd writes some characters like this, also in the names of files.
         ("start\\x2dnotes.service", "[Service]\nExecStart=/usr/bin/python3 %h/srv/main.py"),
@@ -456,6 +476,17 @@ fn a_link_in_a_command_makes_the_name_of_its_program_doubtful() {
             r#"sh -c 'exec @HOME@/ap"ps/painter"'"#,
             r#"opener "--exec=@HOME@/my apps/painter""#,
             r#"opener "file://@HOME@/my apps/painter""#,
+            "opener file://@HOME@/apps/painter?x=1#top",
+            r#"sh -c 'exec @HOME@/apps/painter"$@"' sh"#,
+            "sh -c 'exec @HOME@/apps/painter$ARGS'",
+            "opener %h//apps/painter",
+            "sh -c 'exec $HOME//apps/painter'",
+            r#"python3 -c "import subprocess; subprocess.run(['@HOME@/my apps/painter'])""#,
+            // Only what is after a `#` has a quote without an end.
+            r#"sh -c "cd /; '@HOME@/my apps/painter' # don't""#,
+            r#"sh -c "@HOME@/my\\\\ apps/painter # don't""#,
+            r#"opener "@HOME@/100%% mine/painter""#,
+            r#"sh -c "exec '@HOME@/100%% mine/painter'""#,
             r#"opener "x=@HOME@/a&b/painter""#,
             r#"opener "--run=@HOME@/a, b (c)/painter""#,
             "sh -c 'opener -e${HOME}/apps/painter'",
@@ -465,7 +496,6 @@ fn a_link_in_a_command_makes_the_name_of_its_program_doubtful() {
             "sh -c 'opener @HOME@/wide\u{a0}space/painter'",
             "opener @HOME@/a:b/painter",
             "sh -c '{@HOME@/apps/painter,--now}'",
-            r#"sh -c "sh -c \\"sh -c \\\\\\"opener @HOME@/my\\\\\\\\\\\\\\\\ apps/painter\\\\\\"\\"""#,
             "sh -c '${BROWSER:-@HOME@/apps/painter} start.html'",
             "opener @HOME@/x:y/painter",
             "opener a+@HOME@/apps/painter",
@@ -481,13 +511,32 @@ fn a_link_in_a_command_makes_the_name_of_its_program_doubtful() {
         ["env @HOME@/my\\ apps/painter", "env @HOME@/my\\x20apps/painter", "env @HOME@/my\\sapps/painter"]
             .map(str::to_owned),
     );
+    // A shell can start another one, and each of them reads the quotes that are left.
+    let mut command = "exec '@HOME@/my apps/painter'".to_owned();
+    for _ in 0..6 {
+        command = format!("sh -c '{}'", command.replace('\'', r"'\''"));
+        commands.push(command.replace('\\', r"\\"));
+    }
     for command in commands {
         let fixture = Fixture::new();
         for program in ["usr/bin/env", "usr/bin/sh", "home/bin/notes", "home/apps/notes-1.4/notes"] {
             fixture.program(program, 0);
         }
         fixture.link("home/apps/painter", "home/apps/notes-1.4/notes");
-        let folders = ["my apps", "x:y", "a&b", "a:b", "a:", "a=b", "a, b (c)", "Alice's Apps", "a\"b", "a\\b", "a\tb"];
+        let folders = [
+            "my apps",
+            "100% mine",
+            "x:y",
+            "a&b",
+            "a:b",
+            "a:",
+            "a=b",
+            "a, b (c)",
+            "Alice's Apps",
+            "a\"b",
+            "a\\b",
+            "a\tb",
+        ];
         for folder in folders.into_iter().chain(["wide\u{a0}space"]) {
             fixture.link(&format!("home/{folder}/painter"), "home/apps/notes-1.4/notes");
         }
@@ -512,6 +561,10 @@ fn a_link_in_a_command_makes_the_name_of_its_program_doubtful() {
         (r"a\qb", r"%h/a\qb/painter"),
         (r"a\qb", r"%h/a\\qb/painter"),
         ("a;", "%h/a;/painter"),
+        ("100%", "%h/100%%/painter"),
+        ("a$b", "%h/a$$b/painter"),
+        ("mine", "/bin/sh -c '$$HOME/mine/painter'"),
+        ("café", r"%h/caf\xc3\xa9/painter"),
     ] {
         let fixture = Fixture::new();
         for program in ["home/bin/notes", "home/apps/notes-1.4/notes"] {
@@ -756,6 +809,44 @@ fn launchers_of_other_programs_leave_an_application_its_folders() {
     }
 }
 
+/// Only systemd reads it as the end of a command, and only without quotes.
+#[test]
+fn a_semicolon_can_be_an_argument_of_an_application() {
+    let fixture = Fixture::new();
+    fixture.program("usr/bin/notes", 0);
+    fixture.fill("home/.config/notes/file", 2);
+    let program = fixture.path("usr/bin/notes").display().to_string();
+    for semicolon in [";", "\";\"", "';'"] {
+        fixture.entry("notes", &format!("Exec={program} --split {semicolon} --open"));
+        assert_eq!(fixture.on_linux().applications(), ["notes.desktop"], "{semicolon}");
+    }
+    fs::remove_file(fixture.path("home/.local/share/applications/notes.desktop")).unwrap();
+    for (semicolon, applications) in
+        [("\";\"", &["notes"][..]), ("';'", &["notes"]), (r"\;", &["notes"]), ("\"a ; b\"", &["notes"]), (";", &[])]
+    {
+        fixture.service("notes", &format!("{program} --split {semicolon} --open"));
+        assert_eq!(fixture.on_linux().applications(), applications, "{semicolon}");
+    }
+}
+
+/// D-Bus reads its services like the desktop reads an entry.
+#[test]
+fn a_service_of_dbus_has_only_one_command() {
+    for command in
+        [r#"sh -c "sh -c \\"true ; '@HOME@/my apps/painter'\\"""#, "@HOME@/bin/notes ; '@HOME@/my apps/painter'"]
+    {
+        let fixture = Fixture::new();
+        for program in ["home/bin/notes", "home/apps/notes-1.4/notes"] {
+            fixture.program(program, 0);
+        }
+        fixture.link("home/my apps/painter", "home/apps/notes-1.4/notes");
+        fixture.fill("home/.config/notes/file", 1);
+        let service = in_fixture(&fixture, &format!("[D-BUS Service]\nName=org.example.Other\nExec={command}\n"));
+        fixture.write("home/.local/share/dbus-1/services/other.service", &service);
+        assert_eq!(fixture.on_linux().applications(), [""; 0], "{command}");
+    }
+}
+
 /// The desktop reads its signs first, and then the quotes. A service has other signs.
 #[test]
 fn a_program_with_a_space_in_its_path_can_have_a_launcher() {
@@ -763,8 +854,11 @@ fn a_program_with_a_space_in_its_path_can_have_a_launcher() {
         let fixture = Fixture::new();
         fixture.program("opt/my apps/notes", 0);
         fixture.fill("home/.config/notes/file", 2);
-        fixture.entry("notes", &in_fixture(&fixture, &format!("Exec={command} %U")));
-        assert_eq!(fixture.on_linux().sizes("notes.desktop"), ["data:program-name: 2"], "{command}");
+        for path in ["my apps", r"my\sapps"] {
+            let entry = format!("TryExec=@ROOT@/opt/{path}/notes\nExec={command} %U");
+            fixture.entry("notes", &in_fixture(&fixture, &entry));
+            assert_eq!(fixture.on_linux().sizes("notes.desktop"), ["data:program-name: 2"], "{entry}");
+        }
     }
     let fixture = Fixture::new();
     fixture.program("opt/my apps/notes", 0);

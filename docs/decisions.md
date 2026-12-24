@@ -70,18 +70,18 @@ What an application is on Linux is decided in 44. On macOS it is a bundle in one
 **A name is evidence and no proof (77).** It counts for a program only if both of these are true:
 
 - **No other program in a `bin` folder has it.** These are the `bin` folders of the user, the system and other package managers. A program there has the name of its file, and of a link to it. Two files with one name are one program only if they are in one installed folder that has the name too.
-- **Each launcher that has the name in it means this program.** A launcher is what starts programs: a desktop entry, a service, a drop-in or a D-Bus service. The scan reads all of its commands as text, also those of a menu and those that run before or after. It also reads its title or description, the names of its file and of its window, and the folders and settings that it gives the program.
+- **Each launcher that has the name in it means this program.** A launcher is what starts programs: a desktop entry, a service, a drop-in or a D-Bus service. The scan reads all of its commands as text, also those of a menu and those that run before or after. It also reads its title or description, the names of its file, its window, its log and on D-Bus, and the folders, files and settings that it gives the program.
 
 In a launcher, a part of a name is enough for this doubt, in upper or lower case. `notes.AppImage`, `transmission-gtk` and `org.example.Notes` have `notes` and `transmission` in them, and nothing shows which name a program uses for its folders. `notes2` is another name.
 
 Each command is judged for itself, because one launcher can start several programs. A command means this program if it starts it, or if it has the name only in an absolute path to it. In a launcher that starts this program, a path in one of the folders in question is fine too, as in what a service does before and after. Anything else makes the name doubtful: the name alone, a path that starts in a folder only the command knows, or one that leads to nothing.
 
-The scan splits a command into words as the desktop, systemd and a shell do, with their quotes and signs, and looks where each absolute path leads. It doesn't try to follow more than that. There are more ways to start a program than it could ever know, and what it can't follow is no sign that there is no other program.
+The scan splits a command into words as the desktop, D-Bus, systemd and a shell do, with their quotes and signs, and looks where each absolute path leads. It doesn't try to follow more than that. There are more ways to start a program than it could ever know, and what it can't follow is no sign that there is no other program.
 
 This costs matches. An application is left without the folders of a name if
 
 - there is a second program with it. Often that is only a newer version, and nothing shows the difference.
-- another launcher has the name in it, as `terminal -e monitor` has `monitor`. A beta version is one too, or a second program of the same application that is titled "Editor (Client)", or a backup of its folder.
+- another launcher has the name in it, as `terminal -e monitor` has `monitor`, or a web address after a `&`. A beta version is one too, or a second program of the same application that is titled "Editor (Client)", or a backup of its folder. So this reaches applications that many people have: Nautilus comes with a second entry for `nautilus-autorun-software`, and GNOME Terminal with a service for `gnome-terminal-server`.
 - its own launcher has the name in a command that starts something else, as in `pkill editor` or `editor-ctl stop`. A drop-in, or a D-Bus service that only names another service, doesn't count as its own unless it starts the program. Of systemd's `%` signs, only `%h` is read, so `mkdir -p %S/editor` is one too.
 - it starts through a path that isn't absolute, or that has a space in it if another program gets that path.
 - the name has a letter outside of ASCII, because upper and lower case aren't compared there.
@@ -90,8 +90,8 @@ A wrong match stays possible for a second program that no launcher names:
 
 - one that is started by hand, by `cron`, by an alias or by the settings of a window manager.
 - one that only a script starts, also if a launcher starts that script.
-- one whose folder has a name that its launcher doesn't, as `~/.vscode` of Visual Studio Code.
-- one whose name or path a command puts together, or gets from another file. That can be with variables, a wildcard, the number of a character, or other `%` signs of systemd than `%h`. `$HOME` and `\x20` are read.
+- one whose folder has a name that its launcher doesn't, as `~/.vscode` of Visual Studio Code, or has only in a line that the scan doesn't read, such as one about the files that a service waits for.
+- one whose name or path a command puts together, or gets from another file. That can be with variables, a wildcard, `~name` for the home folder of a user, the number of a character, other `%` signs of systemd than `%h`, or the signs of another language, as `\'` in Python. `$HOME`, `~`, and `\x20` in a service are read.
 - one whose launcher can't be read, or is in a folder that isn't in the lists in the code or is behind a link in one of them. The same goes for a `bin` folder, such as one in the user's own `PATH`.
 - one behind a link with another name, if a command doesn't have the whole path of the link.
 - one whose name is only in the middle of a chain of links.

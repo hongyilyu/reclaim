@@ -12,7 +12,7 @@ use std::{
 
 use reclaim_core::{Disk, Kind, Unit, read_file, text};
 
-use self::launchers::{Command, Launcher, has_name, without_home};
+use self::launchers::{Command, Launcher, has_name, is_in_path, without_home};
 use super::{Application, Evidence, Known, NAME, Places, Role, XDG, drop_disputed, folders, is_name, known, list};
 
 /// Finds applications the way Linux keeps them.
@@ -213,7 +213,7 @@ impl Folders<'_> {
 
     fn resolve(&self, mut launcher: Launcher) -> Resolved {
         let commands = std::mem::take(&mut launcher.commands).into_iter().map(|command| {
-            let started = self.started_by(&command, launcher.is_entry);
+            let started = self.started_by(&command);
             let leads_to = started.iter().cloned().chain(command.paths().flat_map(|path| self.leads(path))).collect();
             Start { started, leads_to, command }
         });
@@ -223,23 +223,20 @@ impl Folders<'_> {
     /// The program that a command starts. A path that isn't absolute starts in a folder that only the command
     /// knows. A name alone can lead to any program with it, so there has to be just one, and a service has
     /// folders of its own to look in.
-    fn started_by(&self, command: &Command, is_entry: bool) -> Option<Found> {
-        if command.has_two() {
-            return None;
-        }
+    fn started_by(&self, command: &Command) -> Option<Found> {
         if command.program.contains('/') {
             return self.found(self.path(&command.program)?);
         }
-        let bin = self.bin.iter().chain(&self.other_bin).filter(|_| is_entry);
+        let bin = self.bin.iter().chain(&self.other_bin).filter(|_| command.looks_for_names);
         let mut found = bin.filter_map(|bin| self.found(bin.join(&command.program)));
         let first = found.next()?;
         found.all(|other| other.origin == first.origin).then_some(first)
     }
 
-    /// Every program at the start of a text. That can be a list of paths, and a path can have a `:` in it as
-    /// well. So each of these can be its end, until a folder isn't there.
+    /// Every program at the start of a text. Its path can end in several places, until a folder isn't there.
     fn leads(&self, text: &str) -> impl Iterator<Item = Found> {
-        let ends = text.match_indices([',', ':', '=', '}']).map(|(end, _)| end).chain([text.len()]);
+        let ends = text.match_indices(|character| !is_in_path(character)).map(|(end, _)| end);
+        let ends = ends.filter(|end| *end > 0).chain([text.len()]);
         let paths = ends.map(|end| self.path(&text[..end]));
         let paths = paths.map_while(|path| path.filter(|path| path.parent().is_none_or(Path::is_dir)));
         paths.filter_map(|path| self.found(path))
@@ -252,8 +249,10 @@ impl Folders<'_> {
 
     /// The path that a word in a command is, if it says where it starts.
     fn path(&self, word: &str) -> Option<PathBuf> {
-        let in_home = without_home(word).and_then(|path| path.strip_prefix('/'));
-        in_home.map(|path| self.places.home.join(path)).or_else(|| word.starts_with('/').then(|| PathBuf::from(word)))
+        let in_home = without_home(word).filter(|path| path.starts_with('/'));
+        in_home
+            .map(|path| self.places.home.join(path.trim_start_matches('/')))
+            .or_else(|| word.starts_with('/').then(|| PathBuf::from(word)))
     }
 
     fn origins(&self) -> HashMap<String, HashSet<PathBuf>> {
