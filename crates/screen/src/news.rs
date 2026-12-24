@@ -22,11 +22,13 @@ const BESIDE: f32 = 16.;
 const FONT_SIZE: f32 = 14.;
 /// A path can be very long. More of it than this would leave no room for the disk.
 const MOST_LINES: usize = 4;
+/// About this many characters fit into these lines in the smallest window.
+const MOST: usize = 240;
 
 /// How high the bar is in a window of this width. The ring needs to know that before anything is laid out.
 pub(crate) fn height(news: &News, width: f32, window: &Window) -> f32 {
     let lines = |problem: &SharedString| {
-        let text = text::message(problem);
+        let text = text::shortened(&text::message(problem), MOST);
         let run = TextRun {
             len: text.len(),
             font: sans(FontWeight::NORMAL),
@@ -98,7 +100,8 @@ fn says(news: &News) -> String {
 fn problems(news: &News, theme: &Theme) -> Vec<gpui_kit::Div> {
     let ink = theme.ink;
     let problem = |problem: &SharedString| {
-        div().text_color(ink).line_clamp(MOST_LINES).text_ellipsis().child(text::message(problem))
+        let text = text::shortened(&text::message(problem), MOST);
+        div().text_color(ink).line_clamp(MOST_LINES).text_ellipsis().child(text)
     };
     news.problems.iter().map(problem).collect()
 }
@@ -107,10 +110,12 @@ fn name_of_button(news: &News) -> &'static str {
     if news.scanning.is_some() { "Stop" } else { "Scan again" }
 }
 
-/// The button that starts a scan, or stops the one that runs. It is the same one, so it keeps the keyboard.
+/// The button that starts a scan, or stops the one that runs. It keeps the keyboard when it changes from one to the
+/// other. A press that began on one never counts for the other, so each has an id of its own.
 fn scan_button<V: EventEmitter<Event>>(news: &News, focus: &FocusHandle, theme: &Theme, cx: &Context<V>) -> Control {
     let is_running = news.scanning.is_some();
-    let button = widgets::control("scan", Role::Button, name_of_button(news), theme).track_focus(focus);
+    let name = name_of_button(news);
+    let button = widgets::control(name, Role::Button, name, theme).track_focus(focus);
     let button = button.flex_none().text_color(theme.ink);
     button.on_press(cx, move |_, _, cx| cx.emit(if is_running { Event::Stop } else { Event::Scan }))
 }

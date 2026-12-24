@@ -172,7 +172,15 @@ impl<'a> Test<'a> {
     /// Turns the wheel over the list until this comes into view, if it is further down.
     fn scroll_to(&mut self, start: &str) {
         for _ in 0..30 {
-            let Some(list) = self.try_see("Contents").map(|list| list.bounds()) else { return };
+            let Some(list) = self
+                .labels()
+                .into_iter()
+                .find(|label| label.starts_with("Contents of "))
+                .and_then(|label| self.try_see(&label))
+                .map(|list| list.bounds())
+            else {
+                return;
+            };
             let label = self.labels().into_iter().find(|label| label.starts_with(start));
             let is_there = label.is_some_and(|label| {
                 let it = self.see(&label);
@@ -192,6 +200,18 @@ impl<'a> Test<'a> {
             self.cx.run_until_parked();
         }
         self.wait();
+    }
+
+    /// Presses an arrow key until something that starts with this has the keyboard.
+    #[track_caller]
+    fn arrow_to(&mut self, key: &str, start: &str) {
+        for _ in 0..200 {
+            if self.focused().is_some_and(|name| name.starts_with(start)) {
+                return;
+            }
+            self.press(&[key]);
+        }
+        panic!("the {key} key never got to {start:?}. There is {:#?}", self.labels());
     }
 
     /// What a screen reader is told about the window.

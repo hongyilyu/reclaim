@@ -51,6 +51,8 @@ pub(crate) struct Item {
     pub size: u64,
     /// The third line of its bubble: how much of it is suggested, or where a large file or folder is.
     pub line: Option<SharedString>,
+    /// How much of it is suggested, such as "3.6 GB suggested".
+    pub suggested: Option<SharedString>,
     /// What it is and where, such as "project at ~/code/atlas". A color alone doesn't tell everybody, and names repeat.
     /// `None` for what couldn't be read.
     pub what: Option<SharedString>,
@@ -80,9 +82,7 @@ impl Item {
 
     /// The line below its name in a list.
     pub(crate) fn about(&self) -> Option<String> {
-        // A large file or folder has nothing that is suggested, and its line is its place.
-        let suggested = self.line.as_ref().filter(|_| !self.unit.as_ref().is_some_and(is_loose));
-        let about: Vec<_> = suggested.into_iter().chain(&self.what).map(ToString::to_string).collect();
+        let about: Vec<_> = self.suggested.iter().chain(&self.what).map(ToString::to_string).collect();
         (!about.is_empty()).then(|| about.join(", "))
     }
 
@@ -145,11 +145,10 @@ impl Shown {
                 (Contents::Parts(_), Some(place)) => format!("{} at {place}", section.words.unit.one),
                 _ => section.name.to_string(),
             };
-            let line = match unit.suggested() {
-                _ if is_loose(&unit) => place,
-                0 => None,
-                suggested => Some(format!("{} suggested", text::size(suggested)).into()),
-            };
+            let suggested = Some(unit.suggested()).filter(|suggested| *suggested > 0);
+            let suggested =
+                suggested.map(|suggested| SharedString::from(format!("{} suggested", text::size(suggested))));
+            let line = if is_loose(&unit) { place } else { suggested.clone() };
             let name = unit.place.as_ref().filter(|_| is_loose(&unit)).and_then(|place| names.get(place).cloned());
             self.push(Item {
                 id: UnitId { section: section.key.clone(), unit: unit.key.clone() },
@@ -158,6 +157,7 @@ impl Shown {
                 section: self.sections.len(),
                 size,
                 line,
+                suggested,
                 what: Some(what.into()),
                 is_listed: true,
             });
@@ -183,6 +183,7 @@ impl Shown {
             section: self.sections.len(),
             size,
             line: None,
+            suggested: None,
             what: None,
             is_listed,
         });

@@ -88,12 +88,17 @@ impl Screen {
 
     // All units, or those of one section
 
-    fn units(&self, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let shown = &self.shown;
-        let section = match self.state.level(shown) {
+    /// The section that is open, if one is.
+    fn section(&self) -> Option<usize> {
+        match self.state.level(&self.shown) {
             Level::Section(section) => Some(section),
             _ => None,
-        };
+        }
+    }
+
+    fn units(&self, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let shown = &self.shown;
+        let section = self.section();
         let (name, about) = match section.map(|section| &shown.sections[section]) {
             Some(section) => {
                 let count = text::count(section.items.len(), &section.words.unit);
@@ -224,8 +229,13 @@ impl Screen {
     /// A list of rows with a scrollbar. The arrow keys move through it.
     fn rows(&self, which: Which, theme: &Theme, inset: f32, cx: &mut Context<Self>) -> AnyElement {
         let (id, rows, name) = match which {
-            Which::Page => ("page", &self.page, "Contents"),
-            Which::Dialog => ("plan", &self.dialog, self.steps_name()),
+            // It says of what, because the same list comes for every unit.
+            Which::Page => {
+                let of = self.opened().map(|(_, item)| &item.name);
+                let of = of.or_else(|| Some(&self.shown.sections[self.section()?].name));
+                ("page", &self.page, format!("Contents of {}", of.unwrap_or(&self.shown.disk.name)))
+            }
+            Which::Dialog => ("plan", &self.dialog, self.steps_name().to_owned()),
         };
         let draw = cx.processor(move |screen: &mut Self, at: usize, window, cx| {
             let theme = screen.theme(window);

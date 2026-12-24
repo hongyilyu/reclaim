@@ -62,9 +62,10 @@ pub(crate) enum Row {
 /// Whether anything can be done with a row.
 pub(crate) type CanSelect = bool;
 
-/// A row that can be used.
+/// What the arrow keys stop at, which is every row. A row that only says something is known by its place.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(crate) enum Stop {
+    Text(usize),
     Item(UnitId),
     Group(Group),
     Part(SharedString),
@@ -74,15 +75,25 @@ pub(crate) enum Stop {
 }
 
 impl Row {
-    pub(crate) fn stop(&self) -> Option<Stop> {
+    /// What this row is for the keyboard, at its place in the list.
+    pub(crate) fn stop(&self, at: usize) -> Stop {
         match self {
-            Self::Item(id) => Some(Stop::Item(id.clone())),
-            Self::Group(group, _, true) => Some(Stop::Group(*group)),
-            Self::Part(key, true) => Some(Stop::Part(key.clone())),
-            Self::Reveal => Some(Stop::Reveal),
-            Self::Recovery(..) => Some(Stop::Recovery),
-            Self::Restore(_) => Some(Stop::Restore),
-            _ => None,
+            Self::Item(id) => Stop::Item(id.clone()),
+            Self::Group(group, _, true) => Stop::Group(*group),
+            Self::Part(key, _) => Stop::Part(key.clone()),
+            Self::Reveal => Stop::Reveal,
+            Self::Recovery(..) => Stop::Recovery,
+            Self::Restore(_) => Stop::Restore,
+            _ => Stop::Text(at),
+        }
+    }
+
+    /// Whether it does something, and doesn't only say something.
+    pub(crate) fn can_be_used(&self) -> bool {
+        match self {
+            Self::Group(_, _, can_select) | Self::Part(_, can_select) => *can_select,
+            Self::Item(_) | Self::Reveal | Self::Recovery(..) | Self::Restore(_) => true,
+            _ => false,
         }
     }
 }
@@ -143,7 +154,7 @@ fn part_rows(shown: &Shown, item: &Item, parts: &[Part], open: &Open) -> Vec<Row
         let can_select_all = group != Group::YourCall && !open.group(shown, group).is_empty();
         rows.push(Row::Group(group, size(&of_group), can_select_all));
         let count = text::counts(of_group.iter().map(|part| &part.what));
-        rows.push(Row::Note(format!("{count}. {why}").trim_end_matches(". ").to_owned().into()));
+        rows.push(Row::Note(if why.is_empty() { count.into() } else { format!("{count}. {why}").into() }));
         let has_headings = of_group.iter().any(|part| part.heading != of_group[0].heading);
         let mut heading = None;
         for part in of_group {

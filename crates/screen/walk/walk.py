@@ -336,6 +336,8 @@ def keyboard(app):
     app.key("enter")
     app.sees("Suggested, 71.8 GB")
     app.shot("opened-with-enter")
+    app.key("down", "down")
+    app.shot("keyboard-on-a-heading")
     app.key("down", "space", "down", "space")
     app.sees("2 worktrees selected")
     app.key("home", "space")

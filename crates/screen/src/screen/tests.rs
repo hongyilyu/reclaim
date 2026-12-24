@@ -215,3 +215,53 @@ fn the_scrollbar_stays_as_it_is_while_nobody_knows_how_long_the_list_is(cx: &mut
     let before = screen.read_with(&cx, |screen, _| both(screen).0);
     assert_eq!(change(&mut cx, &|screen, window, cx| screen.show(made(), Rc::new(Nothing), window, cx)), before);
 }
+
+/// GPUI draws a frame that is due right before it passes on a key. So the keyboard can be somewhere else already when that
+/// frame is looked at.
+#[gpui_kit::test]
+fn an_action_keeps_the_keyboard_that_it_got_after_the_last_frame(cx: &mut TestAppContext) {
+    struct Many;
+    impl Answers for Many {
+        fn frees(&self, _: &Selection) -> Freed {
+            Freed::default()
+        }
+
+        fn actions(&self, _: &Selection) -> Vec<Action> {
+            let action = |at: usize| Action {
+                key: at.to_string().into(),
+                name: format!("Action {at}").into(),
+                offer: Offer::Frees(Freed::default()),
+            };
+            (0..12).map(action).collect()
+        }
+    }
+    cx.update(|cx| crate::init(cx).unwrap());
+    let mut disk = disk(100, 0, &[&[1]]);
+    disk.sections[0].units[0].contents = Contents::Parts(vec![part("a", 60, Some(Finding::GrowsBack))]);
+    let window = cx.open_window(SMALLEST, |window, cx| {
+        let mut screen = Screen::new(disk, Rc::new(Many), News::default(), View::Bubbles, window, cx);
+        cx.set_reduce_motion(true);
+        screen.go_to_item(&screen.shown.items[0].id.clone(), window, cx);
+        screen.toggle_part(&"a".into(), cx);
+        screen
+    });
+    let screen = window.root(cx).unwrap();
+    let mut cx = VisualTestContext::from_window(window.into(), cx);
+    cx.simulate_keystrokes("tab");
+    let has_keyboard = |cx: &mut VisualTestContext, at: usize| {
+        let focus = screen.read_with(cx, |screen, _| screen.offered.as_ref().unwrap().actions[at].1.clone());
+        cx.update(|window, _| focus.is_focused(window))
+    };
+    let put = |at: usize, window: &mut Window, cx: &mut gpui_kit::App| {
+        let focus = screen.read(cx).offered.as_ref().unwrap().actions[at].1.clone();
+        focus.focus(window, cx);
+    };
+    cx.update(|window, cx| {
+        put(6, window, cx);
+        window.draw(cx).clear(cx);
+        put(9, window, cx);
+        // This is what follows from the frame that was just drawn.
+        screen.update(cx, |screen, cx| screen.actions_laid_out(window, cx));
+    });
+    assert!(has_keyboard(&mut cx, 9), "it went to the list");
+}

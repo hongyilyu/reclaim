@@ -433,7 +433,8 @@ impl Screen {
         let place = Offered::place_of(&offered.scroll);
         // Other actions can be there now, so an unknown place counts like a new size.
         let is_resized = offered.place.replace(place).is_none_or(|before| before.1 != place.1);
-        let Some(at) = offered.focused(window) else { return };
+        // A key can have moved on since that frame. The next one will show where to.
+        let Some(at) = offered.focused(window).filter(|at| offered.had_focus == Some(*at)) else { return };
         // GPUI has the place of an action as if nothing was scrolled.
         let action = offered.scroll.bounds_for_item(at).map(|action| action + point(px(0.), place.0));
         if action.is_none_or(|action| rows::is_in_view(action, offered.scroll.bounds())) {

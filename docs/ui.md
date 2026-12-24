@@ -64,7 +64,7 @@ What the main screen shows and how it behaves. **Owner** means the project's own
 | Choice | By |
 |---|---|
 | Escape, a click next to the bubbles, a click on the one bubble of an opened unit, and the names at the top go back. The list comes back at the same place, and the keyboard returns to what was open. | Default |
-| The ring is one stop for the Tab key. Arrow keys move from bubble to bubble, Page Up and Page Down from kind to kind, and Enter opens. The lists are one stop too. There, Page Up and Page Down move ten rows, because a list mixes all kinds. While something is open, the keyboard is for its parts, and the ring isn't a stop. | Default |
+| The ring is one stop for the Tab key. Arrow keys move from bubble to bubble, Page Up and Page Down from kind to kind, and Enter opens. The lists are one stop too, and the Tab key leads to a row that does something, if there is one in view. There, the arrow keys go to every row, also to those that only say something, because a screen reader reads what has the keyboard. Page Up and Page Down move ten rows, because a list mixes all kinds. While something is open, the keyboard is for its parts, and the ring isn't a stop. | Default |
 | What has the keyboard always shows it, and is scrolled into view. A row or an action that the user scrolls out of view gives the keyboard to the list, so a key never does something out of sight. The Tab key also stops at an action that isn't possible, because its reason can be out of view too. | Default |
 | A click on something that can't use the keyboard, such as a heading or the ring of an opened unit, leaves the keyboard where it was. | Default |
 | Whatever has more than fits shows a scrollbar. | Default |

@@ -25,7 +25,7 @@ mod widgets;
 pub use news::Start;
 pub use screen::{SMALLEST, Screen};
 pub use stage::NamedBubbles;
-pub use text::{few, size};
+pub use text::{capitalized, few, size};
 pub use theme::Appearance;
 
 /// The system can't use the fonts that come with the app.

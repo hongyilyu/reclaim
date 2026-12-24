@@ -2,7 +2,7 @@
 
 use reclaim_screen::data::{Action, Answers, Contents, Freed, Offer, Selection};
 
-use super::*;
+use super::{removing::plan_for_your_call, *};
 
 #[gpui_kit::test]
 fn everything_works_with_the_keyboard_alone(cx: &mut TestAppContext) {
@@ -141,9 +141,7 @@ fn a_click_on_the_ring_leaves_the_keyboard_in_the_list(cx: &mut TestAppContext) 
     let lantern = test.starting("lantern").bounds().center();
     test.click_at(lantern, 2);
     test.wait();
-    test.press(&["down"]);
-    test.starting("reader-highlights");
-    assert!(test.focused().unwrap().starts_with("reader-highlights"), "{:?}", test.focused());
+    test.arrow_to("down", "reader-highlights");
 
     // A slice of the ring, at its top.
     let ring = test.see("What takes the space on This laptop").bounds();
@@ -158,11 +156,11 @@ fn a_click_on_the_ring_leaves_the_keyboard_in_the_list(cx: &mut TestAppContext) 
 fn the_tab_key_gets_into_a_list_that_was_scrolled(cx: &mut TestAppContext) {
     for disk in ["crowd", "big"] {
         let mut test = Test::open(&mut *cx, disk, View::List);
-        let list = test.see("Contents").bounds();
+        let list = test.starting("Contents of ").bounds();
         let first = test.focused().unwrap();
         // The row with the keyboard goes out of view, so the list as a whole gets it.
         test.wheel(list.center(), -700.);
-        assert_eq!(test.focused().as_deref(), Some("Contents"));
+        assert_eq!(test.focused().as_deref(), Some("Contents of This laptop"));
         test.press(&["tab"]);
         let row = test.focused().unwrap();
         assert!(row != first && test.see(&row).visible(), "{row} is out of view");
@@ -183,16 +181,15 @@ fn the_tab_key_gets_into_a_list_that_was_scrolled(cx: &mut TestAppContext) {
 fn a_key_never_changes_what_is_out_of_view(cx: &mut TestAppContext) {
     let mut test = Test::open_with(cx, "big", View::List, (560., 600.));
     test.click("lantern, 187 GB");
-    test.press(&["home", "down"]);
-    assert!(test.focused().unwrap().starts_with("reader-highlights"));
-    let list = test.see("Contents").bounds();
+    test.arrow_to("down", "reader-highlights");
+    let list = test.starting("Contents of ").bounds();
     test.wheel(list.center(), -3_000.);
     test.press(&["space"]);
     assert!(test.labels().iter().all(|label| !label.ends_with(" selected")));
     // From there the arrow keys go on with what is in view.
     test.press(&["down"]);
     let row = test.focused().unwrap();
-    assert!(row != "Contents" && test.see(&row).visible(), "{row} is out of view");
+    assert!(!row.starts_with("Contents of ") && test.see(&row).visible(), "{row} is out of view");
     test.press(&["escape"]);
 
     // The switch in a long plan.
@@ -202,7 +199,8 @@ fn a_key_never_changes_what_is_out_of_view(cx: &mut TestAppContext) {
     test.show_plan();
     test.tab_to("Save a recovery file first");
     test.press(&["pagedown", "pagedown", "space"]);
-    assert_eq!(test.focused().as_deref(), Some("What will happen"));
+    let row = test.focused().unwrap();
+    assert!(row.starts_with("Step ") && test.see(&row).visible(), "{row}");
     test.press(&["pageup", "pageup", "pageup"]);
     assert_eq!(test.see("Save a recovery file first").checked(), Some(true));
 }
@@ -261,7 +259,7 @@ fn an_action_out_of_view_does_not_keep_the_keyboard(cx: &mut TestAppContext) {
     test.tab_to("Remove everything selected");
     let action = test.starting("Remove everything selected").bounds();
     test.wheel(action.center(), -2_000.);
-    assert_eq!(test.focused().as_deref(), Some("Contents"));
+    assert_eq!(test.focused().as_deref(), Some("Contents of lantern"));
     test.press(&["enter"]);
     assert!(test.events.borrow().is_empty(), "nothing was asked for");
     // The Tab key still gets to every action.
@@ -291,10 +289,10 @@ fn a_long_plan_can_be_entered_again_wherever_it_was_scrolled(cx: &mut TestAppCon
     test.wheel(list.center(), -5_000.);
     test.press(&["tab"]);
     let end = around(&mut test);
-    assert!(end.contains(&"What will happen".to_owned()), "{end:#?}");
+    assert!(end.iter().any(|name| name.starts_with("Step ")), "{end:#?}");
     assert!(!end.contains(&"Save a recovery file first".to_owned()), "{end:#?}");
     // What the plan covers is never a stop.
-    assert!(top.iter().chain(&end).all(|name| name != "Contents"));
+    assert!(top.iter().chain(&end).all(|name| !name.starts_with("Contents of ")));
 }
 
 #[gpui_kit::test]
@@ -368,7 +366,7 @@ fn an_action_that_newer_data_moves_stays_in_view_with_the_keyboard(cx: &mut Test
     test.click("lantern, 187 GB");
     test.click("Select all");
     test.tab_to("Last");
-    let list = test.see("Contents").bounds();
+    let list = test.starting("Contents of ").bounds();
     test.in_window(|window, cx| window.pointer_move(list.center(), None, cx));
     show(&mut test, 8);
     assert!(test.focused().unwrap().starts_with("Last"));
@@ -419,4 +417,95 @@ fn the_keyboard_gets_to_every_reason_why_something_is_not_possible(cx: &mut Test
         test.press(&["enter", "space"]);
         assert!(test.events.borrow().is_empty(), "nothing can be asked for");
     }
+}
+
+#[gpui_kit::test]
+fn a_list_that_was_scrolled_stays_there_when_the_window_changes_its_size(cx: &mut TestAppContext) {
+    for view in VIEWS {
+        let mut test = Test::open(&mut *cx, "big", view);
+        test.click("lantern, 187 GB");
+        test.tab_to("Select all");
+        let list = test.starting("Contents of lantern").bounds();
+        test.wheel(list.center(), -600.);
+        let first = |test: &mut Test| {
+            let labels = test.labels();
+            let list = labels.iter().position(|label| label.starts_with("Contents of ")).unwrap();
+            labels[list + 1..].to_vec()
+        };
+        let before = first(&mut test);
+        assert!(test.try_see("Select all").is_none_or(|all| all.bounds().bottom() < list.top()), "it is out of view");
+        test.resize(900., 700.);
+        test.wait();
+        let after = first(&mut test);
+        assert_eq!(before[0], after[0], "the row with the keyboard was left on purpose");
+    }
+}
+
+/// Whoever listens to the screen has nothing else than these keys to read a list with.
+#[gpui_kit::test]
+fn the_arrow_keys_get_to_every_row_also_when_nothing_in_it_can_be_used(cx: &mut TestAppContext) {
+    for view in VIEWS {
+        let mut test = Test::open(&mut *cx, "big", view);
+        test.click("Phone Simulator, 41.3 GB");
+        let list = test.see("Contents of Phone Simulator").bounds();
+        let rows = test.in_window(|window, _| {
+            let inside = |bounds: gpui_kit::Bounds<Pixels>| list.contains(&bounds.center());
+            let elements = window.elements();
+            let rows = elements.iter().filter(|element| inside(element.bounds()) && element.label().is_some());
+            rows.map(|element| element.label().unwrap().to_owned()).collect::<Vec<_>>()
+        });
+        let rows = rows.into_iter().filter(|row| !row.starts_with("Contents of ")).collect::<Vec<_>>();
+        assert!(rows.len() > 4, "{rows:#?}");
+        let mut read = vec![test.focused().unwrap()];
+        while read.len() < rows.len() {
+            test.press(&["down", "enter", "space"]);
+            read.push(test.focused().unwrap());
+        }
+        assert_eq!(read, rows);
+        assert_eq!(test.events.borrow().iter().filter(|event| !matches!(event, Event::ViewChanged(_))).count(), 0);
+        // The mouse can't put the keyboard on them.
+        let first = test.see(&rows[0]).bounds().center();
+        test.click_at(first, 1);
+        assert_eq!(test.focused().as_ref(), rows.last());
+    }
+}
+
+/// Somebody who can't see the plan has to hear all of it before they confirm it.
+#[gpui_kit::test]
+fn a_plan_can_be_read_from_the_top_with_the_arrow_keys(cx: &mut TestAppContext) {
+    let mut test = Test::open(cx, "big", View::Bubbles);
+    plan_for_your_call(&mut test, "Remove 3 worktrees and their branches");
+    assert_eq!(test.focused().as_deref(), Some("What will happen"));
+    test.press(&["down"]);
+    assert_eq!(test.focused().as_deref(), Some("Remove 3 worktrees and their branches?"));
+    test.arrow_to("down", "local/customers.csv");
+    test.arrow_to("down", "Step 7, ");
+}
+
+/// A path can be longer than the list is high.
+#[gpui_kit::test]
+fn a_row_that_is_higher_than_the_list_is_read_to_its_end(cx: &mut TestAppContext) {
+    let mut test = Test::open_with(cx, "names", View::Bubbles, (560., 600.));
+    let mut sample = (*test.sample).clone();
+    let units = &mut sample.disk.sections[0].units;
+    let unit = units.iter_mut().find(|unit| unit.name.starts_with("a-name-as-long")).unwrap();
+    let Contents::Parts(parts) = &mut unit.contents else { panic!("it has parts") };
+    let path = parts[3].paths[0].join("very-deep/".repeat(60));
+    parts[3].paths = vec![path];
+    test.show(sample);
+    test.click("a-name-as-long");
+    test.arrow_to("down", "some-of-the-work-4");
+    let list = test.starting("Contents of ").bounds();
+    let row = |test: &mut Test| test.starting("some-of-the-work-4").bounds();
+    assert!(row(&mut test).bottom() > list.bottom(), "all of it fits");
+    for _ in 0..20 {
+        if row(&mut test).bottom() <= list.bottom() {
+            break;
+        }
+        test.press(&["down"]);
+        assert!(test.focused().unwrap().starts_with("some-of-the-work-4"));
+    }
+    assert!(row(&mut test).bottom() <= list.bottom() + px(1.));
+    test.press(&["down"]);
+    assert!(!test.focused().unwrap().starts_with("some-of-the-work-4"));
 }

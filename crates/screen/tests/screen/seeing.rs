@@ -226,7 +226,7 @@ fn the_parts_have_room_below_long_names_and_above_the_actions(cx: &mut TestAppCo
             test.starting("The steps couldn't be worked out. Git can't read this.");
 
             let bar = test.starting(problem).bounds();
-            let list = test.see("Contents").bounds();
+            let list = test.starting("Contents of ").bounds();
             assert!(list.size.height >= px(96.), "{view:?} at {size:?} leaves the list {:?}", list.size);
             for name in ["Remove everything selected", "Delete 7 branches"] {
                 test.tab_to(name);
@@ -236,9 +236,11 @@ fn the_parts_have_room_below_long_names_and_above_the_actions(cx: &mut TestAppCo
             }
             test.tab_to("Select none");
             // The last part can be reached and used.
-            test.press(&["end", "space"]);
+            test.press(&["end"]);
+            test.arrow_to("up", "node_modules, 3.9 GB");
+            test.press(&["space"]);
             // The message is gone after that, so the list is somewhere else now.
-            let list = test.see("Contents").bounds();
+            let list = test.starting("Contents of ").bounds();
             let part = test.starting("node_modules, 3.9 GB");
             assert_eq!(part.checked(), Some(true));
             let is_inside = part.bounds().top() >= list.top() && part.bounds().bottom() <= list.bottom();
@@ -250,7 +252,7 @@ fn the_parts_have_room_below_long_names_and_above_the_actions(cx: &mut TestAppCo
 #[gpui_kit::test]
 fn a_list_knows_how_long_it_is_before_all_of_it_was_drawn(cx: &mut TestAppContext) {
     let mut test = Test::open(cx, "many", View::List);
-    let list = test.see("Contents").bounds();
+    let list = test.starting("Contents of ").bounds();
     let smallest = {
         let units = test.sample.disk.sections.iter().flat_map(|section| &section.units);
         units.min_by_key(|unit| unit.size()).unwrap().name.to_string()

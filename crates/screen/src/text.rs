@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use gpui_kit::SharedString;
+use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::data::{Freed, Noun};
 
@@ -75,8 +76,19 @@ pub(crate) fn counts<'a>(nouns: impl Iterator<Item = &'a Noun>) -> String {
     join(counts.into_iter().map(|(noun, all)| count(all, noun)).collect())
 }
 
+/// The start and the end of a text that is too long. A message about a path says what is wrong at its end.
+pub(crate) fn shortened(text: &str, most: usize) -> SharedString {
+    let characters: Vec<_> = text.graphemes(true).collect();
+    if characters.len() <= most {
+        return text.to_owned().into();
+    }
+    let end = most / 3;
+    format!("{}…{}", characters[..most - end].concat(), characters[characters.len() - end..].concat()).into()
+}
+
 /// The same text with a capital letter at its start.
-pub(crate) fn capitalized(text: &str) -> String {
+#[must_use]
+pub fn capitalized(text: &str) -> String {
     let mut characters = text.chars();
     characters.next().map(|first| first.to_uppercase().chain(characters).collect()).unwrap_or_default()
 }
@@ -286,6 +298,13 @@ mod tests {
         assert_eq!(shown("/srv/مشروع"), "/srv/مشروع", "it starts with a letter from the left");
         // This mark in a name is still written as its number.
         assert_eq!(shown("/home/me/\u{200e}a"), "~/\\u{200e}a");
+    }
+
+    #[test]
+    fn what_is_too_long_keeps_its_start_and_its_end() {
+        assert_eq!(shortened("just enough", 11), "just enough");
+        assert_eq!(shortened("It didn't work: /a/long/path: no such file", 24), "It didn't work: …uch file");
+        assert_eq!(shortened("👩‍👩‍👧‍👦👩‍👩‍👧‍👦👩‍👩‍👧‍👦👩‍👩‍👧‍👦", 3), "👩‍👩‍👧‍👦👩‍👩‍👧‍👦…👩‍👩‍👧‍👦");
     }
 
     #[test]

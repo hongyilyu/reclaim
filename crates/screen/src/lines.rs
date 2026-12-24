@@ -1,8 +1,8 @@
 //! Draws one row of a list.
 
 use gpui_kit::{
-    AnyElement, ClipboardItem, Context, Div, FontWeight, IntoElement, Role, SharedString, Window, div, prelude::*, px,
-    relative,
+    AnyElement, ClipboardItem, Context, Div, ElementId, FontWeight, IntoElement, Role, SharedString, Window, div,
+    prelude::*, px, relative,
 };
 
 use crate::{
@@ -34,26 +34,46 @@ impl Screen {
             None => control,
         };
         let line = |role: Role, says: String, line: Div| {
-            widgets::told(("line", at), self.role(which, role), says).child(line).into_any_element()
+            let row = readable(("line", at), self.role(which, role), says, theme);
+            // Nothing is drawn above the first one.
+            use_with(row.when(at == 0, |row| row.mt(px(0.)))).child(line).into_any_element()
         };
         let small = |text: SharedString| div().text_size(px(14.)).text_color(theme.ink2).child(text);
         Some(match rows.row(at)? {
             Row::Item(id) => use_with(self.item_row(id, theme, cx)?).into_any_element(),
             Row::Group(group, size, can_select) => {
-                let all = can_select.then(|| use_with(self.all_link(*group, theme, cx)));
-                self.group_row(Some(*group), *size, theme, window)?.children(all).into_any_element()
+                let (says, row) = self.group_row(Some(*group), *size, theme, window)?;
+                if *can_select {
+                    let all = use_with(self.all_link(*group, theme, cx)).aria_description(says.clone());
+                    let title = widgets::told(("group", at), self.role(which, Role::Heading), says).flex_1();
+                    div()
+                        .flex()
+                        .items_center()
+                        .child(title.child(row))
+                        .child(all.mt(px(14.)).mr(px(8.)))
+                        .into_any_element()
+                } else {
+                    line(Role::Heading, says, row)
+                }
             }
-            Row::Stays(size) => self.group_row(None, *size, theme, window)?.into_any_element(),
+            Row::Stays(size) => {
+                let (says, row) = self.group_row(None, *size, theme, window)?;
+                line(Role::Heading, says, row)
+            }
             Row::Part(key, can_select) => use_with(self.part_row(key, *can_select, theme, cx)?).into_any_element(),
             Row::Reveal => div().flex().child(use_with(self.reveal_button(theme, cx))).into_any_element(),
             Row::Recovery(is_on, about) => use_with(recovery_row(*is_on, about, theme, cx)).into_any_element(),
             Row::Restore(command) => {
                 let copy = div().flex().child(use_with(copy_button(command, theme, cx)));
                 let command = text::message(command);
-                let command = line(Role::ListItem, command.to_string(), small(command));
+                let command =
+                    widgets::told("command", self.role(which, Role::ListItem), command.clone()).child(small(command));
                 div().px(px(8.)).flex().flex_col().gap(px(4.)).child(command).child(copy).into_any_element()
             }
-            Row::Step(at, step, progress) => self.step_row(*at, step, progress, theme),
+            Row::Step(number, step, progress) => {
+                let (says, row) = self.step_row(*number, step, progress, theme);
+                line(Role::ListItem, says, row)
+            }
             Row::Heading(name) => line(Role::Heading, name.to_string(), heading(name.clone(), which)),
             Row::Note(note) => {
                 line(Role::ListItem, note.to_string(), small(note.clone()).px(px(8.)).pt(px(2.)).pb(px(4.)))
@@ -140,8 +160,14 @@ impl Screen {
         Some(row)
     }
 
-    /// The heading of a group, or of the parts that stay.
-    fn group_row(&self, group: Option<Group>, size: Option<u64>, theme: &Theme, window: &Window) -> Option<Div> {
+    /// The heading of a group, or of the parts that stay, and what it says.
+    fn group_row(
+        &self,
+        group: Option<Group>,
+        size: Option<u64>,
+        theme: &Theme,
+        window: &Window,
+    ) -> Option<(String, Div)> {
         let (_, item) = self.opened()?;
         let section = self.shown.section_of(item);
         let name: SharedString = match group {
@@ -157,14 +183,7 @@ impl Screen {
         // Next to the ring, it shows which slices these are.
         let swatch = self.has_stage().then(|| widgets::swatch(group, section.hue, theme, window.scale_factor()));
         let says = size.as_ref().map_or_else(|| name.to_string(), |size| format!("{name}, {size}"));
-        let title = widgets::told(
-            ("group", group.map_or(usize::MAX, |group| group as usize)),
-            self.role(Which::Page, Role::Heading),
-            says,
-        )
-        .font_weight(FontWeight::BOLD)
-        .text_size(px(18.))
-        .child(name);
+        let title = div().font_weight(FontWeight::BOLD).text_size(px(18.)).child(name);
         let row = div()
             .flex()
             .items_center()
@@ -174,7 +193,7 @@ impl Screen {
             .children(swatch)
             .child(title)
             .child(div().flex_1().text_color(theme.ink2).children(size));
-        Some(row)
+        Some((says, row))
     }
 
     /// Selects a whole group, or nothing of it.
@@ -184,7 +203,7 @@ impl Screen {
             .open()
             .is_some_and(|open| open.group(&self.shown, group).iter().all(|part| open.selected.contains(part)));
         let name = if all_selected { "Select none" } else { "Select all" };
-        widgets::control(("all", group as usize), self.role(Which::Page, Role::Button), name, theme)
+        widgets::control((name, group as usize), self.role(Which::Page, Role::Button), name, theme)
             .flex_none()
             .rounded(px(4.))
             .text_size(px(14.))
@@ -242,7 +261,7 @@ impl Screen {
             row.aria_toggled(widgets::toggled(is_checked))
                 .on_press(cx, move |screen, _, cx| screen.toggle_part(&key, cx))
         } else {
-            row.cursor_default()
+            only_says(row)
         })
     }
 
@@ -263,7 +282,8 @@ impl Screen {
             })
     }
 
-    fn step_row(&self, number: usize, step: &Step, progress: &Progress, theme: &Theme) -> AnyElement {
+    /// A step and what became of it, and what that says.
+    fn step_row(&self, number: usize, step: &Step, progress: &Progress, theme: &Theme) -> (String, Div) {
         let (what, target) = (text::message(&step.what), self.shown.target(&step.target));
         let mark = div().w(px(22.)).flex_none().text_color(theme.ink2);
         let mark = match progress {
@@ -288,7 +308,7 @@ impl Screen {
             Progress::Now => Some("Working on it".to_owned()),
             _ => became.clone(),
         });
-        widgets::told(("step", number), Role::ListItem, says.join(", "))
+        let row = div()
             .mx(px(8.))
             .py(px(5.))
             .flex()
@@ -307,9 +327,25 @@ impl Screen {
                         became.map(|became| div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(became)),
                     ),
             )
-            .children(frees.map(|frees| div().flex_none().child(frees)))
-            .into_any_element()
+            .children(frees.map(|frees| div().flex_none().child(frees)));
+        (says.join(", "), row)
     }
+}
+
+/// A row that only says something. The keyboard gets to it, so that screen readers read it.
+fn readable(
+    id: impl Into<ElementId>,
+    role: impl Into<Option<Role>>,
+    says: impl Into<SharedString>,
+    theme: &Theme,
+) -> Control {
+    // The line that shows the focus takes no space from what is in it.
+    only_says(widgets::control(id, role, says, theme)).rounded(px(6.)).m(px(-2.))
+}
+
+/// A click on it leaves the keyboard where it is.
+fn only_says(row: Control) -> Control {
+    row.cursor_default().on_any_mouse_down(|_, window, _| window.prevent_default())
 }
 
 fn recovery_row(is_on: bool, about: &SharedString, theme: &Theme, cx: &mut Context<Screen>) -> Control {

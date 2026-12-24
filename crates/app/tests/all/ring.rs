@@ -143,6 +143,35 @@ fn what_is_open_stays_open_when_a_scan_brings_something_new(cx: &mut TestAppCont
     test.see("app, 7.0 MB, project at ~/app, 100%");
 }
 
+/// Nothing in the app can be selected yet, and the arrow keys are how a screen reader gets to what is there.
+#[gpui_kit::test]
+fn a_screen_reader_reads_every_row(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let closed = fixture.path("home/closed");
+    fs::create_dir(&closed).unwrap();
+    let close = |mode| fs::set_permissions(&closed, fs::Permissions::from_mode(mode)).unwrap();
+    close(0);
+    let mut test = Test::open::<Ring>(cx, fixture.setup());
+    test.click("List");
+    test.see("app, 7.0 MB");
+    close(0o700);
+    let hears = |test: &mut Test, opens: &str, all: &[&str]| {
+        test.click(opens);
+        let mut said = vec![test.spoken()];
+        for _ in 0..20 {
+            test.press("down");
+            said.push(test.spoken());
+        }
+        let mut said = said.into_iter();
+        for start in all {
+            assert!(said.any(|says| says.starts_with(start)), "nothing said {start:?} after the one before it");
+        }
+        test.press("escape");
+    };
+    hears(&mut test, "app, 7.0 MB", &["Suggested", "Build output", "Node build output", "The rest stays"]);
+    hears(&mut test, "There is something to know", &["Folders that couldn't be read", "~/closed. Permission denied"]);
+}
+
 #[gpui_kit::test]
 fn what_goes_wrong_is_told_and_the_last_scan_stays(cx: &mut TestAppContext) {
     let fixture = Fixture::new();

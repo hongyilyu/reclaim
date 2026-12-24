@@ -32,11 +32,39 @@ fn a_scan_can_be_started_and_stopped_from_everywhere(cx: &mut TestAppContext) {
     }
 }
 
+/// The same button stops the scan that its first click started.
+#[gpui_kit::test]
+fn a_double_click_starts_a_scan_and_does_not_stop_it(cx: &mut TestAppContext) {
+    let mut test = Test::open(cx, "big", View::List);
+    let button = test.see("Scan again").bounds().center();
+    test.click_nth(button, 1);
+    test.tell(running("Scanning. 5 files found"));
+    test.see("Stop");
+    test.click_nth(button, 2);
+    assert_eq!(*test.events.borrow(), [Event::Scan]);
+}
+
+/// A scan can end between the two halves of a click.
+#[gpui_kit::test]
+fn a_press_on_stop_never_starts_a_scan(cx: &mut TestAppContext) {
+    let mut test = Test::open(cx, "big", View::List);
+    test.tell(running("Scanning. 5 files found"));
+    let button = test.see("Stop").bounds().center();
+    test.hold(button, 1);
+    test.tell(News::default());
+    test.see("Scan again");
+    test.let_go(button, 1);
+    assert_eq!(*test.events.borrow(), []);
+    test.click("Scan again");
+    assert_eq!(*test.events.borrow(), [Event::Scan]);
+}
+
 #[gpui_kit::test]
 fn a_problem_covers_nothing_however_long_it_is(cx: &mut TestAppContext) {
     for view in VIEWS {
         let mut test = Test::open_with(&mut *cx, "big", view, (560., 600.));
-        let main = if view == View::Bubbles { "What takes the space on This laptop" } else { "Contents" };
+        let main =
+            if view == View::Bubbles { "What takes the space on This laptop" } else { "Contents of This laptop" };
         let before = test.see(main).bounds();
         let button = test.see("Scan again").bounds();
         test.tell(News { problems: vec![problem().into(), "This scan isn't saved.".into()], ..News::default() });
@@ -48,7 +76,7 @@ fn a_problem_covers_nothing_however_long_it_is(cx: &mut TestAppContext) {
         assert_eq!(test.see("Scan again").bounds(), button, "it stays under the pointer");
         // With an opened unit it stays the same.
         test.click("lantern, 187 GB");
-        let list = test.see("Contents").bounds();
+        let list = test.see("Contents of lantern").bounds();
         assert!(list.bottom() <= test.starting("The scan didn't work: ").bounds().top(), "{list:?}");
         // And the space comes back.
         test.press(&["escape"]);
@@ -74,12 +102,14 @@ fn the_window_says_what_happens_before_there_is_a_disk(cx: &mut TestAppContext) 
     });
     let start = opened.unwrap();
     let mut tell = |news: News| {
+        let is_running = news.scanning.is_some();
         cx.update(|cx| start.update(cx, |start, cx| start.tell(news, cx)));
         cx.update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);
-            let button = window.find("scan").bounds();
-            assert!(button.bottom() < SMALLEST.height && button.right() < SMALLEST.width, "{button:?}");
-            window.click("scan", cx);
+            let button = if is_running { "Stop" } else { "Scan again" };
+            let place = window.find(button).bounds();
+            assert!(place.bottom() < SMALLEST.height && place.right() < SMALLEST.width, "{place:?}");
+            window.click(button, cx);
             window.elements().iter().filter_map(|element| element.label().map(ToOwned::to_owned)).collect::<Vec<_>>()
         })
         .unwrap()
@@ -89,6 +119,21 @@ fn the_window_says_what_happens_before_there_is_a_disk(cx: &mut TestAppContext) 
     let labels = tell(News { about: "No scan yet".into(), scanning: None, problems: vec![problem().into()] });
     assert!(labels[0].starts_with("No scan yet. The scan didn't work: ") && labels.contains(&"Scan again".to_owned()));
     assert_eq!(*events.borrow(), [Event::Stop, Event::Scan]);
+
+    // Nothing has the keyboard on this page at first, and the Tab key still gets to the button.
+    let keys = |cx: &mut TestAppContext, keys: [&str; 2]| {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.blur(cx);
+            for key in keys {
+                window.render_frame(cx);
+                window.press(key, cx);
+            }
+        })
+        .unwrap();
+    };
+    events.borrow_mut().clear();
+    keys(cx, ["tab", "enter"]);
+    assert_eq!(*events.borrow(), [Event::Scan]);
 }
 
 /// Before, a part of it was cut off although the rest of the line was empty.

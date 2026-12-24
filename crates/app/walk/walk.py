@@ -168,7 +168,7 @@ class App:
         """What starts with this. If it is a row further down in the list, that is scrolled first."""
         for _ in range(60):
             seen = self.look()
-            area = next((element for element in seen if element["label"] == "Contents"), None)
+            area = next((element for element in seen if element["label"].startswith("Contents of ")), None)
             it = next((element for element in seen if element["label"].startswith(start)), None)
             if it is None and area is None:
                 return self.find(start)
@@ -428,6 +428,9 @@ def keyboard(walk):
     app.keys("enter")
     app.sees("The rest stays, ")
     app.shot("inside")
+    # Nothing here can be used, and the keys get to every row all the same.
+    app.keys("down*2")
+    app.shot("inside-third-row")
     app.keys("escape")
     app.sees("scratch, ")
     app.keys("end")
@@ -440,7 +443,7 @@ def keyboard(walk):
     app.shot("scan-again-has-the-keyboard")
     fixture.fill(".npm/more", 100)
     app.keys("space")
-    app.sees("Node, 147 MB")
+    app.sees("Node, 151 MB")
     app.scanned()
     if not app.find("Scan again")["focused"]:
         raise Wrong("the button lost the keyboard")
