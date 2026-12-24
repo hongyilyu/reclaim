@@ -3,6 +3,8 @@
 
 mod application;
 mod applications;
+mod copies;
 mod fixture;
 mod git;
 mod languages;
+mod submodules;
