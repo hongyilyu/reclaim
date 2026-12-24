@@ -8,7 +8,7 @@ use std::{
     sync::Arc,
 };
 
-use reclaim_core::{Kind, Options, Part, Scan, Unit, scan};
+use reclaim_core::{FoundUnit, Kind, Options, Part, Scan, Unit, scan};
 use reclaim_kinds::applications::{OnLinux, OnMacos};
 use tempfile::TempDir;
 
@@ -186,16 +186,21 @@ impl Found {
         self.units("Git projects")
     }
 
+    /// A unit by where it is, relative to the fixture, or by key if it is spread.
+    pub fn unit(&self, unit: &str) -> &FoundUnit {
+        self.scan.units.iter().find(|found| self.place(&found.unit) == unit).unwrap()
+    }
+
     /// The parts of a unit that own at least one MiB, as `key: MiB`, relative to the fixture.
     pub fn sizes(&self, unit: &str) -> Vec<String> {
         let sizes = self.scan.sizes();
-        let unit = self.scan.units.iter().find(|found| self.place(&found.unit) == unit).unwrap();
+        let unit = self.unit(unit);
         let parts = unit.holders().zip(&unit.unit.parts).filter(|(holder, _)| sizes[*holder] >= MIB);
         parts.map(|(holder, part)| format!("{}: {}", self.relative(&part.key), sizes[holder] / MIB)).collect()
     }
 
     pub fn part(&self, unit: &str, key: &str) -> &Part {
-        let unit = self.scan.units.iter().find(|found| self.place(&found.unit) == unit).unwrap();
+        let unit = self.unit(unit);
         unit.unit.parts.iter().find(|part| self.relative(&part.key) == key).unwrap()
     }
 

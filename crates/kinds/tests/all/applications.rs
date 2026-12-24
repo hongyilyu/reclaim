@@ -46,8 +46,7 @@ impl Found {
     }
 
     fn names(&self, unit: &str) -> Vec<&str> {
-        let keys = [unit.to_owned(), text(&self.scan.root.join(unit))];
-        let unit = self.scan.units.iter().find(|found| keys.contains(&found.unit.key)).unwrap();
+        let unit = self.unit(unit);
         [&unit.unit.name].into_iter().chain(unit.unit.parts.iter().map(|part| &part.name)).map(String::as_str).collect()
     }
 }
@@ -75,13 +74,14 @@ fn information(identifier: &str) -> Vec<u8> {
     TEXT.replace("IDENTIFIER", identifier).into_bytes()
 }
 
+/// This one looks at the real system too, so the name is one that no system has.
 #[test]
 fn the_kind_for_this_system_is_registered() {
     let fixture = Fixture::new();
-    fixture.program("home/.local/bin/editor", 1);
-    fixture.fill("home/.config/editor/file", 1);
+    fixture.program("home/.local/bin/a-made-up-editor", 1);
+    fixture.fill("home/.config/a-made-up-editor/file", 1);
     fixture.bundle("home/Applications/Editor.app", &information("com.example.editor"), 1);
-    let expected = if cfg!(target_os = "macos") { "home/Applications/Editor.app" } else { "editor" };
+    let expected = if cfg!(target_os = "macos") { "home/Applications/Editor.app" } else { "a-made-up-editor" };
     assert_eq!(fixture.scan_folder("", ALL).applications(), [expected]);
 }
 
@@ -123,7 +123,7 @@ fn a_folder_named_in_the_desktop_entry_belongs_to_its_program() {
     }
     // The system's own entry comes second.
     fixture.write(
-        "usr/share/applications/mailer.desktop",
+        "usr/share/applications/com.example.mailer.desktop",
         "[Desktop Entry]\nExec=mailer\nName=Old Post\nStartupWMClass=OldWindow\n",
     );
     fixture.fill("home/.config/editor/file", 2);
@@ -141,35 +141,128 @@ fn a_folder_named_in_the_desktop_entry_belongs_to_its_program() {
     fixture.fill("home/.cache/NewWindow/file", 1);
 
     let found = fixture.on_linux();
-    assert_eq!(found.applications(), ["Editor", "mailer", "music player", "org.example.code"]);
-    assert_eq!(found.sizes("Editor"), ["program:itself: 1", "data:entry-name: 2"]);
-    assert_eq!(found.sizes("mailer"), ["program:itself: 1", "data:entry-name: 16", "cache:entry-name: 137"]);
+    assert_eq!(found.applications(), ["editor", "music player", "org.example.Mailer", "org.example.code"]);
+    assert_eq!(found.sizes("editor"), ["program:itself: 1", "data:entry-name: 2"]);
+    assert_eq!(
+        found.sizes("org.example.Mailer"),
+        ["program:itself: 1", "data:entry-name: 16", "cache:entry-name: 137"]
+    );
     assert_eq!(found.sizes("music player"), ["program:itself: 1", "data:entry-name: 32"]);
     let data = "Data, named in its desktop entry";
-    assert_eq!(found.names("mailer"), ["Post", "Program", data, "Cache, named in its desktop entry"]);
+    assert_eq!(found.names("org.example.Mailer"), ["Post", "Program", data, "Cache, named in its desktop entry"]);
     // `Name` is what the user sees, and many applications can have the same one.
     assert_eq!(found.everything_else(), 64 + 4);
 }
 
-/// Often this is a new version of one program. It can also be another program, and nothing here can tell.
+/// Often the other one is a newer version of the same program. It can also be something else, and
+/// nothing here can tell.
 #[test]
 fn a_name_that_two_programs_have_is_no_evidence() {
+    // Where the user, the system and other package managers put programs.
+    let others = [
+        "home/bin",
+        "usr/bin",
+        "usr/local/bin",
+        "home/.cargo/bin",
+        "home/go/bin",
+        "home/.nix-profile/bin",
+        "snap/bin",
+        "home/linuxbrew/.linuxbrew/bin",
+    ];
+    for other in others {
+        let fixture = Fixture::new();
+        fixture.program("home/.local/bin/commander", 1);
+        fixture.fill("home/.commander/file", 2);
+        fixture.entry("org.example.commander", "Exec=commander\nStartupWMClass=OnlyThisOne");
+        fixture.fill("home/.config/OnlyThisOne/file", 4);
+        fixture.program(&format!("{other}/commander"), 8);
+        let found = fixture.on_linux();
+        assert_eq!(found.sizes("org.example.commander"), ["program:itself: 1", "data:entry-name: 4"], "{other}");
+
+        // The same program under two paths is no other one.
+        fs::remove_file(fixture.path("home/.local/bin/commander")).unwrap();
+        fixture.link("home/.local/bin/commander", &format!("{other}/commander"));
+        let data = |size: &String| size.starts_with("data:");
+        let sizes = fixture.on_linux().sizes("org.example.commander");
+        assert_eq!(sizes.into_iter().filter(data).collect::<Vec<_>>(), ["data:program-name: 2", "data:entry-name: 4"]);
+    }
+}
+
+#[test]
+fn two_programs_with_one_name_are_two_applications() {
     let fixture = Fixture::new();
-    for program in ["home/.local/bin/commander", "usr/bin/commander", "home/.local/bin/t3", "usr/bin/t3"] {
+    for (maker, mib) in [("alpha", 1), ("beta", 2)] {
+        let program = format!("home/apps/{maker}/viewer");
+        fixture.program(&program, 0);
+        let entry = format!("Name=Viewer by {maker}\nExec={}", fixture.path(&program).display());
+        fixture.entry(&format!("org.{maker}.viewer"), &entry);
+        fixture.fill(&format!("home/.config/org.{maker}.viewer/file"), mib);
+    }
+    fixture.fill("home/.config/viewer/file", 4);
+    let found = fixture.on_linux();
+    assert_eq!(found.applications(), ["org.alpha.viewer", "org.beta.viewer"]);
+    assert_eq!(found.sizes("org.alpha.viewer"), ["data:entry-name: 1"]);
+    assert_eq!(found.sizes("org.beta.viewer"), ["data:entry-name: 2"]);
+    assert_eq!(found.names("org.beta.viewer")[0], "Viewer by beta");
+    assert_eq!(found.everything_else(), 4);
+}
+
+#[test]
+fn a_service_and_an_entry_can_start_two_programs_with_one_name() {
+    let fixture = Fixture::new();
+    for program in ["home/projects/site/server", "home/apps/database/server"] {
         fixture.program(program, 1);
     }
-    fixture.write("usr/share/applications/commander.desktop", "[Desktop Entry]\nExec=commander\n");
-    fixture.fill("home/.commander/file", 2);
-    fixture.fill("home/.t3/userdata/file", 4);
+    fixture.service("server", "%h/projects/site/server");
+    let program = fixture.path("home/apps/database/server").display().to_string();
+    fixture.entry("org.example.server", &format!("Name=Database\nExec={program}"));
+    fixture.fill("home/.server/file", 2);
     let found = fixture.on_linux();
-    // The table knows this one by more than its name.
-    assert_eq!(found.applications(), ["t3"]);
-    assert_eq!(found.everything_else(), 3 + 2);
+    assert_eq!(found.applications(), [""; 0]);
+    assert_eq!(found.everything_else(), 4);
+}
 
-    // The same program under two paths is no other one.
-    fs::remove_file(fixture.path("home/.local/bin/commander")).unwrap();
-    fixture.link("home/.local/bin/commander", "usr/bin/commander");
-    assert_eq!(fixture.on_linux().sizes("commander"), ["program:itself: 1", "data:program-name: 2"]);
+/// Its entry can start one, and its command another.
+#[test]
+fn two_programs_with_one_name_in_one_package_are_one_application() {
+    let fixture = Fixture::new();
+    fixture.program("usr/share/code/code", 1);
+    fixture.program("usr/share/code/bin/code", 1);
+    fixture.link("usr/bin/code", "usr/share/code/bin/code");
+    fixture.link("home/.local/bin/code", "usr/share/code/bin/code");
+    let program = fixture.path("usr/share/code/code").display().to_string();
+    fixture.entry("code", &format!("Name=The Code Editor\nStartupWMClass=CodeWindow\nExec={program} %F"));
+    fixture.fill("home/.cache/CodeWindow/file", 8);
+    fixture.fill("home/.code/file", 4);
+    let found = fixture.on_linux();
+    assert_eq!(found.sizes("code"), ["program:installed: 2", "data:program-name: 4", "cache:entry-name: 8"]);
+    assert_eq!(found.names("code")[0], "The Code Editor");
+}
+
+#[test]
+fn a_name_in_an_entry_can_be_that_of_another_program() {
+    let fixture = Fixture::new();
+    fixture.program("home/bin/pager", 1);
+    fixture.entry("pager", "Exec=pager\nStartupWMClass=less");
+    fixture.program("usr/bin/less", 1);
+    fixture.fill("home/.config/pager/file", 2);
+    fixture.fill("home/.config/less/file", 4);
+    let found = fixture.on_linux();
+    assert_eq!(found.sizes("pager"), ["program:itself: 1", "data:program-name: 2"]);
+}
+
+/// The desktop only shows the first one, so the second says nothing.
+#[test]
+fn an_entry_of_the_user_replaces_that_of_the_system() {
+    let fixture = Fixture::new();
+    fixture.program("home/bin/editor", 1);
+    fixture.entry("editor", "Exec=editor\nName=Mine");
+    fixture.write("usr/share/applications/editor.desktop", "[Desktop Entry]\nExec=editor\nStartupWMClass=Old\n");
+    fixture.fill("home/.config/editor/file", 2);
+    fixture.fill("home/.config/Old/file", 4);
+    let found = fixture.on_linux();
+    assert_eq!(found.names("editor")[0], "Mine");
+    assert_eq!(found.sizes("editor"), ["program:itself: 1", "data:program-name: 2"]);
 }
 
 #[test]
@@ -180,14 +273,14 @@ fn an_entry_can_be_called_like_what_its_command_links_to() {
     fixture.entry("browser", "Exec=browser-stable %U");
     fixture.fill("home/.config/browser/file", 2);
     let found = fixture.on_linux();
-    assert_eq!(found.sizes("browser-stable"), ["program:itself: 1", "data:entry-name: 2"]);
+    assert_eq!(found.sizes("browser"), ["program:itself: 1", "data:entry-name: 2"]);
 }
 
 /// Otherwise a browser would own what a web app keeps, and `env` the user's `.env`.
 #[test]
 fn an_entry_or_service_that_is_not_about_its_program_says_nothing() {
     let fixture = Fixture::new();
-    for program in ["browser", "env", "launcher", "python"] {
+    for program in ["browser", "env", "launcher", "python", "bash"] {
         fixture.program(&format!("usr/bin/{program}"), 1);
         fixture.fill(&format!("home/.{program}/file"), 1);
     }
@@ -195,6 +288,8 @@ fn an_entry_or_service_that_is_not_about_its_program_says_nothing() {
     fixture.entry("browser", "Exec=browser %U\nName=The Browser");
     fixture.entry("painter", "Exec=env LANGUAGE=en painter");
     fixture.entry("A Game", "Exec=launcher run 7");
+    // This ends like the name of an application, but it is the name of a script.
+    fixture.entry("backup.bash", "Exec=bash /scripts/backup.bash\nName=Backup");
     fixture.service("bot", &format!("{} python bot.py", fixture.path("usr/bin/env").display()));
     fixture.service("server", &format!("{} -m server", fixture.path("usr/bin/python").display()));
     for (folder, mib) in [(".config/Chat", 4), (".cache/a-web-app", 8)] {
@@ -204,18 +299,20 @@ fn an_entry_or_service_that_is_not_about_its_program_says_nothing() {
     assert_eq!(found.applications(), ["browser"]);
     assert_eq!(found.sizes("browser"), ["program:itself: 1", "data:program-name: 1"]);
     assert_eq!(found.names("browser")[0], "The Browser");
-    assert_eq!(found.everything_else(), 12 + 6);
+    assert_eq!(found.everything_else(), 12 + 8);
 }
 
 #[test]
 fn a_program_that_runs_as_a_user_service_is_an_application() {
-    let fixture = Fixture::new();
+    let mut fixture = Fixture::new();
+    fixture.home = fixture.path("home of ada");
     for name in ["one", "two"] {
         fixture.program(&format!("usr/bin/{name}"), 1);
-        fixture.fill(&format!("home/.{name}/file"), 2);
+        fixture.fill(&format!("home of ada/.{name}/file"), 2);
     }
-    fixture.service("one", &format!("-{} --serve", fixture.path("usr/bin/one").display()));
-    fixture.write("home/.local/share/systemd/user/two.service", "[Service]\nExecStart=%h/../usr/bin/two\n");
+    let one = format!("[Service]\nExecStart=-{} --serve\n", fixture.path("usr/bin/one").display());
+    fixture.write("home of ada/.config/systemd/user/one.service", &one);
+    fixture.write("home of ada/.local/share/systemd/user/two.service", "[Service]\nExecStart=%h/../usr/bin/two\n");
     let found = fixture.on_linux();
     assert_eq!(found.applications(), ["one", "two"]);
     for name in ["one", "two"] {
@@ -246,7 +343,7 @@ fn the_folder_a_program_is_installed_in_is_its_own() {
         let fixture = Fixture::new();
         let path = install(&fixture, folder);
         // Neither is a name for a folder in `/opt`. They would lead to all of it.
-        for (id, name) in [("viewer", ".".to_owned()), ("org.example.viewer", text(&fixture.path("opt")))] {
+        for (id, name) in [("viewer", ".".to_owned()), ("z.example.viewer", text(&fixture.path("opt")))] {
             fixture.entry(id, &format!("Exec=viewer\nName={name}"));
         }
         let found = fixture.on_linux();
@@ -409,62 +506,99 @@ fn what_is_not_installed_or_has_no_data_is_no_application() {
     assert_eq!(found.everything_else(), 8);
 }
 
-/// Each of these would otherwise be the home folder, or one that many applications use.
+/// Several programs write to each of these themselves, whatever started them. The name decides, because
+/// many of these folders have moved over the years.
 #[test]
-fn a_folder_that_holds_everything_is_nobodys() {
-    let fixture = Fixture::new();
-    // Each with the name a program would need to get it.
+fn a_folder_that_many_programs_write_to_is_nobodys() {
     let shared = [
-        // The base directory specification.
-        (".config/other", "config"),
-        (".local/share/other", "local"),
-        (".cache/other", "cache"),
-        // The file system standard, for what is installed below `.local`.
-        (".local/share/dict", "dict"),
-        (".local/share/doc", "doc"),
-        (".local/share/games", "games"),
-        (".local/share/info", "info"),
-        (".local/share/locale", "locale"),
-        (".local/share/man", "man"),
-        (".local/share/terminfo", "terminfo"),
-        // The desktop specifications, and where desktops looked before them.
-        (".cache/thumbnails", "thumbnails"),
-        (".config/autostart", "autostart"),
-        (".fonts", "fonts"),
-        (".icons", "icons"),
-        (".local/share/Trash", "Trash"),
-        (".local/share/applications", "applications"),
-        (".local/share/backgrounds", "backgrounds"),
-        (".local/share/fonts", "fonts"),
-        (".local/share/icons", "icons"),
-        (".local/share/keyrings", "keyrings"),
-        (".local/share/mime", "mime"),
-        (".local/share/sounds", "sounds"),
-        (".local/share/themes", "themes"),
-        (".local/share/wallpapers", "wallpapers"),
-        (".themes", "themes"),
-        // What runs other applications, which keep their data in there.
-        (".config/Electron", "Electron"),
-        (".java", "java"),
-        (".local/share/godot/app_userdata/A Game", "godot"),
-        (".local/share/love/a-game", "love"),
-        (".renpy", "renpy"),
-        (".wine", "wine"),
+        // The file system standard has these below `share`.
+        "color",
+        "dict",
+        "doc",
+        "games",
+        "info",
+        "locale",
+        "man",
+        "misc",
+        "nls",
+        "ppd",
+        "sgml",
+        "terminfo",
+        "tmac",
+        "xml",
+        "zoneinfo",
+        // Desktops have these for all applications.
+        "Trash",
+        "applications",
+        "autostart",
+        "backgrounds",
+        "dbus-1",
+        "dconf",
+        "desktop-directories",
+        "fonts",
+        "icons",
+        "keyrings",
+        "menus",
+        "mime",
+        "sounds",
+        "systemd",
+        "themes",
+        "thumbnails",
+        "wallpapers",
+        // Applications have their data here because of what they are made with.
+        "Electron",
+        "java",
+        "love",
+        "renpy",
+        "var",
     ];
-    for (folder, name) in shared {
+    let fixture = Fixture::new();
+    for name in shared {
+        fixture.program(&format!("home/bin/{name}"), 0);
+        for place in [".", ".cache/", ".config/", ".local/share/", ".local/state/"] {
+            fixture.write(&format!("home/{place}{name}/file"), "something");
+        }
+    }
+    fixture.program("home/bin/godot", 0);
+    fixture.fill("home/.local/share/godot/app_userdata/A Game/file", 1);
+    assert_eq!(fixture.on_linux().applications(), [""; 0]);
+}
+
+/// Each of these would lead to the home folder, or to one that every application uses.
+#[test]
+fn a_name_that_leads_somewhere_else_is_no_evidence() {
+    let fixture = Fixture::new();
+    for name in ["config", "local", "cache"] {
+        fixture.program(&format!("home/bin/{name}"), 0);
+    }
+    for (name, class) in [("odd", ".."), ("strange", "other/"), ("empty", ""), ("dot", ".")] {
+        fixture.program(&format!("home/bin/{name}"), 0);
+        fixture.entry(name, &format!("Exec={name}\nStartupWMClass={class}"));
+    }
+    for folder in [".config/other", ".local/lib", ".cache/other", "documents"] {
         fixture.fill(&format!("home/{folder}/file"), 1);
-        fixture.program(&format!("home/bin/{name}"), 0);
     }
-    for (name, entry) in
-        [("odd", "StartupWMClass=.."), ("strange", "StartupWMClass=other/"), ("empty", "StartupWMClass=")]
-    {
-        fixture.program(&format!("home/bin/{name}"), 0);
-        fixture.entry(name, &format!("Exec={name}\n{entry}"));
-    }
-    fixture.fill("home/documents/file", 1);
+    fs::remove_dir_all(fixture.path("home/.local/share")).unwrap();
+    fixture.write("usr/share/applications/local.desktop", "[Desktop Entry]\nExec=local\n");
     let found = fixture.on_linux();
     assert_eq!(found.applications(), [""; 0]);
-    assert_eq!(found.everything_else(), shared.len() as u64 + 1);
+    assert_eq!(found.everything_else(), 4);
+}
+
+/// 71. It put that there itself, as a version manager does with what it installs.
+#[test]
+fn what_an_application_runs_in_its_own_folder_counts_for_it() {
+    let fixture = Fixture::new();
+    for (program, folder) in [
+        ("wine", ".wine/drive_c/Program Files/Another Program"),
+        ("steam", ".local/share/steam/steamapps/common/A Game"),
+        ("versions", ".local/share/versions/installs/editor"),
+    ] {
+        fixture.program(&format!("usr/bin/{program}"), 1);
+        fixture.entry(program, &format!("Exec={program}"));
+        fixture.fill(&format!("home/{folder}/file"), 2);
+        assert_eq!(fixture.on_linux().sizes(program), ["program:itself: 1", "data:program-name: 2"]);
+    }
 }
 
 /// Without a game in there, the folder has only what the engine itself keeps.
@@ -687,6 +821,51 @@ fn a_bundle_without_a_usable_identifier_has_only_its_program() {
         assert_eq!(found.sizes(&bundle), ["program:itself: 1"]);
     }
     assert_eq!(found.everything_else(), 3);
+}
+
+/// Its space counts for where it is, as for a program on Linux (76).
+#[test]
+fn a_bundle_in_a_checkout_or_behind_a_link_is_listed() {
+    let fixture = Fixture::new();
+    fixture.repository("dev/tools", OWNER);
+    fixture.bundle("dev/tools/Editor.app", &information("com.example.editor"), 1);
+    fixture.link("home/Applications/Editor.app", "dev/tools/Editor.app");
+    fixture.bundle("elsewhere/2.0/Viewer.app", &information("com.example.viewer"), 2);
+    fixture.link("Applications/Viewer.app", "elsewhere/2.0/Viewer.app");
+    for identifier in ["com.example.editor", "com.example.viewer"] {
+        fixture.fill(&format!("home/Library/Caches/{identifier}/file"), 4);
+    }
+    let found = fixture.on_macos();
+    assert_eq!(found.applications(), ["Applications/Viewer.app", "home/Applications/Editor.app"]);
+    for bundle in found.applications() {
+        assert_eq!(found.sizes(&bundle), ["cache:identifier: 4"]);
+        assert!(found.names(&bundle)[1].starts_with("Program, without a size of its own: "));
+    }
+    assert_eq!(found.sizes("dev/tools"), ["worktree:dev/tools: 1"]);
+    assert_eq!(found.everything_else(), 2);
+}
+
+#[test]
+fn a_link_to_a_bundle_in_another_applications_folder_is_no_second_application() {
+    for (bundle, link) in [("Applications", "home/Applications"), ("home/Applications", "Applications")] {
+        let fixture = Fixture::new();
+        let bundle = format!("{bundle}/Editor.app");
+        fixture.bundle(&bundle, &information("com.example.editor"), 1);
+        fixture.link(&format!("{link}/Editor.app"), &bundle);
+        fixture.fill("home/Library/Caches/com.example.editor/file", 2);
+        let found = fixture.on_macos();
+        assert_eq!(found.applications(), [bundle.as_str()]);
+        assert_eq!(found.sizes(&bundle), ["program:itself: 1", "cache:identifier: 2"]);
+    }
+}
+
+/// Every application run from Electron's own bundle has this one.
+#[test]
+fn an_identifier_that_many_applications_have_is_no_evidence() {
+    let fixture = Fixture::new();
+    fixture.bundle("Applications/Electron.app", &information("com.github.Electron"), 1);
+    fixture.fill("home/Library/Caches/com.github.Electron/file", 2);
+    assert_eq!(fixture.on_macos().sizes("Applications/Electron.app"), ["program:itself: 1"]);
 }
 
 #[test]

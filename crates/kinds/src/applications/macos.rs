@@ -1,7 +1,7 @@
 //! Applications on macOS: the bundles in the Applications folders.
 
 use std::{
-    collections::BTreeSet,
+    collections::HashSet,
     fs::Metadata,
     io::Cursor,
     path::{Path, PathBuf},
@@ -10,7 +10,7 @@ use std::{
 use plist::Value;
 use reclaim_core::{Disk, Kind, Unit, read_file, text};
 
-use super::{Application, Evidence, NAME, Places, Role, drop_disputed, is_name, known, list};
+use super::{Application, Evidence, NAME, Places, Role, drop_disputed, folders, is_name, known, list};
 
 /// Finds applications the way macOS keeps them.
 pub struct OnMacos<'a> {
@@ -31,11 +31,14 @@ impl Kind for OnMacos<'_> {
     }
 
     fn find(&self, disk: &Disk) -> Vec<Unit> {
-        let places = Places::new(disk, self.root);
-        let folders = places.folders(USERS_APPLICATIONS, SYSTEMS_APPLICATIONS);
-        let bundles = folders.iter().flat_map(|folder| bundles_in(folder));
-        // One of them can be a link to another.
-        let bundles: BTreeSet<_> = bundles.filter_map(|bundle| places.resolve(&bundle)).collect();
+        let places = Places::new(disk);
+        let folders =
+            [folders(disk.home(), USERS_APPLICATIONS), folders(Path::new(self.root), SYSTEMS_APPLICATIONS)].concat();
+        let mut bundles: Vec<_> = folders.iter().flat_map(|folder| bundles_in(folder)).collect();
+        // One of them can be a link to another, and then it isn't a second application.
+        bundles.sort_by_key(|bundle| bundle.is_symlink());
+        let mut seen = HashSet::new();
+        bundles.retain(|bundle| bundle.canonicalize().is_ok_and(|bundle| seen.insert(bundle)));
         let mut applications: Vec<_> = bundles.into_iter().map(|bundle| application(bundle, &places)).collect();
         drop_disputed(&mut applications);
         applications.into_iter().map(Application::into_unit).collect()
@@ -64,7 +67,8 @@ fn application(bundle: PathBuf, places: &Places) -> Application {
         let settings = format!("Library/Preferences/{identifier}.plist");
         application.add(Role::Data, Evidence::Identifier, places.find(settings, Metadata::is_file));
     }
-    application.add(Role::Program, Evidence::Itself, Some(bundle));
+    let is_own = !bundle.is_symlink();
+    application.add_program(bundle, is_own, places);
     application
 }
 

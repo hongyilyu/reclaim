@@ -105,6 +105,15 @@ impl Application {
         }
     }
 
+    /// Claims a program where it is the application's own, and only lists it anywhere else. There a claim
+    /// would take apart a folder of the user, or of the tool that installed the program (76).
+    fn add_program(&mut self, program: PathBuf, is_own: bool, places: &Places) {
+        match places.resolve(&program).filter(|_| is_own) {
+            Some(program) => self.add(Role::Program, Evidence::Itself, Some(program)),
+            None => drop(self.unclaimed.insert(program)),
+        }
+    }
+
     fn has_data(&self) -> bool {
         self.owns.iter().any(|(role, ..)| *role != Role::Program)
     }
@@ -170,66 +179,42 @@ fn drop_disputed(applications: &mut [Application]) {
 /// Where the XDG base directory specification puts an application's folders, below the home folder.
 const XDG: [(Role, &str); 4] =
     [(Role::Data, ".local/share"), (Role::Data, ".config"), (Role::Data, ".local/state"), (Role::Cache, ".cache")];
-/// More folders that hold something of many applications.
-const SHARED: [&str; 29] = [
-    // The home folder.
-    "",
-    // What the file system standard has below `share`, for programs installed below `.local`.
-    ".local/share/dict",
-    ".local/share/doc",
-    ".local/share/games",
-    ".local/share/info",
-    ".local/share/locale",
-    ".local/share/man",
-    ".local/share/terminfo",
-    // What the desktop specifications share, and where desktops looked before them.
-    ".cache/thumbnails",
-    ".config/autostart",
-    ".fonts",
-    ".icons",
-    ".local/share/Trash",
-    ".local/share/applications",
-    ".local/share/backgrounds",
-    ".local/share/fonts",
-    ".local/share/icons",
-    ".local/share/keyrings",
-    ".local/share/mime",
-    ".local/share/sounds",
-    ".local/share/themes",
-    ".local/share/wallpapers",
-    ".themes",
-    // Where applications keep their data that run in something else.
-    ".config/Electron",
-    ".java",
-    ".local/share/godot/app_userdata",
-    ".local/share/love",
-    ".renpy",
-    ".wine",
+
+/// Names of folders that several programs write to themselves, so none of them owns one (71). This is what
+/// the sources list, and not every such folder there is.
+#[rustfmt::skip]
+const SHARED: &[&str] = &[
+    // The file system standard, below `share`.
+    "color", "dict", "doc", "games", "info", "locale", "man", "misc", "nls", "ppd", "sgml", "terminfo", "tmac",
+    "xml", "zoneinfo",
+    // The desktop specifications, and services that every desktop has.
+    "Trash", "applications", "autostart", "backgrounds", "dbus-1", "dconf", "desktop-directories", "fonts", "icons",
+    "keyrings", "menus", "mime", "sounds", "systemd", "themes", "thumbnails", "wallpapers",
+    // What applications are made with, when they have no folder of their own. `var` is Flatpak's.
+    "Electron", "com.github.Electron", "java", "love", "renpy", "var",
 ];
+
+/// Whether this can be the name of an application's own folder. Names come from files that anyone can
+/// write, so it can also be a path.
+fn is_name(name: &str) -> bool {
+    Path::new(name).components().eq([Component::Normal(name.as_ref())]) && !SHARED.contains(&name)
+}
 
 /// Says which files and folders can be an application's at all.
 struct Places<'a> {
     home: &'a Path,
-    /// Where the system starts, which is `/` outside of tests.
-    root: &'a Path,
     caches: Vec<PathBuf>,
+    /// Folders that no application owns, and neither what is around them.
     shared: Vec<PathBuf>,
 }
 
 impl<'a> Places<'a> {
-    fn new(disk: &'a Disk, root: &'a str) -> Self {
-        let shared: Vec<_> = XDG.iter().map(|(_, folder)| *folder).chain(SHARED).collect();
-        let mut places =
-            Self { home: disk.home(), root: Path::new(root), caches: cache_folders(disk), shared: Vec::new() };
-        places.shared = places.folders(&shared, &[]);
-        places
-    }
-
-    /// Those that exist of some folders of the user and then of the system, without links in their paths.
-    fn folders(&self, users: &[&str], systems: &[&str]) -> Vec<PathBuf> {
-        let users = users.iter().map(|folder| self.home.join(folder));
-        let folders = users.chain(systems.iter().map(|folder| self.root.join(folder)));
-        folders.filter_map(|folder| folder.canonicalize().ok()).collect()
+    fn new(disk: &'a Disk) -> Self {
+        let home = disk.home();
+        let mut shared = folders(home, &XDG.map(|(_, folder)| folder));
+        // Games made with this engine keep their data in the folder of its editor.
+        shared.extend(folders(home, &["", ".local", ".local/share/godot/app_userdata"]));
+        Self { home, caches: cache_folders(disk), shared }
     }
 
     /// Finds something of the right type below the home folder. A link never is, because it can lead to
@@ -252,9 +237,9 @@ impl<'a> Places<'a> {
     }
 }
 
-/// Whether this can be the name of one folder. Names come from files that anyone can write.
-fn is_name(name: &str) -> bool {
-    Path::new(name).components().eq([Component::Normal(name.as_ref())])
+/// Those of some folders that exist, without links in their paths.
+fn folders(around: &Path, folders: &[&str]) -> Vec<PathBuf> {
+    folders.iter().filter_map(|folder| around.join(folder).canonicalize().ok()).collect()
 }
 
 /// What is in a folder, in order. Nothing if it can't be read.
