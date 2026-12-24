@@ -50,6 +50,23 @@ Made in the design discussion of 2026-12-24. **Owner** means the project's owner
 | 51 | In 31, a tracked file counts as edited if Git was told to ignore changes to it, with `assume-unchanged` or `skip-worktree`. Git says nothing about such a file, so the mark is the only sign of an edit. It can show a project without one, and never hides one. In a sparse checkout, a file with `skip-worktree` that is missing doesn't count, because Git marks everything it leaves out like this. | Default |
 | 52 | A submodule is part of the checkout around it, and no project of its own, also with the user's commits. A checkout is a submodule if the one around it lists it in `.gitmodules` and in its index, or if Git keeps its history inside another repository's Git folder. That history belongs to the project whose folder it is in. If a submodule has other worktrees, those are a project of their own, wherever they are. If the checkout that was added is itself a linked worktree of a repository, only that worktree belongs to the checkout around it, and the repository stays what it is. | Default |
 
+## Applications
+
+What an application is on Linux is decided in 44. On macOS it is a bundle in one of the Applications folders: the system's, the user's, or the one in `/System`, and the folders directly in them.
+
+| # | Decision | By |
+|---|---|---|
+| 70 | A folder belongs to an application only by the evidence in this section. A wrong match is worse than a missing one, because the user decides from it. So a name has to be exactly the same, also in upper and lower case, and each part says which evidence it has. Everything else stays where it was. | Default |
+| 71 | On Linux, the evidence is a name. A folder with the name of the program or of its desktop entry belongs to it, in the XDG data, config, state and cache folders. So does a hidden folder with that name directly in the home folder. | Default |
+| 72 | A desktop entry has three names: that of its file, its `Name` and its `StartupWMClass`. They count only if the file is called like the program, as `editor.desktop` or `org.example.Editor.desktop` is for `editor`. Any other entry can be about something else, such as a web app that a browser opens or a game that a launcher starts. | Default |
+| 73 | Only services in the user's own folders count (44). Those of the system are parts of it. The name of a service isn't evidence, because a service often runs an interpreter such as Python, which would then own the folders. | Default |
+| 74 | On macOS, the evidence is the bundle identifier, in `Application Support`, `Containers`, `Preferences` and `Caches` of the user's library. Folders with only the application's name aren't matched. | Default |
+| 75 | A folder around the program that has its name belongs to it too, such as `/opt/editor`, but not in the home folder. There the user can have made it for anything. | Default |
+| 76 | A program in the home folder claims its file only in the user's own `bin` folder or in a folder of the application. Any other program is listed with its place, and counts for the folder it is in. That is a checkout, or a folder of the tool that installed it, and a claim inside would open that folder (45) and show names that only the tool knows. | Default |
+| 77 | What is in a checkout belongs to the project, also an application's settings. What is in a package cache belongs to the cache. A link isn't followed to find a folder, because it can lead to the user's own files. A path that several applications could claim stays with none of them. | Default |
+| 78 | T3 Code keeps the user's work in its own folder. It owns only the folders there that its source code names as its own, from a table in the code: its program, tools, database, connections and caches. Worktrees belong to their projects (11), and scratch folders are large folders. | Default |
+| 79 | Flatpak and Snap applications aren't recognized. They start through a shared program and keep their data in places of their own, and neither could be tried on a real system. | Default |
+
 ## Extending it
 
 | # | Decision | By |

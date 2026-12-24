@@ -1,0 +1,504 @@
+//! Applications, and why each folder belongs to one. Both systems are tested on both.
+
+use std::{
+    fs,
+    os::unix::fs::{PermissionsExt, symlink},
+};
+
+use reclaim_core::Finding;
+use reclaim_kinds::{
+    ALL,
+    applications::{OnLinux, OnMacos},
+};
+
+use crate::fixture::{Fixture, Found, OWNER, STRANGER};
+
+impl Fixture {
+    fn program(&self, path: &str, mib: u64) {
+        self.fill(path, mib);
+        fs::set_permissions(self.path(path), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn link(&self, path: &str, target: &str) {
+        fs::create_dir_all(self.path(path).parent().unwrap()).unwrap();
+        symlink(self.path(target), self.path(path)).unwrap();
+    }
+
+    fn entry(&self, id: &str, lines: &str) {
+        self.write(
+            &format!("home/.local/share/applications/{id}.desktop"),
+            &format!("[Desktop Entry]\nType=Application\n{lines}\n"),
+        );
+    }
+
+    fn service(&self, name: &str, command: &str) {
+        let text = format!("[Unit]\nDescription=Something\n\n[Service]\nType=simple\nExecStart={command}\n");
+        self.write(&format!("home/.config/systemd/user/{name}.service"), &text);
+    }
+
+    fn bundle(&self, path: &str, information: &[u8], mib: u64) {
+        self.fill(&format!("{path}/Contents/MacOS/program"), mib);
+        fs::write(self.path(&format!("{path}/Contents/Info.plist")), information).unwrap();
+    }
+
+    fn on_linux(&self) -> Found {
+        self.scan_folder("", &[&ALL[..2], &[&OnLinux]].concat())
+    }
+
+    fn on_macos(&self) -> Found {
+        self.scan_folder("", &[&ALL[..2], &[&OnMacos]].concat())
+    }
+}
+
+impl Found {
+    fn applications(&self) -> Vec<String> {
+        self.units("Applications")
+    }
+
+    fn names(&self, unit: &str) -> Vec<&str> {
+        let unit = self.scan.units.iter().find(|found| found.unit.key == unit).unwrap();
+        [&unit.unit.name].into_iter().chain(unit.unit.parts.iter().map(|part| &part.name)).map(String::as_str).collect()
+    }
+}
+
+/// Text and binary, as macOS writes them. The binary one is from Python's `plistlib`.
+const TEXT: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key>
+	<string>Something else</string>
+	<key>CFBundleIdentifier</key>
+	<string>IDENTIFIER</string>
+	<key>LSEnvironment</key>
+	<dict/>
+</dict>
+</plist>
+"#;
+const BINARY: &[u8] =
+    b"bplist00\xd3\x01\x02\x03\x04\x05\x06_\x10\x12CFBundleIdentifier\x5cCFBundleName]LSEnvironment_\x10\
+      \x12com.example.viewer^Something else\xd0\x08\x0f$1?Tc\0\0\0\0\0\0\x01\x01\0\0\0\0\0\0\0\x07\0\0\0\0\
+      \0\0\0\0\0\0\0\0\0\0\0d";
+
+fn information(identifier: &str) -> Vec<u8> {
+    TEXT.replace("IDENTIFIER", identifier).into_bytes()
+}
+
+#[test]
+fn the_kind_for_this_system_is_registered() {
+    let fixture = Fixture::new();
+    fixture.program("home/.local/bin/editor", 1);
+    fixture.fill("home/.config/editor/file", 1);
+    fixture.bundle("home/Applications/Editor.app", &information("com.example.editor"), 1);
+    let expected = if cfg!(target_os = "macos") { "home/Applications/Editor.app" } else { "editor" };
+    assert_eq!(fixture.scan().applications(), [expected]);
+}
+
+#[test]
+fn a_folder_named_like_the_program_is_its_own() {
+    let fixture = Fixture::new();
+    fixture.program("home/.local/bin/editor", 1);
+    let places = [".local/share/editor", ".config/editor", ".local/state/editor", ".editor", ".cache/editor"];
+    for (place, mib) in places.iter().zip([2, 4, 8, 16, 32]) {
+        fixture.fill(&format!("home/{place}/file"), mib);
+    }
+    let found = fixture.on_linux();
+    assert_eq!(found.applications(), ["editor"]);
+    assert_eq!(found.sizes("editor"), ["program:itself: 1", "data:program-name: 30", "cache:program-name: 32"]);
+    assert_eq!(
+        found.names("editor"),
+        ["editor", "Program", "Data, named like the program", "Cache, named like the program"]
+    );
+    assert_eq!(found.part("editor", "cache:program-name").finding, Some(Finding::GrowsBack));
+    assert_eq!(found.part("editor", "data:program-name").finding, None);
+    assert_eq!(found.everything_else(), 0);
+}
+
+#[test]
+fn a_folder_named_like_the_desktop_entry_belongs_to_its_program() {
+    let fixture = Fixture::new();
+    for (program, id, more) in [
+        ("Editor", "editor", ""),
+        ("mailer", "org.example.Mailer", "Name=Post\nStartupWMClass=PostWindow"),
+        ("music player", "music player", "Name=Music"),
+    ] {
+        fixture.program(&format!("home/bin/{program}"), 1);
+        fixture.entry(id, &format!("Exec=\"{program}\" --open %U\n{more}\n[Desktop Action new]\nName=New\nExec=other"));
+    }
+    fixture.fill("home/.config/editor/file", 2);
+    fixture.fill("home/.config/Post/file", 4);
+    fixture.fill("home/.cache/PostWindow/file", 8);
+    fixture.fill("home/.local/share/org.example.Mailer/file", 16);
+    fixture.fill("home/.Music/file", 32);
+    fixture.fill("home/.config/New/file", 64);
+
+    let found = fixture.on_linux();
+    assert_eq!(found.applications(), ["Editor", "mailer", "music player"]);
+    assert_eq!(found.sizes("Editor"), ["program:itself: 1", "data:entry-name: 2"]);
+    assert_eq!(found.sizes("mailer"), ["program:itself: 1", "data:entry-name: 20", "cache:entry-name: 8"]);
+    assert_eq!(found.sizes("music player"), ["program:itself: 1", "data:entry-name: 32"]);
+    assert_eq!(found.names("mailer")[..2], ["Post", "Program"]);
+    assert_eq!(found.everything_else(), 64);
+}
+
+#[test]
+fn an_entry_can_be_called_like_what_its_command_links_to() {
+    let fixture = Fixture::new();
+    fixture.program("opt/browser/browser", 1);
+    fixture.link("home/bin/browser-stable", "opt/browser/browser");
+    fixture.entry("browser", "Exec=browser-stable %U");
+    fixture.fill("home/.config/browser/file", 2);
+    let found = fixture.on_linux();
+    assert_eq!(found.sizes("browser-stable"), ["program:itself: 1", "data:entry-name: 2"]);
+}
+
+/// Otherwise a browser would own what a web app keeps, and be called like it.
+#[test]
+fn an_entry_that_starts_something_through_another_program_says_nothing_about_it() {
+    let fixture = Fixture::new();
+    fixture.program("home/bin/browser", 1);
+    fixture.entry("a-web-app", "Exec=browser --app=https://example.com\nName=Chat\nStartupWMClass=Chat");
+    fixture.entry("browser", "Exec=browser %U\nName=The Browser");
+    for (folder, mib) in [(".config/browser", 2), (".config/Chat", 4), (".cache/a-web-app", 8)] {
+        fixture.fill(&format!("home/{folder}/file"), mib);
+    }
+    let found = fixture.on_linux();
+    assert_eq!(found.applications(), ["browser"]);
+    assert_eq!(found.sizes("browser"), ["program:itself: 1", "data:program-name: 2"]);
+    assert_eq!(found.names("browser")[0], "The Browser");
+    assert_eq!(found.everything_else(), 12);
+}
+
+#[test]
+fn a_program_that_runs_as_a_user_service_is_an_application() {
+    let fixture = Fixture::new();
+    for name in ["one", "two"] {
+        fixture.program(&format!("opt/{name}"), 1);
+        fixture.fill(&format!("home/.{name}/file"), 2);
+    }
+    fixture.service("first", &format!("-{} --serve", fixture.path("opt/one").display()));
+    fixture.service("second", "%h/../opt/two");
+    let found = fixture.on_linux();
+    assert_eq!(found.applications(), ["one", "two"]);
+    for name in ["one", "two"] {
+        assert_eq!(found.sizes(name), ["program:itself: 1", "data:program-name: 2"]);
+    }
+}
+
+#[test]
+fn the_folder_around_a_program_is_its_own_outside_the_home_folder() {
+    let fixture = Fixture::new();
+    for folder in ["opt", "home/apps"] {
+        fixture.program(&format!("{folder}/viewer/bin/viewer"), 1);
+        fixture.fill(&format!("{folder}/viewer/lib/library"), 2);
+    }
+    fixture.fill("home/.viewer/file", 4);
+    let program = "home/.local/bin/viewer";
+    fixture.link(program, "opt/viewer/bin/viewer");
+    let found = fixture.on_linux();
+    assert_eq!(found.sizes("viewer"), ["program:itself: 1", "program:around-program: 2", "data:program-name: 4"]);
+
+    // The user can have made this one, and keep anything in it.
+    fs::remove_file(fixture.path(program)).unwrap();
+    fixture.link(program, "home/apps/viewer/bin/viewer");
+    let found = fixture.on_linux();
+    assert_eq!(found.sizes("viewer"), ["data:program-name: 4"]);
+    let path = fixture.path("home/apps/viewer/bin/viewer");
+    let name = format!("Program, counted with the folder it is in: {}", path.display());
+    assert_eq!(found.names("viewer")[1], name);
+    assert_eq!(found.everything_else(), 6);
+}
+
+#[test]
+fn a_folder_that_only_looks_similar_is_not_matched() {
+    let fixture = Fixture::new();
+    fixture.program("home/.local/bin/editor", 1);
+    fixture.fill("home/.config/editor/file", 2);
+    let others = [
+        ".config/Editor",
+        ".config/editor-next",
+        ".cache/editor.bak",
+        ".editorrc",
+        "editor",
+        ".local/editor",
+        ".config/company/editor",
+        ".cache/my-editor",
+    ];
+    for folder in others {
+        fixture.fill(&format!("home/{folder}/file"), 1);
+    }
+    // A link can lead to the user's own files.
+    fixture.fill("home/documents/file", 1);
+    fixture.link("home/.editor", "home/documents");
+    let found = fixture.on_linux();
+    assert_eq!(found.sizes("editor"), ["program:itself: 1", "data:program-name: 2"]);
+    assert_eq!(found.everything_else(), others.len() as u64 + 1);
+}
+
+#[test]
+fn a_folder_that_two_applications_could_claim_stays_with_neither() {
+    let fixture = Fixture::new();
+    for name in ["one", "two", "three"] {
+        fixture.program(&format!("home/bin/{name}"), 1);
+        fixture.entry(name, &format!("Exec={name}\nStartupWMClass=Shared"));
+    }
+    // Without data this is no application, so it disputes nothing.
+    fixture.link("home/bin/another-name-for-one", "home/bin/one");
+    fixture.fill("home/.config/Shared/file", 2);
+    fixture.fill("home/.config/one/file", 4);
+    fixture.fill("home/.config/two/file", 8);
+    let found = fixture.on_linux();
+    assert_eq!(found.applications(), ["one", "two"]);
+    assert_eq!(found.sizes("one"), ["program:itself: 1", "data:program-name: 4"]);
+    assert_eq!(found.sizes("two"), ["program:itself: 1", "data:program-name: 8"]);
+    assert_eq!(found.everything_else(), 3);
+}
+
+#[test]
+fn what_is_not_installed_or_has_no_data_is_no_application() {
+    let fixture = Fixture::new();
+    for name in ["gone", "removed", "text", "empty", "wordy"] {
+        fixture.fill(&format!("home/.config/{name}/file"), 1);
+    }
+    fixture.program("home/.local/bin/small-tool", 1);
+    fixture.link("home/.local/bin/gone", "opt/gone");
+    fixture.entry("removed", &format!("Name=Removed\nExec={} %F", fixture.path("opt/removed").display()));
+    fixture.service("removed", "/opt/not/there/removed");
+    fixture.write("home/.local/bin/text", "not a program");
+    fixture.fill("home/.local/bin/folder/file", 1);
+    fixture.fill("home/.config/folder/file", 1);
+    fixture.entry("empty", "Exec=\nName=empty");
+    fixture.entry("wordy", "Name=wordy");
+    fixture.write("home/.local/share/applications/broken.desktop", "\u{0}\n==\n[Desktop Entry\nExec");
+    let found = fixture.on_linux();
+    assert_eq!(found.applications(), [""; 0]);
+    assert_eq!(found.everything_else(), 8);
+}
+
+/// Each of these would otherwise be the home folder, or one that every application uses.
+#[test]
+fn a_folder_that_holds_everything_is_nobodys() {
+    let fixture = Fixture::new();
+    for name in ["config", "local", "cache"] {
+        fixture.program(&format!("home/bin/{name}"), 1);
+    }
+    fixture.program("home/bin/odd", 1);
+    fixture.entry("odd", "Exec=odd\nName=\nStartupWMClass=..");
+    fixture.program("home/bin/strange", 1);
+    fixture.entry("strange", "Exec=strange\nName=.\nStartupWMClass=other/");
+    for folder in [".config/other", ".local/share/other", ".cache/other", "documents"] {
+        fixture.fill(&format!("home/{folder}/file"), 1);
+    }
+    let found = fixture.on_linux();
+    assert_eq!(found.applications(), [""; 0]);
+    assert_eq!(found.everything_else(), 9);
+}
+
+#[test]
+fn what_is_in_a_checkout_belongs_to_the_project() {
+    let fixture = Fixture::new();
+    fixture.repository("dotfiles", OWNER);
+    fixture.fill("dotfiles/config/editor/settings", 1);
+    fixture.link("home/.config", "dotfiles/config");
+    fixture.repository("dev/editor", OWNER);
+    fixture.cargo_target("dev/editor/target", 2);
+    let program = "dev/editor/target/debug/program";
+    fs::set_permissions(fixture.path(program), fs::Permissions::from_mode(0o755)).unwrap();
+    fixture.link("home/.local/bin/editor", program);
+    fixture.fill("home/.editor/file", 4);
+    // The user's own settings, with a repository of their own.
+    fixture.repository("home/.local/share/editor", OWNER);
+    fixture.fill("home/.local/share/editor/file", 8);
+
+    let found = fixture.on_linux();
+    assert_eq!(found.sizes("editor"), ["data:program-name: 4"]);
+    assert!(found.names("editor")[1].starts_with("Program, counted with"), "{:?}", found.names("editor"));
+    assert_eq!(found.sizes("dotfiles"), ["worktree:dotfiles: 1"]);
+    assert_eq!(found.sizes("dev/editor"), ["build:Rust:dev/editor: 2"]);
+    assert_eq!(found.sizes("home/.local/share/editor"), ["worktree:home/.local/share/editor: 8"]);
+}
+
+/// 41: such a project owns only its history.
+#[test]
+fn a_home_folder_that_is_a_checkout_leaves_applications_their_folders() {
+    let fixture = Fixture::new();
+    fixture.repository("home", OWNER);
+    fixture.program("home/.local/bin/editor", 1);
+    fixture.fill("home/.config/editor/file", 2);
+    assert_eq!(fixture.on_linux().sizes("editor"), ["program:itself: 1", "data:program-name: 2"]);
+}
+
+/// 1b and 13.
+#[test]
+fn an_application_owns_the_repositories_it_downloaded_and_no_project() {
+    let fixture = Fixture::new();
+    fixture.program("home/.local/bin/editor", 1);
+    let plugin = "home/.local/share/editor/plugins/one";
+    fixture.repository(plugin, STRANGER);
+    fixture.fill(&format!("{plugin}/file"), 2);
+    fixture.fill(&format!("{plugin}/.git/objects/pack/pack"), 4);
+    fixture.repository("dev/app", OWNER);
+    fixture.git("dev/app", &["worktree", "add", "--quiet", "-b", "side", "../../home/.local/share/editor/side"]);
+    fixture.fill("home/.local/share/editor/side/file", 8);
+    let found = fixture.on_linux();
+    assert_eq!(found.sizes("editor"), ["program:itself: 1", "data:program-name: 6"]);
+    assert_eq!(found.sizes("dev/app"), ["worktree:home/.local/share/editor/side: 8"]);
+}
+
+#[test]
+fn a_package_cache_stays_with_its_language() {
+    let fixture = Fixture::new();
+    for (name, mib) in [("npm", 1), ("cargo", 2)] {
+        fixture.program(&format!("home/.local/bin/{name}"), mib);
+    }
+    let (npm, cargo) = if cfg!(target_os = "macos") { (".npm", ".cargo/git") } else { (".npm", ".cargo/registry") };
+    fixture.fill(&format!("home/{npm}/file"), 4);
+    fixture.fill(&format!("home/{cargo}/file"), 8);
+    fixture.fill("home/.cargo/bin/tool", 16);
+    let found = fixture.on_linux();
+    assert_eq!(found.applications(), ["cargo"]);
+    assert_eq!(found.sizes("cargo"), ["program:itself: 2", "data:program-name: 16"]);
+    assert_eq!(
+        (found.sizes("Node"), found.sizes("Rust")),
+        (vec!["cache:npm: 4".into()], vec!["cache:Cargo: 8".into()])
+    );
+}
+
+/// 4c and 11. The scratch folders have to stay rows of their own.
+#[test]
+fn t3_code_owns_neither_worktrees_nor_scratch_folders() {
+    let fixture = Fixture::on_disk();
+    fixture.write("home/.local/bin/t3", "");
+    fixture.program("home/.t3/runtime/versions/1/t3", 1);
+    fixture.fill("home/.t3/runtime/versions/1/library", 2);
+    fixture.service("t3code", "%h/.t3/runtime/versions/1/t3 serve");
+    for (folder, mib) in [("userdata", 4), ("caches/npm", 8), ("tools/one", 16), ("rest", 32), ("ssh-launch", 1)] {
+        fixture.fill(&format!("home/.t3/{folder}/file"), mib);
+    }
+    fixture.fill("home/.cache/t3code/file", 64);
+    fixture.fill_large("home/.t3/scratch/first conversation");
+    fixture.fill_large("home/.t3/scratch/second conversation");
+    fixture.repository("dev/app", OWNER);
+    fixture.git("dev/app", &["worktree", "add", "--quiet", "-b", "side", "../../home/.t3/worktrees/app/side"]);
+    fixture.fill("home/.t3/worktrees/app/side/file", 2);
+
+    let found = fixture.on_linux();
+    assert_eq!(found.applications(), ["t3"]);
+    assert_eq!(found.names("t3")[0], "T3 Code");
+    assert_eq!(found.sizes("t3"), ["program:itself: 1", "program:known: 18", "data:known: 5", "cache:known: 72"]);
+    assert_eq!(found.sizes("dev/app"), ["worktree:home/.t3/worktrees/app/side: 2"]);
+    assert_eq!(found.large_folders(), ["home/.t3/scratch/first conversation", "home/.t3/scratch/second conversation"]);
+    assert_eq!(found.everything_else(), 32);
+}
+
+/// Claiming a program in there would open the row, and show folders with names only the tool knows.
+#[test]
+fn a_program_in_the_folder_of_another_tool_leaves_that_folder_whole() {
+    let fixture = Fixture::on_disk();
+    for version in ["1", "2"] {
+        fixture.fill_large(&format!("home/.versions/kits/{version}"));
+    }
+    fixture.program("home/.versions/kits/1/bin/editor", 1);
+    fixture.link("home/.local/bin/editor", "home/.versions/kits/1/bin/editor");
+    fixture.fill("home/.config/editor/file", 2);
+    let found = fixture.on_linux();
+    assert_eq!(found.large_folders(), ["home/.versions"]);
+    assert_eq!(found.scan.large_folders[0].units_inside, [0; 0]);
+    assert_eq!(found.sizes("editor"), ["data:program-name: 2"]);
+}
+
+#[test]
+fn a_bundle_owns_the_folders_with_its_identifier() {
+    let fixture = Fixture::new();
+    let bundles = [
+        ("Applications/Editor.app", information("com.example.editor")),
+        ("Applications/Tools/Viewer.app", BINARY.to_vec()),
+    ];
+    for (bundle, information) in &bundles {
+        fixture.bundle(&format!("home/{bundle}"), information, 1);
+    }
+    for identifier in ["com.example.editor", "com.example.viewer"] {
+        for (place, mib) in [("Application Support", 2), ("Containers", 4), ("Caches", 8)] {
+            fixture.fill(&format!("home/Library/{place}/{identifier}/file"), mib);
+        }
+        fixture.fill(&format!("home/Library/Preferences/{identifier}.plist"), 16);
+    }
+    for similar in ["Application Support/Editor", "Caches/com.example.editor.helper", "Caches/com.example"] {
+        fixture.fill(&format!("home/Library/{similar}/file"), 1);
+    }
+    let found = fixture.on_macos();
+    assert_eq!(found.applications(), ["home/Applications/Editor.app", "home/Applications/Tools/Viewer.app"]);
+    for bundle in found.applications() {
+        assert_eq!(found.sizes(&bundle), ["program:itself: 1", "data:identifier: 22", "cache:identifier: 8"]);
+    }
+    let editor = fixture.path("home/Applications/Editor.app").display().to_string();
+    let data = "Data, named by its bundle identifier";
+    assert_eq!(found.names(&editor), ["Editor", "Program", data, "Cache, named by its bundle identifier"]);
+    assert_eq!(found.everything_else(), 3);
+}
+
+#[test]
+fn a_bundle_without_a_usable_identifier_has_only_its_program() {
+    let fixture = Fixture::new();
+    let broken: [(&str, &[u8]); 5] = [
+        ("Damaged", b"bplist00 and then nothing"),
+        ("Empty", b""),
+        ("None", b"<plist version=\"1.0\"><dict/></plist>"),
+        ("Nameless", &information("")),
+        ("Outside", &information("../../documents")),
+    ];
+    for (name, information) in broken {
+        fixture.bundle(&format!("home/Applications/{name}.app"), information, 1);
+    }
+    fixture.fill("home/Library/Caches/file", 1);
+    fixture.fill("home/documents/file", 1);
+    fixture.fill("home/Applications/file.app", 1);
+    let found = fixture.on_macos();
+    assert_eq!(found.applications().len(), broken.len());
+    for bundle in found.applications() {
+        assert_eq!(found.sizes(&bundle), ["program:itself: 1"]);
+    }
+    assert_eq!(found.everything_else(), 3);
+}
+
+#[test]
+fn two_bundles_with_one_identifier_leave_the_data_to_nobody() {
+    let fixture = Fixture::new();
+    for name in ["Editor", "Editor Preview"] {
+        fixture.bundle(&format!("home/Applications/{name}.app"), &information("com.example.editor"), 1);
+    }
+    fixture.link("home/Applications/Tools/Editor.app", "home/Applications/Editor.app");
+    fixture.fill("home/Library/Caches/com.example.editor/file", 2);
+    let found = fixture.on_macos();
+    assert_eq!(found.applications(), ["home/Applications/Editor Preview.app", "home/Applications/Editor.app"]);
+    assert_eq!(found.sizes("home/Applications/Editor.app"), ["program:itself: 1"]);
+    assert_eq!(found.everything_else(), 2);
+}
+
+#[test]
+fn t3_code_on_macos_owns_the_same_folders() {
+    let fixture = Fixture::new();
+    fixture.bundle("home/Applications/T3 Code.app", &information("com.t3tools.t3code"), 1);
+    fixture.fill("home/.t3/userdata/file", 2);
+    fixture.fill("home/.t3/scratch/conversation/file", 4);
+    fixture.fill("home/Library/Caches/com.t3tools.t3code/file", 8);
+    let found = fixture.on_macos();
+    let bundle = "home/Applications/T3 Code.app";
+    assert_eq!(found.sizes(bundle), ["program:itself: 1", "data:known: 2", "cache:identifier: 8"]);
+    assert_eq!(found.everything_else(), 4);
+}
+
+/// 1g.
+#[test]
+fn looking_for_applications_changes_nothing() {
+    let fixture = Fixture::new();
+    fixture.program("home/.local/bin/editor", 1);
+    fixture.entry("editor", "Exec=editor");
+    fixture.service("editor", "%h/.local/bin/editor");
+    fixture.fill("home/.config/editor/file", 1);
+    fixture.bundle("home/Applications/Editor.app", BINARY, 1);
+    let before = fixture.state();
+    fixture.on_linux();
+    fixture.on_macos();
+    assert_eq!(fixture.state(), before);
+}
