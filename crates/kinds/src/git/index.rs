@@ -1,16 +1,21 @@
 //! Looks into a checkout's index before Git does.
 
-use std::path::Path;
-
 use reclaim_core::read_file;
 
-/// Whether Git can read an index without changing the repository. It updates the time of a shared index
-/// that this one is split from, and it writes the folders that a sparse index leaves out. No setting
-/// prevents either.
-pub(crate) fn is_safe_to_read(index: &Path, has_long_checksums: bool) -> bool {
-    let checksum = if has_long_checksums { 32 } else { 20 };
-    let extensions = read_file(index).and_then(|index| extensions(&index, checksum));
-    extensions.is_some_and(|names| !names.contains(b"link") && !names.contains(b"sdir"))
+use super::{command::GitError, repository::Checkout};
+
+/// Whether a checkout has an index, as it does unless nothing was checked out. Fails if Git can't read it
+/// without a change to the repository. It updates the time of a shared index that this one is split from,
+/// and it writes the folders that a sparse index leaves out. No setting prevents either.
+pub(crate) fn has_index(checkout: &Checkout) -> Result<bool, GitError> {
+    let index = checkout.git_folder.join("index");
+    if !index.try_exists()? {
+        return Ok(false);
+    }
+    let index = read_file(&index).ok_or(GitError::DamagedIndex)?;
+    // A repository uses one of two kinds of checksum, and only the right one leads to the end.
+    let names = extensions(&index, 20).or_else(|| extensions(&index, 32)).ok_or(GitError::DamagedIndex)?;
+    if names.contains(b"link") || names.contains(b"sdir") { Err(GitError::UnsafeIndex) } else { Ok(true) }
 }
 
 /// The names of the extensions, which follow the entries. Nothing if this is no index. Git describes the

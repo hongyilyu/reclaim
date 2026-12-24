@@ -5,14 +5,17 @@ use std::{
     env,
     ffi::{OsStr, OsString},
     io,
-    os::unix::ffi::OsStrExt,
+    os::unix::ffi::{OsStrExt, OsStringExt},
     path::{Path, PathBuf},
     process::Command,
 };
 
-use reclaim_core::Disk;
+use reclaim_core::{Disk, read_start};
 
-use super::repository::Repository;
+use super::{
+    index::has_index,
+    repository::{Checkout, Repository},
+};
 
 /// Why Git gave no answer.
 #[derive(Debug, thiserror::Error)]
@@ -21,8 +24,9 @@ pub(crate) enum GitError {
     System(#[from] io::Error),
     #[error("{0}")]
     Failed(String),
-    /// See [`super::index::is_safe_to_read`].
-    #[error("its index can't be read, or not without a change to the repository")]
+    #[error("its index can't be read")]
+    DamagedIndex,
+    #[error("Git would change it by reading its index, which is split or sparse")]
     UnsafeIndex,
 }
 
@@ -80,13 +84,14 @@ pub(crate) fn git<S: AsRef<OsStr>>(
     }
 }
 
-/// Keys and values as `git config --list -z` prints them.
+/// Keys and values as `git config --list -z` prints them. A key can be there without a value.
 pub(crate) fn entries(output: &[u8]) -> Vec<(String, OsString)> {
     let entry = |entry: &[u8]| {
-        let end = entry.iter().position(|byte| *byte == b'\n')?;
-        Some((String::from_utf8_lossy(&entry[..end]).into_owned(), OsStr::from_bytes(&entry[end + 1..]).to_owned()))
+        let mut fields = entry.splitn(2, |byte| *byte == b'\n').map(OsStr::from_bytes);
+        let key = fields.next().unwrap_or_default().to_string_lossy().into_owned();
+        (key, fields.next().unwrap_or_default().to_owned())
     };
-    output.split(|byte| *byte == 0).filter_map(entry).collect()
+    output.split(|byte| *byte == 0).map(entry).collect()
 }
 
 pub(crate) fn check_git(folder: &Path) -> Result<(), GitError> {
@@ -115,6 +120,9 @@ pub(crate) fn identities(disk: &Disk) -> Vec<String> {
             }
         };
         for (key, value) in entries(&output) {
+            if value.is_empty() {
+                continue;
+            }
             if matches!(key.as_str(), "user.email" | "author.email" | "committer.email") {
                 emails.push(value.to_string_lossy().into_owned());
             } else if key == "include.path" || (key.starts_with("includeif.") && key.ends_with(".path")) {
@@ -127,14 +135,63 @@ pub(crate) fn identities(disk: &Disk) -> Vec<String> {
     emails
 }
 
-/// The names of a repository's remotes, and where Git fetches from.
-pub(crate) fn remotes(repository: &Repository) -> Result<Vec<(String, String)>, GitError> {
+/// What a repository says about others.
+pub(crate) struct Remotes {
+    /// The path of the one that Git cloned.
+    pub(crate) original: Option<OsString>,
+    /// Whether Git fetches from a network or pushes to one.
+    pub(crate) are_on_a_network: bool,
+}
+
+/// Git's answer has the addresses that it uses, and the configuration can have others for them.
+pub(crate) fn remotes(repository: &Repository) -> Result<Remotes, GitError> {
     let output = ask(repository, &["remote", "--verbose"])?;
-    let remote = |line: &str| {
-        let (name, url) = line.split_once('\t')?;
-        Some((name.to_owned(), url.rsplit_once(" (fetch)")?.0.to_owned()))
+    let (mut has_origin, mut are_on_a_network) = (false, false);
+    // A name, a tab, an address and `(fetch)` or `(push)`. After the tab can also be nothing.
+    for line in output.split(|byte| *byte == b'\n') {
+        let Some(tab) = line.iter().position(|byte| *byte == b'\t') else { continue };
+        has_origin |= line.starts_with(b"origin\t") && line.windows(8).any(|bytes| bytes == b" (fetch)");
+        are_on_a_network |= !is_path(&line[tab + 1..]);
+    }
+    // The log starts with how the repository came to be. A bare one has no log, and an old log can be cut.
+    // Git calls what it cloned `origin`, so that is the next best answer.
+    let log = read_start(&repository.git_folder.join("logs/HEAD")).unwrap_or_default();
+    let first = log.split(|byte| *byte == b'\n').next().unwrap_or_default();
+    let message = first.splitn(2, |byte| *byte == b'\t').nth(1).unwrap_or_default();
+    let original = if let Some(address) = message.strip_prefix(b"clone: from ") {
+        Some(address.to_vec())
+    } else if has_origin && !message.starts_with(b"commit (initial)") {
+        let address = ask(repository, &["remote", "get-url", "origin"])?;
+        Some(address.strip_suffix(b"\n").unwrap_or(&address).to_vec())
+    } else {
+        None
     };
-    Ok(String::from_utf8_lossy(&output).lines().filter_map(remote).collect())
+    let original = original.filter(|address| is_path(address)).map(OsString::from_vec);
+    Ok(Remotes { original, are_on_a_network })
+}
+
+/// Git reads `host:path` as a place on a network, unless a slash comes before the colon.
+fn is_path(address: &[u8]) -> bool {
+    address.starts_with(b"file://") || !address.iter().take_while(|byte| **byte != b'/').any(|byte| *byte == b':')
+}
+
+/// Where an address that is a path leads from a folder.
+pub(crate) fn resolve(address: &OsStr, folder: &Path) -> PathBuf {
+    let Some(address) = address.as_bytes().strip_prefix(b"file://") else { return folder.join(address) };
+    // The path follows the name of this computer, which is usually left out.
+    let start = address.iter().position(|byte| *byte == b'/').unwrap_or_default();
+    let mut rest = &address[start..];
+    let mut path = Vec::new();
+    while let [byte, others @ ..] = rest {
+        let escaped = match rest {
+            [b'%', code @ ..] => code.get(..2).filter(|code| code.iter().all(u8::is_ascii_hexdigit)),
+            _ => None,
+        };
+        let escaped = escaped.and_then(|code| u8::from_str_radix(str::from_utf8(code).ok()?, 16).ok());
+        path.push(escaped.unwrap_or(*byte));
+        rest = if escaped.is_some() { &others[2..] } else { others };
+    }
+    PathBuf::from(OsStr::from_bytes(&path))
 }
 
 /// Whether anything in the repository was written or committed by one of these people.
@@ -153,16 +210,30 @@ pub(crate) fn has_commit_by(repository: &Repository, emails: &[String]) -> Resul
 
 /// Whether a checkout has the repository in this folder as a submodule. That one can have its own `.git`
 /// folder, as it does if it was cloned before it was added.
-pub(crate) fn has_submodule(checkout: &Path, folder: &Path) -> Result<bool, GitError> {
-    let list = checkout.join(".gitmodules");
+pub(crate) fn has_submodule(checkout: &Checkout, folder: &Path) -> Result<bool, GitError> {
+    let list = checkout.path.join(".gitmodules");
     if !list.symlink_metadata().is_ok_and(|metadata| metadata.is_file()) {
         return Ok(false);
     }
     let arguments = ["config".as_ref(), "--file".as_ref(), list.as_os_str(), "--list".as_ref(), "-z".as_ref()];
-    let output = git(checkout, None, &[], &arguments)?;
+    let names = entries(&git(&checkout.path, None, &[], &arguments)?);
+    let path = folder.strip_prefix(&checkout.path).unwrap_or(folder).as_os_str();
     let is_path = |key: &str| key.starts_with("submodule.") && key.ends_with(".path");
-    let is_folder = |path: &OsStr| folder.strip_prefix(checkout).is_ok_and(|folder| folder == path);
-    Ok(entries(&output).iter().any(|(key, value)| is_path(key) && is_folder(value)))
+    if !names.iter().any(|(key, value)| is_path(key) && value == path) {
+        return Ok(false);
+    }
+
+    // The list can still name one that is gone. If the index can't say, the name has to do.
+    match has_index(checkout) {
+        Err(_) => return Ok(true),
+        Ok(false) => return Ok(false),
+        Ok(true) => {}
+    }
+    let arguments = ["--literal-pathspecs", "ls-files", "--stage", "-z", "--"].map(OsStr::new);
+    let output = git(&checkout.path, Some(&checkout.git_folder), &[], &[&arguments, [path].as_slice()].concat())?;
+    // Git also lists what is inside the folder. A tab comes before the path.
+    let is_folder = |entry: &[u8]| entry.splitn(2, |byte| *byte == b'\t').nth(1) == Some(path.as_bytes());
+    Ok(output.split(|byte| *byte == 0).any(|entry| entry.starts_with(b"160000 ") && is_folder(entry)))
 }
 
 fn ask<S: AsRef<OsStr>>(repository: &Repository, arguments: &[S]) -> Result<Vec<u8>, GitError> {
@@ -173,14 +244,16 @@ fn ask<S: AsRef<OsStr>>(repository: &Repository, arguments: &[S]) -> Result<Vec<
 mod tests {
     use super::*;
 
-    /// Two names can look the same as text.
     #[test]
-    fn a_submodule_is_known_by_the_bytes_of_its_name() -> Result<(), GitError> {
-        let folder = tempfile::tempdir()?;
-        std::fs::write(folder.path().join(".gitmodules"), "[submodule \"one\"]\n\tpath = name-\u{fffd}\n")?;
-        let is_submodule = |name: &[u8]| has_submodule(folder.path(), &folder.path().join(OsStr::from_bytes(name)));
-        assert!(is_submodule("name-\u{fffd}".as_bytes())?);
-        assert!(!is_submodule(b"name-\xff")?);
-        Ok(())
+    fn an_address_of_a_file_leads_where_git_goes() {
+        let resolve = |address: &str| resolve(address.as_ref(), Path::new("/home/ada/app"));
+        assert_eq!(resolve("../library"), Path::new("/home/ada/app/../library"));
+        assert_eq!(resolve("/srv/100%25"), Path::new("/srv/100%25"));
+        assert_eq!(resolve("file:///srv/a%20b%2"), Path::new("/srv/a b%2"));
+        assert_eq!(resolve("file://localhost/srv/%C3%A9%+f"), Path::new("/srv/\u{e9}%+f"));
+        assert_eq!(
+            ["a:b", "a/b:c", "https://a/b", "file:///a"].map(|address| is_path(address.as_bytes())),
+            [false, true, false, true]
+        );
     }
 }

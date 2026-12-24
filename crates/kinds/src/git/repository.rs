@@ -36,7 +36,7 @@ pub(crate) struct Checkout {
 impl Repository {
     /// The folder of its main checkout, if that isn't on the scanned disk but known from the Git folder.
     pub(crate) fn unseen_checkout(&self) -> Option<&Path> {
-        let is_seen = !self.submodules.is_empty() || self.checkouts.iter().any(|checkout| !checkout.is_linked);
+        let is_seen = self.checkouts.iter().any(|checkout| !checkout.is_linked);
         self.git_folder.parent().filter(|_| !is_seen && self.git_folder.ends_with(".git"))
     }
 
@@ -55,7 +55,8 @@ impl Repository {
     pub(crate) fn place(&self) -> &Path {
         let main =
             self.checkouts.first().filter(|checkout| !checkout.is_linked).map(|checkout| checkout.path.as_path());
-        let submodule = self.submodules.first().map(PathBuf::as_path);
+        // Another project can also have a linked worktree as its submodule.
+        let submodule = self.submodules.first().filter(|_| self.is_submodule).map(PathBuf::as_path);
         let around = || self.git_folder.parent().filter(|_| self.git_folder.ends_with(".git"));
         main.or(submodule).or_else(around).unwrap_or(&self.git_folder)
     }
@@ -88,10 +89,9 @@ pub(crate) fn find_repositories(disk: &Disk) -> Vec<Repository> {
     repositories
 }
 
-/// The folder of the checkout around the one in this folder.
-pub(crate) fn checkout_around<'a>(checkout: &'a Path, disk: &Disk) -> Option<&'a Path> {
-    let folders = checkout.ancestors().skip(1).take_while(|folder| !disk.home().starts_with(folder));
-    folders.into_iter().find(|folder| read_checkout(&folder.join(".git")).is_some())
+/// The checkout around the one in this folder.
+pub(crate) fn checkout_around(folder: &Path) -> Option<Checkout> {
+    folder.ancestors().skip(1).find_map(|folder| read_checkout(&folder.join(".git"))).map(|(_, checkout)| checkout)
 }
 
 /// Follows a `.git` folder, or a `.git` file as worktrees have, to the repository's Git folder.

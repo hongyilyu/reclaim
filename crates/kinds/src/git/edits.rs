@@ -4,7 +4,7 @@ use std::{ffi::OsStr, io, iter, os::unix::ffi::OsStrExt};
 
 use super::{
     command::{GitError, any, entries, git},
-    index::is_safe_to_read,
+    index::has_index,
     repository::{Checkout, Repository},
 };
 
@@ -15,17 +15,11 @@ pub(crate) fn has_edits(repository: &Repository) -> Result<bool, GitError> {
 
 fn is_edited(checkout: &Checkout) -> Result<bool, GitError> {
     // Tracked is what the index has. A program can clone a repository without checking anything out.
-    let index = checkout.git_folder.join("index");
-    if !index.try_exists()? {
+    if !has_index(checkout)? {
         return Ok(false);
     }
     let ask = |settings: &[_], arguments: &[&str]| git(&checkout.path, Some(&checkout.git_folder), settings, arguments);
     let configuration = entries(&ask(&[], &["config", "--list", "-z"])?);
-    let has_long_checksums =
-        configuration.iter().any(|(key, value)| key == "extensions.objectformat" && value == "sha256");
-    if !is_safe_to_read(&index, has_long_checksums) {
-        return Err(GitError::UnsafeIndex);
-    }
     // A filter is a program that Git would run, and Git LFS writes files when it does.
     let filters = configuration.into_iter().filter(|(key, _)| key.starts_with("filter."));
     let settings: Vec<_> = filters
@@ -57,7 +51,7 @@ fn has_marked_files(checkout: &Checkout) -> Result<bool, GitError> {
             _ => {}
         }
     }
-    // A sparse checkout marks the files it leaves out.
+    // A sparse checkout marks the files it leaves out, and nothing tells them from others that are missing.
     let is_sparse = || ask(&["config", "--type=bool", "--default=false", "--get", "core.sparseCheckout"]);
     Ok(has_missing && !is_sparse()?.starts_with(b"true"))
 }
