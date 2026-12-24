@@ -15,7 +15,7 @@ use std::{
 
 use reclaim_core::{Disk, Finding, Kind, Part, Rank, Unit, text};
 
-use crate::language::cache_folders;
+use crate::{git::checkout_around, language::cache_folders};
 
 pub use linux::OnLinux;
 pub use macos::OnMacos;
@@ -232,8 +232,7 @@ impl<'a> Places<'a> {
         let path = path.canonicalize().ok()?;
         let is_shared = self.shared.iter().any(|folder| folder.starts_with(&path));
         // A home folder that is a checkout owns only its history (41).
-        let mut around = path.ancestors().skip(1).take_while(|folder| !self.home.starts_with(folder));
-        let is_in_checkout = around.any(|folder| folder.join(".git").exists());
+        let is_in_checkout = checkout_around(&path).is_some_and(|checkout| !self.home.starts_with(&checkout.path));
         let is_cached = self.caches.iter().any(|cache| path.starts_with(cache));
         (!is_shared && !is_in_checkout && !is_cached).then_some(path)
     }

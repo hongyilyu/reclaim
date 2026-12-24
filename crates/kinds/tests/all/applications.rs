@@ -448,6 +448,20 @@ fn what_is_in_a_checkout_belongs_to_the_project() {
     assert_eq!(found.sizes("home/.local/share/editor"), ["worktree:home/.local/share/editor: 8"]);
 }
 
+/// A `.git` that Git doesn't take for a repository makes no checkout, here as for projects.
+#[test]
+fn a_git_folder_with_nothing_in_it_makes_no_checkout() {
+    let fixture = Fixture::new();
+    fs::create_dir_all(fixture.path("home/.settings/.git")).unwrap();
+    fixture.fill("home/.settings/config/editor/file", 2);
+    fixture.link("home/.config", "home/.settings/config");
+    fs::create_dir_all(fixture.path("home/bin/.git")).unwrap();
+    fixture.program("home/bin/editor", 1);
+    let found = fixture.on_linux();
+    assert_eq!(found.projects(), [""; 0]);
+    assert_eq!(found.sizes("editor"), ["program:itself: 1", "data:program-name: 2"]);
+}
+
 /// 41: such a project owns only its history.
 #[test]
 fn a_home_folder_that_is_a_checkout_leaves_applications_their_folders() {
