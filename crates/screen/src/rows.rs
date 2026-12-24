@@ -232,8 +232,12 @@ impl Rows {
     /// Scrolls to the step of a run that is being carried out, unless the user looks at something else.
     pub(crate) fn follow_steps(&mut self) {
         if self.follows {
-            self.want(|row| matches!(row, Row::Step(_, _, Progress::Now)));
+            self.wanted = self.running_step();
         }
+    }
+
+    fn running_step(&self) -> Option<usize> {
+        self.rows.iter().position(|row| matches!(row, Row::Step(_, _, Progress::Now)))
     }
 
     /// The place that [`Rows::laid_out`] knows about. `None` if it has something to do in any case.
@@ -249,13 +253,17 @@ impl Rows {
         }
         let is_resized = self.place.replace(place).is_some_and(|before| before.size != place.size);
         let focused = self.focused_at(window);
-        if let Some(wanted) = self.wanted.take().or(focused.filter(|_| is_resized))
+        // With another size, what mattered before has to come back into view. That isn't scrolling.
+        let resized = focused.or_else(|| self.running_step().filter(|_| self.follows)).filter(|_| is_resized);
+        if let Some(wanted) = self.wanted.take().or(resized)
             && self.reveal(wanted)
         {
             return true;
         }
-        let has_started = |row: &Row| matches!(row, Row::Step(_, _, progress) if *progress != Progress::Waiting);
-        self.follows = self.rows.iter().rposition(has_started).is_none_or(|at| self.shows(at));
+        if !is_resized {
+            let has_started = |row: &Row| matches!(row, Row::Step(_, _, progress) if *progress != Progress::Waiting);
+            self.follows = self.rows.iter().rposition(has_started).is_none_or(|at| self.shows(at));
+        }
         let scrolled_away = focused.or_else(|| self.current_at()).filter(|&at| !self.shows(at));
         if let Some(at) = scrolled_away {
             // A key would now do something that can't be seen, and the Tab key leads nowhere, because rows out of view

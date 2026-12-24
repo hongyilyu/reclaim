@@ -294,7 +294,8 @@ pub struct Plan {
     pub frees: Freed,
     /// Each change, in the order it is made. Writing the recovery file isn't one of them.
     pub steps: Vec<Step>,
-    /// The recovery file, if this action offers one. It is on until the user turns it off.
+    /// The recovery file, if this action offers one. It is on until the user turns it off. There is none for a large
+    /// folder, and the screen drops one that comes with it.
     pub recovery: Option<Recovery>,
     /// The user's own work that can't be brought back, and what else goes for good. With an empty list, the screen says
     /// that nothing here is work that exists only on this disk, so it has to be complete.

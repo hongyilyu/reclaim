@@ -38,8 +38,8 @@ impl Label {
             23.0.. => 2,
             _ => 1,
         };
-        let line_height = line_height(name);
         let name = Name::new(name, measure);
+        let line_height = name.line_height;
         let third = third.filter(|_| radius >= 62.);
         let mut choices = vec![(vec![size], 0.72), (vec![], 0.5)];
         if let Some(third) = third {
@@ -89,12 +89,14 @@ struct Name<'a> {
     name: &'a str,
     /// Each word with what follows it, how wide it is, and how wide it is without the space at its end.
     words: Vec<(&'a str, f32, f32)>,
+    /// The height of a line, for letters of size 1.
+    line_height: f32,
 }
 
 impl<'a> Name<'a> {
     fn new(name: &'a str, measure: &dyn Measure) -> Self {
         let words = split(name).map(|word| (word, measure.bold(word), measure.bold(word.trim_end())));
-        Self { name, words: words.collect() }
+        Self { name, words: words.collect(), line_height: line_height(name) }
     }
 
     /// Breaks the name into lines that fit into the circle together with the lines below it.
@@ -112,7 +114,7 @@ impl<'a> Name<'a> {
         if shown < self.name.graphemes(true).count().min(6) {
             return None;
         }
-        let (line, below_size) = (font_size * line_height(self.name), below_size(font_size));
+        let (line, below_size) = (font_size * self.line_height, below_size(font_size));
         let rows = name.iter().map(|row| (measure.bold(row) * font_size, line));
         let rows = rows.chain(below.iter().map(|(_, width)| (width * below_size, below_size * 1.12)));
         let rows: Vec<_> = rows.collect();
@@ -226,6 +228,13 @@ mod tests {
             top += height;
         }
         Some(label)
+    }
+
+    #[test]
+    fn lines_of_high_scripts_are_farther_apart() {
+        let line = |name| fit(100., name, None).unwrap().line() / fit(100., name, None).unwrap().font_size;
+        assert!(line("atlas mobile") < 1.1 && line("项目文件夹") < 1.1);
+        assert!(line("مشروع إدارة الملفات") > 1.2);
     }
 
     #[test]

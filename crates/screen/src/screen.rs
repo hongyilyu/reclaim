@@ -402,7 +402,8 @@ impl Screen {
     pub(crate) fn actions_laid_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(offered) = &mut self.offered else { return };
         let place = Offered::place_of(&offered.scroll);
-        let is_resized = offered.place.replace(place).is_some_and(|before| before.1 != place.1);
+        // Other actions can be there now, so an unknown place counts like a new size.
+        let is_resized = offered.place.replace(place).is_none_or(|before| before.1 != place.1);
         let Some(at) = offered.focused(window) else { return };
         // GPUI has the place of an action as if nothing was scrolled.
         let action = offered.scroll.bounds_for_item(at).map(|action| action + point(px(0.), place.0));
@@ -440,7 +441,7 @@ impl Screen {
         let old = self.offered.take();
         self.offered = asked.map(|asked| {
             // What is still there keeps the keyboard and its place.
-            let (scroll, place, old) = old.map_or_else(Default::default, |old| (old.scroll, old.place, old.actions));
+            let (scroll, old) = old.map_or_else(Default::default, |old| (old.scroll, old.actions));
             let actions = self.answers.actions(&asked.1).into_iter().map(|action| {
                 let focus = old.iter().find(|(old, _)| old.key == action.key).map(|(_, focus)| focus.clone());
                 (action, focus.unwrap_or_else(|| cx.focus_handle().tab_stop(true)))
@@ -450,7 +451,7 @@ impl Screen {
                 actions: actions.collect(),
                 scroll,
                 had_focus: None,
-                place,
+                place: None,
                 asked,
             }
         });
@@ -726,6 +727,40 @@ mod tests {
         fn actions(&self, _: &Selection) -> Vec<Action> {
             Vec::new()
         }
+    }
+
+    #[gpui_kit::test]
+    fn no_label_waits_once_the_ring_is_at_rest(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init(cx).unwrap());
+        // The second one can grow a lot once the first one is gone.
+        let sizes = |first| disk(1_000, 0, &[&[first, 200, 50]]);
+        let screen = |window: &mut Window, cx: &mut Context<Screen>| {
+            Screen::new(sizes(750), Rc::new(Nothing), View::Bubbles, window, cx)
+        };
+        let window = cx.open_window(size(px(900.), px(680.)), screen);
+        let screen = window.root(cx).unwrap();
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        let draw = |cx: &mut VisualTestContext| cx.update(|window, cx| window.draw(cx).clear(cx));
+        draw(&mut cx);
+        cx.executor().advance_clock(Duration::from_secs(2));
+        draw(&mut cx);
+        // Labels that fit for the first time, because the window got bigger, are there at once too.
+        cx.simulate_resize(size(px(1_300.), px(900.)));
+        draw(&mut cx);
+        let (before, waiting) = screen.read_with(&cx, |screen, _| screen.labels.there_and_waiting());
+        assert!(before.len() > 1 && waiting.is_empty(), "{before:?} are there, and {waiting:?} wait at rest");
+
+        cx.update(|window, cx| {
+            screen.update(cx, |screen, cx| screen.show(sizes(1), Rc::new(Nothing), window, cx));
+        });
+        cx.executor().advance_clock(Duration::from_millis(100));
+        draw(&mut cx);
+        screen.read_with(&cx, |screen, cx| {
+            assert!(screen.ring.travels(cx.background_executor().now()));
+            let (there, waiting) = screen.labels.there_and_waiting();
+            assert!(before.iter().any(|unit| there.contains(unit)));
+            assert!(before.is_disjoint(&waiting), "{waiting:?} wait, and {before:?} were there");
+        });
     }
 
     #[gpui_kit::test]

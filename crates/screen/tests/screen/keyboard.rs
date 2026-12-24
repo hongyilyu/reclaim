@@ -1,6 +1,6 @@
 //! What the keyboard and screen readers can reach.
 
-use reclaim_screen::data::Contents;
+use reclaim_screen::data::{Action, Answers, Contents, Freed, Offer, Selection};
 
 use super::*;
 
@@ -327,9 +327,49 @@ fn newer_data_leaves_the_actions_where_they_are(cx: &mut TestAppContext) {
     let mut test = Test::open_with(cx, "big", View::Bubbles, smallest);
     test.click("lantern, 187 GB");
     test.click("Select all");
+    let hidden = test.starting("Delete 7 branches").bounds();
     let over = test.starting("Remove everything selected").bounds().center();
     test.wheel(over, -2_000.);
     let before = test.starting("Delete 7 branches").bounds();
+    assert!(before.top() < hidden.top(), "there was nothing to scroll");
     test.show((*test.sample).clone());
     assert_eq!(test.starting("Delete 7 branches").bounds(), before);
+}
+
+#[gpui_kit::test]
+fn an_action_that_newer_data_moves_stays_in_view_with_the_keyboard(cx: &mut TestAppContext) {
+    /// Has more actions later, in front of the last one.
+    struct Growing(usize);
+    impl Answers for Growing {
+        fn frees(&self, _: &Selection) -> Freed {
+            Freed::default()
+        }
+
+        fn actions(&self, _: &Selection) -> Vec<Action> {
+            let action = |name: String| Action {
+                key: name.clone().into(),
+                name: name.into(),
+                offer: Offer::Frees(Freed::default()),
+            };
+            (0..self.0).map(|at| format!("Action {at}")).chain(["Last".to_owned()]).map(action).collect()
+        }
+    }
+    let smallest = (f32::from(SMALLEST.width), f32::from(SMALLEST.height));
+    let mut test = Test::open_with(cx, "big", View::Bubbles, smallest);
+    let show = |test: &mut Test, count: usize| {
+        let (disk, screen) = (test.sample.disk.clone(), test.screen.clone());
+        let answers = Rc::new(Growing(count));
+        test.in_window(|window, cx| screen.update(cx, |screen, cx| screen.show(disk, answers, window, cx)));
+        test.wait();
+    };
+    show(&mut test, 6);
+    test.click("lantern, 187 GB");
+    test.click("Select all");
+    test.tab_to("Last");
+    let list = test.see("Contents").bounds();
+    test.in_window(|window, cx| window.pointer_move(list.center(), None, cx));
+    show(&mut test, 8);
+    assert!(test.focused().unwrap().starts_with("Last"));
+    let last = test.starting("Last").bounds();
+    assert!(last.bottom() <= px(600.), "it has the keyboard at {last:?}");
 }

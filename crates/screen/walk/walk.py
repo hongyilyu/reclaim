@@ -484,6 +484,7 @@ def losses(app):
     # The same data once more changes nothing, so the plan is still there and can be confirmed.
     app.key("f5")
     app.expect("plans", app.said("prepare:"), 4)
+    app.sees("Remove 3 worktrees and their branches", role="button")
     app.sees("Uncommitted changes in 5 files in billing-webhooks")
     app.shot("the-plan-is-the-same")
     app.expect("runs", app.said("run:"), 0)
@@ -562,7 +563,9 @@ def long_run(app):
 
     def is_at_the_end():
         seen = {e["label"] for e in app.all() if e["visible"] and e["label"]}
-        return "Working" in seen and any(label.startswith("Step 16, ") for label in seen)
+        # The first view never has these.
+        late = tuple(f"Step {step}, " for step in range(13, 19))
+        return "Working" in seen and any(label.startswith(late) for label in seen)
 
     app.until("the list doesn't go along with the steps", is_at_the_end, seconds=8)
     app.shot("near-the-end", moves=True)

@@ -147,6 +147,12 @@ impl Labels {
         };
     }
 
+    /// The units that have a label, and those whose label still waits for its bubble.
+    #[cfg(test)]
+    pub(crate) fn there_and_waiting(&self) -> (HashSet<UnitId>, HashSet<UnitId>) {
+        (self.now.keys().cloned().collect(), self.fresh.clone())
+    }
+
     /// Nothing moves anymore, so every bubble has the size that its label was made for.
     fn arrive(&mut self) {
         self.fresh.clear();
@@ -201,10 +207,10 @@ impl Screen {
         let goal = self.goal(window);
         let camera = self.ring.camera(goal, now);
         self.drawn = Some(camera);
+        self.fit_labels(goal.r, window);
         if !self.ring.travels(now) {
             self.labels.arrive();
         }
-        self.fit_labels(goal.r, window);
         self.labels.fade(now);
 
         let picture = self.picture(theme, camera, window, now);

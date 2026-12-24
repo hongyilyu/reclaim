@@ -1,5 +1,7 @@
 //! Selecting, planning and removing.
 
+use reclaim_screen::data::{Plan, Recovery};
+
 use super::*;
 
 #[gpui_kit::test]
@@ -278,40 +280,88 @@ fn a_plan_is_dropped_when_its_parts_change(cx: &mut TestAppContext) {
     test.see("1 build folder selected");
 }
 
-#[gpui_kit::test]
-fn the_steps_of_a_run_stay_where_the_user_scrolled(cx: &mut TestAppContext) {
-    let mut test = Test::open(cx, "big", View::Bubbles);
-    test.click("lantern, 187 GB");
-    test.click("Select all");
-    test.click("Remove everything selected");
-    test.show_plan();
-    test.confirm();
-    let mut run = test.confirmed().start();
-    let mut step = |test: &mut Test, now: usize| {
-        // The app reports each change by itself, and both of these before the next frame.
+/// A run of 17 steps and a recovery file, which is more than fits into the window.
+struct LongRun(Run);
+
+impl LongRun {
+    fn start(test: &mut Test) -> Self {
+        test.click("lantern, 187 GB");
+        test.click("Select all");
+        test.click("Remove everything selected");
+        test.show_plan();
+        test.confirm();
+        Self(test.confirmed().start())
+    }
+
+    /// Goes on to a step. The app reports each change by itself, and both of these before the next frame.
+    fn go_to(&mut self, test: &mut Test, step: usize) {
         let screen = test.screen.clone();
         test.in_window(|window, cx| {
-            if now > 0 {
-                run.steps[now - 1] = Progress::Done;
-                screen.update(cx, |screen, cx| screen.show_run(run.clone(), window, cx));
+            if step > 0 {
+                self.0.steps[step - 1] = Progress::Done;
+                screen.update(cx, |screen, cx| screen.show_run(self.0.clone(), window, cx));
             }
-            run.steps[now] = Progress::Now;
-            screen.update(cx, |screen, cx| screen.show_run(run.clone(), window, cx));
+            self.0.steps[step] = Progress::Now;
+            screen.update(cx, |screen, cx| screen.show_run(self.0.clone(), window, cx));
         });
         test.wait();
-    };
-    // The list follows the steps as long as the user lets it.
-    for now in 0..10 {
-        step(&mut test, now);
-        assert!(test.starting(&format!("Step {}, ", now + 2)).visible(), "step {now} is out of view");
     }
+
+    /// Goes through these steps, and each has to be in view.
+    #[track_caller]
+    fn follow(&mut self, test: &mut Test, steps: std::ops::Range<usize>) {
+        for step in steps {
+            self.go_to(test, step);
+            // The recovery file is the first one.
+            let name = format!("Step {}, ", step + 2);
+            assert!(test.starting(&name).visible(), "{name}is out of view");
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn the_list_goes_along_with_the_steps_until_the_user_scrolls_away(cx: &mut TestAppContext) {
+    let mut test = Test::open(cx, "big", View::Bubbles);
+    let mut run = LongRun::start(&mut test);
+    run.follow(&mut test, 0..10);
     let list = test.see("What will happen").bounds();
     test.wheel(list.center(), 2_000.);
     let before = test.starting("Step 1, ").bounds();
-    for now in 10..13 {
-        step(&mut test, now);
+    for step in 10..13 {
+        run.go_to(&mut test, step);
     }
     assert_eq!(test.starting("Step 1, ").bounds(), before);
+    // Whoever scrolls back to the current step wants to see it go on.
+    test.wheel(list.center(), -2_000.);
+    run.follow(&mut test, 13..16);
+}
+
+#[gpui_kit::test]
+fn a_smaller_list_still_goes_along_with_the_steps(cx: &mut TestAppContext) {
+    let mut test = Test::open(cx, "big", View::Bubbles);
+    let mut run = LongRun::start(&mut test);
+    run.follow(&mut test, 0..10);
+    test.resize(900., 600.);
+    test.wait();
+    assert!(test.starting("Step 11, ").visible(), "the current step is brought back");
+    run.follow(&mut test, 10..13);
+
+    let mut test = Test::open_with(cx, "big", View::List, (560., 600.));
+    let mut run = LongRun::start(&mut test);
+    run.follow(&mut test, 0..10);
+    // Between two steps nothing is running.
+    run.0.steps[9] = Progress::Done;
+    test.show_run(run.0.clone());
+    test.click("Bubbles");
+    run.follow(&mut test, 10..13);
+
+    // A result isn't a run. It stays at its top.
+    test.resize(900., 1_600.);
+    test.finish(&[]);
+    assert!(test.starting("Step 18, ").visible());
+    test.resize(900., 600.);
+    test.wait();
+    assert!(test.see("71.8 GB freed. You now have 401 GB free.").visible());
 }
 
 #[gpui_kit::test]
@@ -394,4 +444,21 @@ fn a_full_disk_says_what_helps(cx: &mut TestAppContext) {
     test.confirm();
     test.finish(&[]);
     test.see("Done");
+}
+
+#[gpui_kit::test]
+fn a_plan_for_a_folder_never_has_a_recovery_file(cx: &mut TestAppContext) {
+    let mut test = Test::open(cx, "folders", View::Bubbles);
+    test.click("frames, 38.2 GB");
+    test.click("Remove the folder");
+    let request = test.prepared();
+    let recovery = Recovery { path: "/home/robin/file".into(), size: 1, holds: "Nothing".into() };
+    let plan = Plan { recovery: Some(recovery), ..test.sample.plan(&request).unwrap() };
+    let screen = test.screen.clone();
+    test.in_window(|window, cx| screen.update(cx, |screen, cx| screen.show_plan(request.id, Ok(plan), window, cx)));
+    test.wait();
+    test.see("The folder and everything in it. There is no recovery file for a large folder.");
+    assert!(test.try_see("Save a recovery file first").is_none());
+    test.confirm();
+    assert!(!test.confirmed().write_recovery);
 }

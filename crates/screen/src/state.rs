@@ -212,8 +212,13 @@ impl State {
     /// Shows a plan. Returns whether the user still waited for it.
     pub(crate) fn planned(&mut self, id: RequestId, plan: Result<Plan, SharedString>) -> bool {
         let Some(open) = self.open_mut() else { return false };
-        // The plan promises at least one step. Without any there is nothing to confirm.
-        let plan = plan.and_then(|plan| if plan.steps.is_empty() { Err(NOTHING.into()) } else { Ok(plan) });
+        // Without a step there is nothing to confirm, and there is no recovery file for a whole folder.
+        let is_folder = open.selected.is_empty();
+        let plan = plan.and_then(|plan| match plan {
+            Plan { steps, .. } if steps.is_empty() => Err(NOTHING.into()),
+            plan if is_folder => Ok(Plan { recovery: None, ..plan }),
+            plan => Ok(plan),
+        });
         let (next, notice) = match (&open.stage, plan) {
             (Stage::Preparing(request) | Stage::Checking(_, request), _) if request.id != id => return false,
             (Stage::Preparing(request), Ok(plan)) => {
@@ -291,8 +296,9 @@ impl State {
         };
         let is_removing = matches!(open.stage, Stage::Running(..) | Stage::Finished(..));
         let Some(item) = new.item(&open.id) else {
-            if !is_removing && let Some(before) = old.item(&open.id) {
-                self.notice = Some(format!("{} isn't on the disk anymore.", before.name).into());
+            if !is_removing {
+                let name = old.item(&open.id).map(|item| &item.name);
+                self.notice = name.map(|name| format!("{name} isn't on the disk anymore.").into());
                 self.place = behind(new, &open.id, open.from_section);
             }
             return None;
