@@ -187,7 +187,7 @@ impl Screen {
     fn page_height(&self, window: &Window) -> f32 {
         match self.room(window).panel {
             Panel::Below(height) if self.has_stage() => height,
-            _ => f32::from(window.viewport_size().height) - TITLE,
+            _ => f32::from(window.viewport_size().height) - TITLE - self.bar_height(window),
         }
     }
 

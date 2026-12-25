@@ -143,6 +143,65 @@ fn one_folder_is_not_compared_with_the_disk(cx: &mut TestAppContext) {
     test.see("Projects, 308 GB");
 }
 
+/// Every Linux disk has many folders that only the system can read.
+#[gpui_kit::test]
+fn the_note_about_a_scan_leads_to_what_it_promises(cx: &mut TestAppContext) {
+    let mut test = Test::open(cx, "big", View::List);
+    let mut sample = (*test.sample).clone();
+    let closed = |at| Unreadable { path: format!("/etc/closed-{at}").into(), reason: "Permission denied".into() };
+    sample.disk.unreadable = (0..100).map(closed).collect();
+    test.show(sample);
+    test.click("There is something to know about this scan");
+    assert!(test.starting("214 files couldn't be asked").visible());
+    assert!(test.starting("/etc/closed-0. Permission denied").visible());
+}
+
+#[gpui_kit::test]
+fn everything_says_what_it_is_and_names_that_repeat_say_where(cx: &mut TestAppContext) {
+    for view in VIEWS {
+        let mut test = Test::open(&mut *cx, "folders", view);
+        let mut sample = (*test.sample).clone();
+        let projects = &mut sample.disk.sections[0].units;
+        let copy = Unit { key: "copy".into(), place: Some("/home/robin/old/test-bench".into()), ..projects[0].clone() };
+        projects.push(copy);
+        test.show(sample);
+        test.starting("test-bench, 20 MB, project at ~/code/test-bench");
+        test.starting("test-bench, 20 MB, project at ~/old/test-bench");
+        test.starting("crash/core, 9.0 GB, large file at ~/scratch/crash/core");
+        let mut test = Test::open(&mut *cx, "big", view);
+        test.scroll_to("Node, 21.7 GB");
+        test.starting("Node, 21.7 GB, Package caches");
+        test.press(&["home"]);
+        test.click("lantern, 187 GB");
+        test.starting("5 worktrees and 7 branches. Already merged, with nothing left behind.");
+    }
+}
+
+#[gpui_kit::test]
+fn the_note_next_to_the_pointer_says_the_same_as_a_row(cx: &mut TestAppContext) {
+    let mut test = Test::open(cx, "big", View::Bubbles);
+    let tip = |test: &mut Test, at| {
+        test.in_window(|window, cx| window.pointer_move(at, None, cx));
+        let tip = test.in_window(|window, _| window.find_all_by_role(gpui_kit::Role::Tooltip).pop());
+        tip.unwrap().label().unwrap().to_owned()
+    };
+    let bubble = test.starting("lantern, 187 GB").bounds().center();
+    let project = "lantern, 187 GB, 71.8 GB suggested, project at ~/code/lantern";
+    assert_eq!(tip(&mut test, bubble), project);
+    let ring = test.see("What takes the space on This laptop").bounds();
+    let slice = point(ring.center().x + px(120.), ring.top() + px(76.));
+    assert_eq!(tip(&mut test, slice), format!("{project}. Click to look inside Projects"));
+    let folder = test.starting("frames, 38.2 GB").bounds().center();
+    assert_eq!(tip(&mut test, folder), "frames, 38.2 GB, large folder at ~/scratch/frames");
+    let cache = test.starting("Node, 21.7 GB").bounds().center();
+    assert_eq!(tip(&mut test, cache), "Node, 21.7 GB, Package caches");
+
+    test.click("lantern, 187 GB");
+    let part = tip(&mut test, point(px(470.), px(345.)));
+    let row = test.labels().into_iter().filter(|label| *label == part).count();
+    assert_eq!(row, 2, "{part:?} is the note and a row");
+}
+
 #[gpui_kit::test]
 fn the_parts_have_room_below_long_names_and_above_the_actions(cx: &mut TestAppContext) {
     let smallest = (f32::from(SMALLEST.width), f32::from(SMALLEST.height));
@@ -203,63 +262,4 @@ fn a_list_knows_how_long_it_is_before_all_of_it_was_drawn(cx: &mut TestAppContex
         test.wheel(list.center(), -1_000_000.);
         test.starting(&smallest);
     }
-}
-
-/// Every Linux disk has many folders that only the system can read.
-#[gpui_kit::test]
-fn the_note_about_a_scan_leads_to_what_it_promises(cx: &mut TestAppContext) {
-    let mut test = Test::open(cx, "big", View::List);
-    let mut sample = (*test.sample).clone();
-    let closed = |at| Unreadable { path: format!("/etc/closed-{at}").into(), reason: "Permission denied".into() };
-    sample.disk.unreadable = (0..100).map(closed).collect();
-    test.show(sample);
-    test.click("There is something to know about this scan");
-    assert!(test.starting("214 files couldn't be asked").visible());
-    assert!(test.starting("/etc/closed-0. Permission denied").visible());
-}
-
-#[gpui_kit::test]
-fn everything_says_what_it_is_and_names_that_repeat_say_where(cx: &mut TestAppContext) {
-    for view in VIEWS {
-        let mut test = Test::open(&mut *cx, "folders", view);
-        let mut sample = (*test.sample).clone();
-        let projects = &mut sample.disk.sections[0].units;
-        let copy = Unit { key: "copy".into(), place: Some("/home/robin/old/test-bench".into()), ..projects[0].clone() };
-        projects.push(copy);
-        test.show(sample);
-        test.starting("test-bench, 20 MB, project at ~/code/test-bench");
-        test.starting("test-bench, 20 MB, project at ~/old/test-bench");
-        test.starting("crash/core, 9.0 GB, large file at ~/scratch/crash/core");
-        let mut test = Test::open(&mut *cx, "big", view);
-        test.scroll_to("Node, 21.7 GB");
-        test.starting("Node, 21.7 GB, Package caches");
-        test.press(&["home"]);
-        test.click("lantern, 187 GB");
-        test.starting("5 worktrees and 7 branches. Already merged, with nothing left behind.");
-    }
-}
-
-#[gpui_kit::test]
-fn the_note_next_to_the_pointer_says_the_same_as_a_row(cx: &mut TestAppContext) {
-    let mut test = Test::open(cx, "big", View::Bubbles);
-    let tip = |test: &mut Test, at| {
-        test.in_window(|window, cx| window.pointer_move(at, None, cx));
-        let tip = test.in_window(|window, _| window.find_all_by_role(gpui_kit::Role::Tooltip).pop());
-        tip.unwrap().label().unwrap().to_owned()
-    };
-    let bubble = test.starting("lantern, 187 GB").bounds().center();
-    let project = "lantern, 187 GB, 71.8 GB suggested, project at ~/code/lantern";
-    assert_eq!(tip(&mut test, bubble), project);
-    let ring = test.see("What takes the space on This laptop").bounds();
-    let slice = point(ring.center().x + px(120.), ring.top() + px(76.));
-    assert_eq!(tip(&mut test, slice), format!("{project}. Click to look inside Projects"));
-    let folder = test.starting("frames, 38.2 GB").bounds().center();
-    assert_eq!(tip(&mut test, folder), "frames, 38.2 GB, large folder at ~/scratch/frames");
-    let cache = test.starting("Node, 21.7 GB").bounds().center();
-    assert_eq!(tip(&mut test, cache), "Node, 21.7 GB, Package caches");
-
-    test.click("lantern, 187 GB");
-    let part = tip(&mut test, point(px(470.), px(345.)));
-    let row = test.labels().into_iter().filter(|label| *label == part).count();
-    assert_eq!(row, 2, "{part:?} is the note and a row");
 }

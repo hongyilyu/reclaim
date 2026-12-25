@@ -549,7 +549,7 @@ impl Screen {
         Room::new(width, height - self.bar_height(window), self.state.open().is_some(), below)
     }
 
-    fn bar_height(&self, window: &Window) -> f32 {
+    pub(crate) fn bar_height(&self, window: &Window) -> f32 {
         news::height(&self.news, window.viewport_size().width.into(), window)
     }
 
