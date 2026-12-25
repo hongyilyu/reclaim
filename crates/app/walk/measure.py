@@ -33,7 +33,8 @@ class Pause(NamedTuple):
 
 
 def pauses(walk):
-    """How long the main thread ever needs to react while a large fixture is scanned (3d). Each scan finds other sizes."""
+    """How long the main thread ever needs to react while a large fixture is scanned. 3d says that it should be 100 ms at most,
+    and docs/ui.md what it really is. Each scan finds other sizes."""
     fixture = walk.fixture()
 
     def fill(number, size):

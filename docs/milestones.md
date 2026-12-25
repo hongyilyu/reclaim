@@ -57,7 +57,7 @@ The first window. It opens with the last scan at once, and refreshes in the back
 - **3a.** A GPUI window opens on this machine with Laravel Rust running beside it. The plan check of 2026-12-24 proved this on a virtual display, so start from its findings. Without a display the app says so, because GPUI reports success and shows nothing.
 - **3b.** The list shows units by size with free space, and opening one shows its parts, with suggested, your call and what grows back kept apart (6, 8, 19, 37).
 - **3c.** Scans are saved in SQLite through migrations. A failed or empty scan never replaces the last good one (trap 18).
-- **3d.** The window stays responsive during a scan and shows its progress. The main thread never pauses for more than 100 ms while a large fixture is scanned. With the ring in place of the list, this isn't always so on a computer without a graphics card, and [ui.md](ui.md) says under "Known limits" how long it was.
+- **3d.** The window stays responsive during a scan and shows its progress. The main thread never pauses for more than 100 ms while a large fixture is scanned. That was measured with the list. With the ring in its place it isn't always so, and [ui.md](ui.md) says under "Known limits" how long the pauses were.
 - **3e.** The list can be replaced by the bubble screen without changes outside the view (6). A second, trivial view compiled in its place proves it.
 
 `crates/app/walk/walk.py` goes through all of this in a real window, with real mouse and keyboard events. It also measures 3d, by asking the main thread for a sign of life every 5 milliseconds while it scrolls and opens units during scans.
