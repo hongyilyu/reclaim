@@ -545,6 +545,21 @@ def failures(walk):
     app.close()
 
 
+def still_there(walk, fixture, picture=None):
+    """Whether the last scan is there after a kill. The folder to scan is away meanwhile, so no other one can be shown."""
+    away = fixture.check(fixture.root / "away")
+    fixture.home.rename(away)
+    app = walk.start(fixture).open()
+    said = app.news("This is ", "The scan didn't work")
+    app.sees("project-")
+    if "because" in said:
+        raise Wrong(f"after a kill it says {said!r}")
+    if picture:
+        app.shot(picture)
+    app.kill()
+    away.rename(fixture.home)
+
+
 def interrupted(walk):
     """A scan that is stopped, and an app that is killed. The last good scan stays each time."""
     big = walk.fixture()
@@ -561,13 +576,13 @@ def interrupted(walk):
     app.click("Scan again")
     app.find("Stop")
     app.kill()
-    # On one processor, as on a busy machine. The scan has to end soon there too, or its temporary folder stays.
-    slow = str(min(os.sched_getaffinity(0)))
-    app = walk.start(big, processors=slow).open()
-    app.sees("project-", "Stop")
-    app.shot("after-it-was-killed-while-it-scanned")
+    # A kill can leave this behind.
     shutil.rmtree(big.check(big.root / "temporary"))
     (big.root / "temporary").mkdir()
+    still_there(walk, big, "after-it-was-killed-while-it-scanned")
+    # On one processor, as on a busy machine, so that the window closes while the scan still works.
+    slow = str(min(os.sched_getaffinity(0)))
+    app = walk.start(big, processors=slow).open()
     app.scanned().click("Scan again")
     app.news("Looking at: Git projects")
     asked = time.monotonic()
@@ -598,11 +613,7 @@ def interrupted(walk):
                 raise Wrong("nothing was saved")
         app.kill()
         hits += journal.exists()
-        app = walk.start(big)
-        app.sees("project-", "Stop")
-        if "because" in (said := app.news("This is ")):
-            raise Wrong(f"after it was killed while saving, it says {said!r}")
-        app.kill()
+        still_there(walk, big)
     walk.note(f"killed while saving 12 times, {hits} with a journal left behind, and the last scan was always there")
     if not hits:
         raise Wrong("it was never killed while it saved")
