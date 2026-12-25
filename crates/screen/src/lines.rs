@@ -30,8 +30,8 @@ impl Screen {
         let is_behind = which == Which::Page && self.has_dialog();
         let focus = rows.focus_of(at).map(|focus| if is_behind { focus.tab_stop(false) } else { focus });
         let use_with = |control: Control| {
-            // Only rows in view are there, so nobody could count them.
-            let control = control.aria_position_in_set(at + 1).aria_size_of_set(rows.count());
+            // Only rows in view are there, so nobody could count them. This counts from 0, and the list says how many there are.
+            let control = control.aria_position_in_set(at);
             match &focus {
                 Some(focus) => control.track_focus(focus),
                 None => control,

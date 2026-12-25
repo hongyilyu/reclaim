@@ -541,7 +541,8 @@ fn a_row_that_is_cut_at_the_edge_is_left_with_one_press(cx: &mut TestAppContext)
     assert_ne!(test.focused().unwrap(), name);
 }
 
-/// Only the rows in view are there, so nobody could count them.
+/// Only the rows in view are there, so nobody could count them. What reads this for a screen reader counts from 0, and asks
+/// the list how many there are.
 #[gpui_kit::test]
 fn a_row_says_which_one_of_how_many_it_is(cx: &mut TestAppContext) {
     let mut test = Test::open(cx, "crowd", View::List);
@@ -549,5 +550,10 @@ fn a_row_says_which_one_of_how_many_it_is(cx: &mut TestAppContext) {
     let about = test.about_focused();
     // Every unit, and what couldn't be read.
     let count = test.sample.disk.sections.iter().map(|section| section.units.len()).sum::<usize>() + 1;
-    assert_eq!((&about["position_in_set"], &about["size_of_set"]), (&2.into(), &count.into()), "{about}");
+    assert_eq!(about["position_in_set"], 1, "{about}");
+    assert!(about["size_of_set"].is_null(), "nobody looks for it here: {about}");
+    let tree = test.tree();
+    let of = |about: &serde_json::Value| about["label"].as_str().is_some_and(|label| label.starts_with("Contents of "));
+    let list = tree["nodes"].as_object().unwrap().values().map(|node| &node["aria"]).find(|about| of(about)).unwrap();
+    assert_eq!(list["size_of_set"], count, "{list}");
 }

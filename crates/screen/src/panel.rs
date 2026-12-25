@@ -246,6 +246,7 @@ impl Screen {
         let ink = theme.ink;
         let (state, known) = (rows.list.clone(), rows.known_place());
         widgets::told(id, self.role(which, Role::List), name)
+            .aria_size_of_set(rows.count())
             .track_focus(&rows.focus.clone().tab_stop(!rows.leads_to_row() && !is_covered))
             .on_key_down(cx.listener(Self::on_page_key))
             .border_2()
