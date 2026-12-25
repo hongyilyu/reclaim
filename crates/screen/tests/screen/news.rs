@@ -174,6 +174,22 @@ fn the_window_says_what_happens_before_there_is_a_disk(cx: &mut TestAppContext) 
     assert!(labels[0].starts_with("No scan yet. The scan didn't work: ") && labels.contains(&"Scan again".to_owned()));
     assert_eq!(*events.borrow(), [Event::Stop, Event::Scan]);
 
+    // What was measured for a problem is what is drawn. Else its end could be cut off, which says what is wrong.
+    let mut height = |problems: Vec<gpui_kit::SharedString>| {
+        cx.update(|cx| start.update(cx, |start, cx| start.tell(News { problems, ..News::default() }, cx)));
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let is_news = |id: Option<&gpui_kit::ElementId>| id.is_some_and(|id| id.to_string() == "news");
+            window.elements().iter().find(|element| is_news(element.path().last())).unwrap().bounds().size.height
+        })
+        .unwrap()
+    };
+    let without = height(Vec::new());
+    for (length, lines) in [(1, 1.), (12, 2.), (60, 4.)] {
+        let words = format!("It is gone: {}(os error 2).", "word ".repeat(length));
+        assert_eq!(height(vec![words.into()]) - without, px(10. + lines * 19.), "{length} words");
+    }
+
     // Nothing has the keyboard on this page at first, and the Tab key still gets to the button.
     let keys = |cx: &mut TestAppContext, keys: [&str; 2]| {
         cx.update_window(window.into(), |_, window, cx| {

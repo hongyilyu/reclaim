@@ -154,12 +154,13 @@ fn part_rows(shown: &Shown, item: &Item, parts: &[Part], open: &Open) -> Vec<Row
         let can_select_all = group != Group::YourCall && !open.group(shown, group).is_empty();
         rows.push(Row::Group(group, size(&of_group), can_select_all));
         let count = text::counts(of_group.iter().map(|part| &part.what));
-        let mut about = if why.is_empty() { count } else { format!("{count}. {why}") };
+        let mut about = vec![format!("{count}.")];
+        about.extend((!why.is_empty()).then(|| why.to_string()));
         // They only say why the app doesn't suggest a part, and what it found.
         if of_group.iter().any(|part| matches!(&part.finding, Some(Finding::YourCall(why)) if !why.is_empty())) {
-            about = format!("{}. The reasons aren't a full list of what you would lose.", about.trim_end_matches('.'));
+            about.push("The reasons aren't a full list of what you would lose.".to_owned());
         }
-        rows.push(Row::Note(about.into()));
+        rows.push(Row::Note(about.join(" ").into()));
         let has_headings = of_group.iter().any(|part| part.heading != of_group[0].heading);
         let mut heading = None;
         for part in of_group {

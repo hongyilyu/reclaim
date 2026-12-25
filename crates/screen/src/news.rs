@@ -126,8 +126,10 @@ fn says(news: &News) -> String {
     states.chain(news.problems.iter().map(|text| text::message(text).to_string())).collect::<Vec<_>>().join(" ")
 }
 
+/// They look as [`fitted`] measured them, wherever they are. With other letters a line more could be needed, and lost.
 fn problems(news: &News, width: f32, theme: &Theme, window: &Window) -> Vec<gpui_kit::Div> {
-    let problem = |(problem, lines)| div().text_color(theme.ink).line_clamp(lines).text_ellipsis().child(problem);
+    let as_measured = || div().text_size(px(FONT_SIZE)).line_height(px(LINE)).text_color(theme.ink);
+    let problem = |(problem, lines)| as_measured().line_clamp(lines).text_ellipsis().child(problem);
     fitted(&news.problems, width, window).into_iter().map(problem).collect()
 }
 
