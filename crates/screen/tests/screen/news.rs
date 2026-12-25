@@ -111,6 +111,34 @@ fn a_problem_covers_nothing_however_long_it_is(cx: &mut TestAppContext) {
     }
 }
 
+/// A scan that failed, one that isn't saved, and a view that is forgotten have nothing to do with each other.
+#[gpui_kit::test]
+fn problems_that_come_together_leave_room_for_the_list(cx: &mut TestAppContext) {
+    let because = |what: &str| format!("{what}, because /{}: Permission denied.", "very-long/".repeat(20));
+    let problems = ["The scan didn't work", "This scan isn't saved", "What you picked is forgotten"].map(because);
+    for view in VIEWS {
+        let mut test = Test::open_with(&mut *cx, "big", view, (560., 600.));
+        let mut sample = (*test.sample).clone();
+        sample.disk.is_whole_disk = false;
+        sample.disk.name = "a-folder-with-a-long-name-".repeat(10).into();
+        let lantern = sample.disk.sections[0].units.iter_mut().find(|unit| unit.name == "lantern").unwrap();
+        lantern.name = "lantern-and-so-on-".repeat(14).into();
+        lantern.place = Some(["deep-in-a-folder"; 30].iter().collect());
+        test.show(sample);
+        test.tell(News { problems: problems.clone().map(Into::into).to_vec(), ..News::default() });
+        let bar = test.starting("The scan didn't work, because /very-long/").bounds();
+        let says = test.starting("The scan didn't work, because /very-long/").label().unwrap().to_string();
+        assert!(problems.iter().all(|problem| says.contains(problem)), "somebody who listens hears all of it");
+        if view == View::List {
+            let list = test.starting("Contents of a-folder").bounds();
+            assert!(list.size.height >= px(96.) && list.bottom() <= bar.top(), "{list:?} and {bar:?}");
+        }
+        test.click("lantern-and-so-on-");
+        let list = test.starting("Contents of lantern").bounds();
+        assert!(list.size.height >= px(96.) && list.bottom() <= bar.top(), "{view:?}: {list:?} and {bar:?}");
+    }
+}
+
 #[gpui_kit::test]
 fn the_window_says_what_happens_before_there_is_a_disk(cx: &mut TestAppContext) {
     cx.update(|cx| {

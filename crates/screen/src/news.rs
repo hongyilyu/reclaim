@@ -22,15 +22,34 @@ const BESIDE: f32 = 16.;
 const FONT_SIZE: f32 = 14.;
 /// A path can be very long. More of it than this would leave no room for the disk.
 const MOST_LINES: usize = 4;
+/// The same for all problems together, because there can be several.
+const ALL_LINES: usize = 6;
 
 /// How high the bar is in a window of this width. The ring needs to know that before anything is laid out.
 pub(crate) fn height(news: &News, width: f32, window: &Window) -> f32 {
-    let problems: usize = news.problems.iter().map(|problem| fitted(problem, width - 2. * BESIDE, window).1).sum();
+    let problems: usize = fitted(&news.problems, width - 2. * BESIDE, window).iter().map(|(_, lines)| lines).sum();
     BAR + if problems > 0 { problems as f32 * LINE + ABOVE } else { 0. }
 }
 
-/// A problem as it is shown at this width, and how many lines it takes. One that takes too many loses its middle.
-fn fitted(problem: &SharedString, width: f32, window: &Window) -> (SharedString, usize) {
+/// The problems as they are shown at this width, and how many lines each takes. What a short one doesn't need goes to the
+/// others.
+fn fitted(problems: &[SharedString], width: f32, window: &Window) -> Vec<(SharedString, usize)> {
+    let mut fitted: Vec<_> = problems.iter().map(|problem| cut(problem, MOST_LINES, width, window)).collect();
+    let mut shortest_first: Vec<_> = (0..fitted.len()).collect();
+    shortest_first.sort_by_key(|at| fitted[*at].1);
+    let mut left = ALL_LINES;
+    for (done, at) in shortest_first.into_iter().enumerate() {
+        let share = (left / (problems.len() - done)).max(1);
+        if fitted[at].1 > share {
+            fitted[at] = cut(&problems[at], share, width, window);
+        }
+        left = left.saturating_sub(fitted[at].1);
+    }
+    fitted
+}
+
+/// A problem in at most so many lines, and how many it takes. One that needs more loses its middle.
+fn cut(problem: &SharedString, most_lines: usize, width: f32, window: &Window) -> (SharedString, usize) {
     let lines = |text: &SharedString| {
         let run = TextRun {
             len: text.len(),
@@ -47,8 +66,8 @@ fn fitted(problem: &SharedString, width: f32, window: &Window) -> (SharedString,
     let (mut text, mut most) = (whole.clone(), whole.chars().count());
     loop {
         match lines(&text) {
-            all if all > MOST_LINES && most > MOST_LINES => most = (most * MOST_LINES / all).min(most * 9 / 10),
-            all => return (text, all.min(MOST_LINES)),
+            all if all > most_lines && most > most_lines => most = (most * most_lines / all).min(most * 9 / 10),
+            all => return (text, all.min(most_lines)),
         }
         text = text::shortened(&whole, most);
     }
@@ -108,11 +127,8 @@ fn says(news: &News) -> String {
 }
 
 fn problems(news: &News, width: f32, theme: &Theme, window: &Window) -> Vec<gpui_kit::Div> {
-    let ink = theme.ink;
-    let problem = |problem: &SharedString| {
-        div().text_color(ink).line_clamp(MOST_LINES).text_ellipsis().child(fitted(problem, width, window).0)
-    };
-    news.problems.iter().map(problem).collect()
+    let problem = |(problem, lines)| div().text_color(theme.ink).line_clamp(lines).text_ellipsis().child(problem);
+    fitted(&news.problems, width, window).into_iter().map(problem).collect()
 }
 
 fn name_of_button(news: &News) -> &'static str {
