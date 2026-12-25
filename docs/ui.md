@@ -16,7 +16,7 @@ What the main screen shows and how it behaves. **Owner** means the project's own
 | A bar at the bottom says which scan is on the screen, how far a new one is, and what went wrong. It has a button that starts a scan or stops the one that runs. A problem is shown above that with up to four lines, so that the button stays where it is, and the ring and the lists get out of its way. | Default |
 | Until there is a scan to show, the window says how far the first one is. It stays empty for the short time in which the app looks for an older one. | Default |
 | An opened project has three groups: suggested, your call and build output. Build output is separate because it comes back when you build, but it isn't finished work. Suggested always means the work is done. | Owner |
-| Each group says how many parts it has. What is in none of them is listed below as the rest, which stays. | Default |
+| Each group says how many parts it has. Your call also says that its reasons aren't a full list of what the user would lose, because they only say why the app doesn't suggest something. What is in none of the groups is listed below as the rest, which stays. | Default |
 | Every part says where it is, after what is known about it. If it has more than four places, the first three are named. | Default |
 | A project opened from the bubbles keeps its ring next to the list of its parts. In a window of up to 620 pixels, the list is below the ring. | Owner |
 | Large folders that no project, application or cache owns are shown by name in everything else, like large single files. | Owner |

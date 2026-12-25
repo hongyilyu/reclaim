@@ -1,6 +1,6 @@
 //! What is on the screen, and whether it adds up.
 
-use reclaim_screen::data::{Action, Answers, Freed, Offer, Selection, Unit, Unreadable};
+use reclaim_screen::data::{Action, Answers, Contents, Finding, Freed, Offer, Selection, Unit, Unreadable};
 
 use super::*;
 
@@ -174,6 +174,29 @@ fn everything_says_what_it_is_and_names_that_repeat_say_where(cx: &mut TestAppCo
         test.press(&["home"]);
         test.click("lantern, 187 GB");
         test.starting("5 worktrees and 7 branches. Already merged, with nothing left behind.");
+    }
+}
+
+#[gpui_kit::test]
+fn the_reasons_for_a_users_call_are_not_everything_that_would_be_lost(cx: &mut TestAppContext) {
+    const NOT_ALL: &str =
+        "The app can't tell if you're done with these. The reasons aren't a full list of what you would lose.";
+    for view in VIEWS {
+        let mut test = Test::open(&mut *cx, "big", view);
+        test.click("lantern, 187 GB");
+        test.scroll_to("Your call");
+        let says = |test: &mut Test, what: &str| test.labels().iter().filter(|label| label.contains(what)).count();
+        assert_eq!(says(&mut test, NOT_ALL), 1);
+        let mut sample = (*test.sample).clone();
+        let Contents::Parts(parts) = &mut sample.disk.sections[0].units[0].contents else { panic!() };
+        for part in parts {
+            if let Some(Finding::YourCall(reasons)) = &mut part.finding {
+                reasons.clear();
+            }
+        }
+        test.show(sample);
+        test.scroll_to("Your call");
+        assert_eq!((says(&mut test, "a full list"), says(&mut test, "The app can't tell")), (0, 1));
     }
 }
 
