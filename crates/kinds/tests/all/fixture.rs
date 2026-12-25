@@ -76,8 +76,8 @@ impl Fixture {
         rustix::fs::fallocate(&file, rustix::fs::FallocateFlags::empty(), 0, bytes).unwrap();
     }
 
-    /// Runs Git in a folder of the fixture, and stops the test if it fails.
-    pub fn git(&self, folder: &str, arguments: &[&str]) {
+    /// Runs Git in a folder of the fixture, and stops the test if it fails. Returns what it printed.
+    pub fn git(&self, folder: &str, arguments: &[&str]) -> String {
         let folder = self.path(folder).canonicalize().unwrap();
         assert!(folder.starts_with(&self.root), "{} is outside the fixture", folder.display());
         let mut command = Command::new("git");
@@ -85,8 +85,11 @@ impl Fixture {
             command.env_remove(name);
         }
         command.env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").env("HOME", &self.home);
+        // A folder without a repository must not lead to the one that this code is in.
+        command.env("GIT_CEILING_DIRECTORIES", self.root.parent().unwrap());
         let output = command.arg("-C").arg(&folder).args(arguments).output().unwrap();
         assert!(output.status.success(), "git {arguments:?}: {}", String::from_utf8_lossy(&output.stderr));
+        String::from_utf8_lossy(&output.stdout).trim_end().to_owned()
     }
 
     /// Makes a repository with one commit by `author`, who is also set in its own configuration.

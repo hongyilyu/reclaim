@@ -118,13 +118,13 @@ fn read_checkout(dot_git: &Path) -> Option<(PathBuf, Checkout)> {
     is_git_folder(&shared).then_some((shared, checkout))
 }
 
-fn git_folder_of(dot_git: &Path) -> Option<PathBuf> {
+pub(crate) fn git_folder_of(dot_git: &Path) -> Option<PathBuf> {
     let folder =
         if dot_git.is_dir() { dot_git.to_path_buf() } else { dot_git.parent()?.join(read_path(dot_git, b"gitdir: ")?) };
     folder.canonicalize().ok()
 }
 
-fn read_path(file: &Path, prefix: &[u8]) -> Option<PathBuf> {
+pub(crate) fn read_path(file: &Path, prefix: &[u8]) -> Option<PathBuf> {
     let text = read_start(file)?;
     let path = text.strip_prefix(prefix)?;
     // A name can end in a space, so only the end of the line goes.
@@ -132,7 +132,7 @@ fn read_path(file: &Path, prefix: &[u8]) -> Option<PathBuf> {
     Some(PathBuf::from(OsStr::from_bytes(&path[..=end])))
 }
 
-fn is_git_folder(folder: &Path) -> bool {
+pub(crate) fn is_git_folder(folder: &Path) -> bool {
     folder.join("HEAD").is_file() && folder.join("objects").is_dir() && folder.join("refs").is_dir()
 }
 

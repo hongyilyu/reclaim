@@ -45,6 +45,7 @@ impl Kind for Claims {
             name: (*key).to_owned(),
             rank: *rank,
             paths: paths.clone(),
+            last_used: None,
             finding: None,
         };
         let found = disk.named("wanted").iter().map(|path| path.display().to_string()).collect::<Vec<_>>().join(" ");

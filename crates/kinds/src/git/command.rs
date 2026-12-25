@@ -8,12 +8,14 @@ use std::{
     os::unix::ffi::{OsStrExt, OsStringExt},
     path::{Path, PathBuf},
     process::Command,
+    time::Duration,
 };
 
-use reclaim_core::{Disk, read_start};
+use reclaim_core::{Disk, read_start, text};
 
 use super::{
     index::has_index,
+    process::run,
     repository::{Checkout, Repository},
 };
 
@@ -24,10 +26,24 @@ pub(crate) enum GitError {
     System(#[from] io::Error),
     #[error("{0}")]
     Failed(String),
+    /// The app has a limit of its own, and this says what was too much.
+    #[error("{0}")]
+    Stopped(&'static str),
     #[error("its index can't be read")]
     DamagedIndex,
     #[error("Git would change it by reading its index, which is split or sparse")]
     UnsafeIndex,
+}
+
+/// Says that a question has no answer and why, on one line.
+pub(crate) fn no_answer(question: &str, error: &GitError) -> String {
+    if let GitError::Stopped(reason) = error {
+        return format!("The app didn't find out {question}, because {reason}");
+    }
+    let error = error.to_string();
+    // Git repeats names, and those can have anything in them.
+    let error = text(Path::new(error.lines().next().unwrap_or("it gave no reason")));
+    format!("Git couldn't say {question}: {error}")
 }
 
 /// Whether one of the answers is yes. One is enough, so a question without an answer only counts when
@@ -52,6 +68,24 @@ pub(crate) fn git<S: AsRef<OsStr>>(
     settings: &[(String, &str)],
     arguments: &[S],
 ) -> Result<Vec<u8>, GitError> {
+    answer(prepare(folder, git_folder, settings).args(arguments), Vec::new())
+}
+
+/// Runs Git with this input and returns what it printed.
+pub(crate) fn answer(command: &mut Command, input: Vec<u8>) -> Result<Vec<u8>, GitError> {
+    let output = run(command, input, LIMIT)?;
+    if output.status.success() {
+        Ok(output.stdout)
+    } else {
+        Err(GitError::Failed(String::from_utf8_lossy(&output.stderr).trim().to_owned()))
+    }
+}
+
+/// How long Git can take for one question. A large checkout on a slow disk needs a while.
+pub(crate) const LIMIT: Duration = Duration::from_secs(120);
+
+/// Git for a folder, as [`git`] runs it, without a question.
+pub(crate) fn prepare(folder: &Path, git_folder: Option<&Path>, settings: &[(String, &str)]) -> Command {
     let mut command = Command::new("git");
     // Neither the user's settings nor a variable such as GIT_DIR may change the answer.
     for (name, _) in env::vars_os().filter(|(name, _)| name.as_encoded_bytes().starts_with(b"GIT_")) {
@@ -75,13 +109,8 @@ pub(crate) fn git<S: AsRef<OsStr>>(
         // A repository can name a checkout of its own that is gone. Git refuses to run without it.
         command.env("GIT_DIR", git_folder).env("GIT_WORK_TREE", folder);
     }
-
-    let output = command.args(arguments).current_dir(folder).output()?;
-    if output.status.success() {
-        Ok(output.stdout)
-    } else {
-        Err(GitError::Failed(String::from_utf8_lossy(&output.stderr).trim().to_owned()))
-    }
+    command.current_dir(folder);
+    command
 }
 
 /// Keys and values as `git config --list -z` prints them. A key can be there without a value.
@@ -216,27 +245,25 @@ pub(crate) fn has_submodule(checkout: &Checkout, folder: &Path) -> Result<bool, 
         return Ok(false);
     }
     let arguments = ["config".as_ref(), "--file".as_ref(), list.as_os_str(), "--list".as_ref(), "-z".as_ref()];
-    let names = entries(&git(&checkout.path, None, &[], &arguments)?);
+    // In the checkout, Git would read the repository's settings first, and those can be broken.
+    let names = entries(&git(Path::new("/"), None, &[], &arguments)?);
     let path = folder.strip_prefix(&checkout.path).unwrap_or(folder).as_os_str();
-    let is_path = |key: &str| key.starts_with("submodule.") && key.ends_with(".path");
-    if !names.iter().any(|(key, value)| is_path(key) && value == path) {
+    let is_its_path = |key: &str| key.starts_with("submodule.") && key.ends_with(".path");
+    if !names.iter().any(|(key, value)| is_its_path(key) && value == path) {
         return Ok(false);
     }
 
-    // The list can still name one that is gone. If the index can't say, the name has to do.
-    match has_index(checkout) {
-        Err(_) => return Ok(true),
-        Ok(false) => return Ok(false),
-        Ok(true) => {}
-    }
+    // The list can still name one that is gone. If the index can't be asked, the name has to do.
     let arguments = ["--literal-pathspecs", "ls-files", "--stage", "-z", "--"].map(OsStr::new);
-    let output = git(&checkout.path, Some(&checkout.git_folder), &[], &[&arguments, [path].as_slice()].concat())?;
+    let ask = || git(&checkout.path, Some(&checkout.git_folder), &[], &[&arguments, [path].as_slice()].concat());
+    let Ok(output) = has_index(checkout).and_then(|_| ask()) else { return Ok(true) };
     // Git also lists what is inside the folder. A tab comes before the path.
     let is_folder = |entry: &[u8]| entry.splitn(2, |byte| *byte == b'\t').nth(1) == Some(path.as_bytes());
     Ok(output.split(|byte| *byte == 0).any(|entry| entry.starts_with(b"160000 ") && is_folder(entry)))
 }
 
-fn ask<S: AsRef<OsStr>>(repository: &Repository, arguments: &[S]) -> Result<Vec<u8>, GitError> {
+/// Asks a repository and none of its checkouts.
+pub(crate) fn ask<S: AsRef<OsStr>>(repository: &Repository, arguments: &[S]) -> Result<Vec<u8>, GitError> {
     git(&repository.git_folder, Some(&repository.git_folder), &[], arguments)
 }
 
