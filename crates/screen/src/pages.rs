@@ -33,6 +33,8 @@ pub(crate) enum Row {
     Item(UnitId),
     /// The heading of a group, with its size. `None` if nothing in it has one.
     Group(Group, Option<u64>, CanSelect),
+    /// The heading of the parts that are in no group, with their size.
+    Stays(Option<u64>),
     /// A smaller heading.
     Heading(SharedString),
     /// Text that explains something.
@@ -48,6 +50,8 @@ pub(crate) enum Row {
     Frees(Freed, SharedString),
     /// The switch for the recovery file: whether it is on, and what the file is.
     Recovery(bool, SharedString),
+    /// The command that undoes a removal.
+    Restore(SharedString),
     Bullet(SharedString),
     /// Something named below a bullet.
     Named(SharedString),
@@ -58,53 +62,62 @@ pub(crate) enum Row {
 /// Whether anything can be done with a row.
 pub(crate) type CanSelect = bool;
 
-/// A row that can be used.
+/// What the arrow keys stop at, which is every row. A row that only says something is known by its place.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(crate) enum Stop {
+    Text(usize),
     Item(UnitId),
     Group(Group),
     Part(SharedString),
     Reveal,
     Recovery,
+    Restore,
 }
 
 impl Row {
-    pub(crate) fn stop(&self) -> Option<Stop> {
+    /// What this row is for the keyboard, at its place in the list.
+    pub(crate) fn stop(&self, at: usize) -> Stop {
         match self {
-            Self::Item(id) => Some(Stop::Item(id.clone())),
-            Self::Group(group, _, true) => Some(Stop::Group(*group)),
-            Self::Part(key, true) => Some(Stop::Part(key.clone())),
-            Self::Reveal => Some(Stop::Reveal),
-            Self::Recovery(..) => Some(Stop::Recovery),
-            _ => None,
+            Self::Item(id) => Stop::Item(id.clone()),
+            Self::Group(group, _, true) => Stop::Group(*group),
+            Self::Part(key, _) => Stop::Part(key.clone()),
+            Self::Reveal => Stop::Reveal,
+            Self::Recovery(..) => Stop::Recovery,
+            Self::Restore(_) => Stop::Restore,
+            _ => Stop::Text(at),
+        }
+    }
+
+    /// Whether it does something, and doesn't only say something.
+    pub(crate) fn can_be_used(&self) -> bool {
+        match self {
+            Self::Group(_, _, can_select) | Self::Part(_, can_select) => *can_select,
+            Self::Item(_) | Self::Reveal | Self::Recovery(..) | Self::Restore(_) => true,
+            _ => false,
         }
     }
 }
 
-/// The rows of what is open. A wide list has a column for shares, so what stays says its share there too.
-pub(crate) fn rows(shown: &Shown, state: &State, has_shares: bool) -> Vec<Row> {
+/// The rows of what is open.
+pub(crate) fn rows(shown: &Shown, state: &State) -> Vec<Row> {
     let mut items: Vec<_> = match &state.place {
         Place::Disk => shown.items.iter().collect(),
         Place::Section(key) => {
             let section = shown.section(key).map(|section| shown.sections[section].items.clone());
             section.map_or_else(Vec::new, |items| shown.items[items].iter().collect())
         }
-        Place::Unit(open) => return unit_rows(shown, open, has_shares),
+        Place::Unit(open) => return unit_rows(shown, open),
     };
     items.retain(|item| item.is_listed);
     items.sort_by_key(|item| std::cmp::Reverse(item.size));
     items.into_iter().map(|item| Row::Item(item.id.clone())).collect()
 }
 
-fn unit_rows(shown: &Shown, open: &Open, has_shares: bool) -> Vec<Row> {
+fn unit_rows(shown: &Shown, open: &Open) -> Vec<Row> {
     let Some(item) = shown.item(&open.id) else { return Vec::new() };
     let Some(unit) = &item.unit else { return unread_rows(shown) };
     match &unit.contents {
-        Contents::Parts(parts) => {
-            let mut rows = part_rows(shown, item, parts, open);
-            rows.extend(what_stays(item, parts, has_shares));
-            rows
-        }
+        Contents::Parts(parts) => part_rows(shown, item, parts, open),
         Contents::File { note, .. } | Contents::Folder { note, .. } => {
             let what = if item.is_folder() { "folder" } else { "file" };
             let mut rows: Vec<_> = note.iter().map(|note| Row::Note(text::message(note))).collect();
@@ -126,6 +139,7 @@ fn part_rows(shown: &Shown, item: &Item, parts: &[Part], open: &Open) -> Vec<Row
         (Group::YourCall, words.your_call.clone()),
         (Group::GrowsBack, words.grows_back_when.clone()),
     ];
+    let size = |parts: &[&Part]| parts.iter().filter_map(|part| part.size).reduce(|all, size| all + size);
     let mut rows = Vec::new();
     for (group, why) in groups {
         let of_group: Vec<_> = parts.iter().filter(|part| group_of(part) == Some(group)).collect();
@@ -136,11 +150,17 @@ fn part_rows(shown: &Shown, item: &Item, parts: &[Part], open: &Open) -> Vec<Row
             }
             continue;
         }
-        let sizes: Vec<u64> = of_group.iter().filter_map(|part| part.size).collect();
         // Selecting everything at once is for what comes back or is finished. The rest needs a look at each.
         let can_select_all = group != Group::YourCall && !open.group(shown, group).is_empty();
-        rows.push(Row::Group(group, (!sizes.is_empty()).then(|| sizes.iter().sum()), can_select_all));
-        rows.push(Row::Note(why));
+        rows.push(Row::Group(group, size(&of_group), can_select_all));
+        let count = text::counts(of_group.iter().map(|part| &part.what));
+        let mut about = vec![format!("{count}.")];
+        about.extend((!why.is_empty()).then(|| why.to_string()));
+        // They only say why the app doesn't suggest a part, and what it found.
+        if of_group.iter().any(|part| matches!(&part.finding, Some(Finding::YourCall(why)) if !why.is_empty())) {
+            about.push("The reasons aren't a full list of what you would lose.".to_owned());
+        }
+        rows.push(Row::Note(about.join(" ").into()));
         let has_headings = of_group.iter().any(|part| part.heading != of_group[0].heading);
         let mut heading = None;
         for part in of_group {
@@ -151,37 +171,24 @@ fn part_rows(shown: &Shown, item: &Item, parts: &[Part], open: &Open) -> Vec<Row
             rows.push(Row::Part(part.key.clone(), open.selectable.contains(&part.key)));
         }
     }
+    let stays: Vec<_> = parts.iter().filter(|part| group_of(part).is_none()).collect();
+    if !stays.is_empty() && !rows.is_empty() {
+        rows.push(Row::Stays(size(&stays)));
+    }
+    rows.extend(stays.iter().map(|part| Row::Part(part.key.clone(), false)));
     rows
-}
-
-/// Parts without a finding, all in one line.
-fn what_stays(item: &Item, parts: &[Part], has_shares: bool) -> Option<Row> {
-    let part = |part: &Part| {
-        let name = text::name(&part.name);
-        match part.size {
-            Some(size) if has_shares => format!("{name} {} ({})", text::size(size), text::share(size, item.size)),
-            Some(size) => format!("{name} {}", text::size(size)),
-            None => name.to_string(),
-        }
-    };
-    let stays: Vec<_> = parts.iter().filter(|part| group_of(part).is_none()).map(part).collect();
-    (!stays.is_empty()).then(|| Row::Note(format!("The rest stays: {}.", text::join(stays)).into()))
 }
 
 fn unread_rows(shown: &Shown) -> Vec<Row> {
     let mut rows = Vec::new();
     if shown.unread().is_some_and(|unread| unread.is_listed) {
         rows.push(Row::Note(
-            "This is what the app couldn't look into, together with what the file system keeps for itself. It isn't \
-             free, and nothing here can be removed with this app."
+            "This is what the app couldn't look into, what is on another volume of this disk, and what the file \
+             system keeps for itself. It isn't free, and nothing here can be removed with this app."
                 .into(),
         ));
     }
-    let folders = &shown.disk.unreadable;
-    if !folders.is_empty() {
-        rows.push(Row::Heading("Folders".into()));
-        rows.extend(folders.iter().map(|folder| Row::Pair(shown.path(&folder.path), text::message(&folder.reason))));
-    }
+    // First what the note on the first screen promises, because there can be very many folders.
     let warnings = &shown.disk.warnings;
     if !warnings.is_empty() {
         rows.push(Row::Heading("About this scan".into()));
@@ -189,6 +196,11 @@ fn unread_rows(shown: &Shown) -> Vec<Row> {
             Some(path) => Row::Pair(shown.path(path), text::message(&warning.message)),
             None => Row::Note(text::message(&warning.message)),
         }));
+    }
+    let folders = &shown.disk.unreadable;
+    if !folders.is_empty() {
+        rows.push(Row::Heading("Folders that couldn't be read".into()));
+        rows.extend(folders.iter().map(|folder| Row::Pair(shown.path(&folder.path), text::message(&folder.reason))));
     }
     rows
 }
@@ -300,6 +312,7 @@ fn result_rows(shown: &Shown, confirmed: &Confirmed, run: &Run, result: &RunResu
     if let Some(file) = confirmed.plan.recovery.as_ref().filter(|_| run.recovery == Some(Progress::Done)) {
         rows.push(Row::Heading("To undo this".into()));
         rows.push(Row::Note(format!("Open the recovery file at {}.", shown.path(&file.path)).into()));
+        rows.extend(result.restore.clone().map(Row::Restore));
     }
     rows.push(Row::Heading("What happened".into()));
     rows.extend(steps(confirmed, run));
@@ -309,18 +322,14 @@ fn result_rows(shown: &Shown, confirmed: &Confirmed, run: &Run, result: &RunResu
 /// What a file manager is called.
 pub(crate) const REVEAL: &str = if cfg!(target_os = "macos") { "Show in Finder" } else { "Show in folder" };
 
-/// What is known about a part, on one line.
+/// What is known about a part, and then where it is.
 pub(crate) fn what_is_known(shown: &Shown, part: &Part) -> Option<SharedString> {
-    let mut known: Vec<String> = match &part.finding {
-        Some(Finding::Suggested(reasons) | Finding::YourCall(reasons)) => {
-            reasons.iter().map(|reason| text::message(reason).to_string()).collect()
-        }
-        Some(Finding::GrowsBack) | None => match part.paths.as_slice() {
-            [] => Vec::new(),
-            [path] => vec![format!("In {}", shown.path(path))],
-            [path, more @ ..] => vec![format!("In {} and {} more", shown.path(path), more.len())],
-        },
+    let reasons = match &part.finding {
+        Some(Finding::Suggested(reasons) | Finding::YourCall(reasons)) => reasons.as_slice(),
+        Some(Finding::GrowsBack) | None => &[],
     };
-    known.extend(part.note.iter().map(|note| text::message(note).to_string()));
+    let mut known: Vec<_> = reasons.iter().chain(&part.note).map(|known| text::message(known).to_string()).collect();
+    let places = text::few(part.paths.iter().map(|path| shown.path(path).to_string()).collect());
+    known.extend(Some(places).filter(|places| !places.is_empty()));
     (!known.is_empty()).then(|| known.join(". ").into())
 }

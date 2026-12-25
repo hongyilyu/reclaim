@@ -246,6 +246,7 @@ impl Builder {
         let unreadable = |path: &str| Unreadable { path: path.into(), reason: "Permission denied".into() };
         let disk = Disk {
             name: "This laptop".into(),
+            is_whole_disk: true,
             size: bytes(size),
             free: bytes(size).saturating_sub(used).saturating_sub(bytes(unread)),
             sections,
@@ -726,7 +727,7 @@ fn names() -> Sample {
     let place = format!("~/{}{name}", "code/for-somebody-else/in-a-folder-of-its-own/".repeat(3));
     let work = |at: usize| {
         let why = if at < 4 { suggested("Merged 3 weeks ago") } else { your_call("2 commits not merged") };
-        worktree(&name, &format!("some-of-the-work-{at}"), 0.7, why)
+        worktree("the-long-one", &format!("some-of-the-work-{at}"), 0.7, why)
     };
     b.parts(PROJECTS, &name, Some(home(&place)), (1..9).map(work).collect());
     b.app("微信", 0.4, 12.3, 3.2);
@@ -768,6 +769,10 @@ fn trouble() -> Sample {
 fn folders() -> Sample {
     let mut b = Builder::new();
     large_folders(&mut b, 1.);
+    let mount = "/home/robin/scratch/old-backups/copy-of-the-old-laptop-from-before-the-move/pictures-and-videos/\
+                 holidays/lake-trip-with-everybody/originals-that-were-never-sorted/external-drive";
+    let blocked = Some(format!("Another disk or folder is connected inside, at {mount}"));
+    b.folder(6.2, "~/scratch/old-backups", Facts { blocked, ..Facts::default() });
     b.file(9., "~/scratch/crash/core", "Last opened 3 weeks ago.");
     b.small_files(12.);
     b.disk(200., 6.)

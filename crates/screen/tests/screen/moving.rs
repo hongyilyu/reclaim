@@ -19,11 +19,11 @@ fn a_unit_that_disappears_says_so(cx: &mut TestAppContext) {
         let mut test = Test::open(&mut *cx, "big", view);
         test.click("platform-services-monorepo");
         test.later();
-        test.starting("platform-services-monorepo-with-legacy-billing-and-reporting isn't on the disk anymore.");
+        test.starting("No longer on the disk: platform-services-monorepo-with-legacy-billing-and-reporting");
         // Its build output grew by 1.8 GB.
         test.starting("lantern, 189 GB, 71.8 GB suggested");
         test.click("There is something to know about this scan");
-        assert!(test.labels().iter().all(|label| !label.contains("isn't on the disk anymore")));
+        assert!(test.labels().iter().all(|label| !label.contains("No longer on the disk")));
     }
 }
 
@@ -53,11 +53,11 @@ fn a_movement_starts_where_things_are(cx: &mut TestAppContext) {
     assert_eq!(test.starting("lantern, 187 GB").bounds(), before);
     test.press(&["escape"]);
 
-    // An opened unit has 500 of the 900 pixels for its ring, and 636 below the title.
+    // An opened unit has 500 of the 900 pixels for its ring, and 602 between the title and the bar.
     test.click("lantern");
     test.in_window(|window, cx| window.press("escape", cx));
     let middle = test.starting("lantern, 187 GB").bounds().center();
-    assert_eq!(middle, point(px(250.), px(44. + 318.)));
+    assert_eq!(middle, point(px(250.), px(44. + 301.)));
 }
 
 #[gpui_kit::test]

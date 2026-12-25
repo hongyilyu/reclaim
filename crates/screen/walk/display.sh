@@ -13,10 +13,14 @@ server=$!
 trap 'kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true; rm -r "$folder"' EXIT
 read -r number <"$folder/number"
 
-# x11-drive only sends input to this display, so it can't reach a real desktop.
+# Both walks only send input to this display, so they can't reach a real desktop.
 export DISPLAY=":$number" XAUTHORITY="$folder/client" WALK_DISPLAY=":$number"
 xauth -q -f "$XAUTHORITY" add "$DISPLAY" . "$cookie"
 export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
 export VK_DRIVER_FILES=$VK_ICD_FILENAMES
 unset WAYLAND_DISPLAY WAYLAND_SOCKET
+# The graphics driver and the fonts keep files for the next time. They belong into this folder too, not into the home folder
+# of whoever runs this.
+export HOME="$folder/home" XDG_CACHE_HOME="$folder/cache" MESA_SHADER_CACHE_DIR="$folder/driver"
+mkdir "$HOME" "$XDG_CACHE_HOME" "$MESA_SHADER_CACHE_DIR"
 "$@"

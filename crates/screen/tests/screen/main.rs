@@ -9,6 +9,7 @@ mod pretend;
 
 mod keyboard;
 mod moving;
+mod news;
 mod removing;
 mod seeing;
 
@@ -23,7 +24,7 @@ use gpui_kit::{
 };
 use reclaim_screen::{
     SMALLEST, Screen,
-    data::{Confirmed, Event, Progress, Run, View},
+    data::{Confirmed, Event, News, Progress, Run, View},
 };
 
 use crate::{
@@ -56,7 +57,8 @@ impl<'a> Test<'a> {
         let events = Rc::new(RefCell::new(Vec::new()));
         let mut opened = None;
         let window = cx.open_window(size(px(width), px(height)), |window, cx| {
-            let screen = cx.new(|cx| Screen::new(sample.disk.clone(), sample.clone(), view, window, cx));
+            let screen =
+                cx.new(|cx| Screen::new(sample.disk.clone(), sample.clone(), News::default(), view, window, cx));
             let seen = events.clone();
             cx.subscribe(&screen, move |_: &mut Root, _, event: &Event, _| seen.borrow_mut().push(event.clone()))
                 .detach();
@@ -161,9 +163,35 @@ impl<'a> Test<'a> {
     /// Clicks what starts with this, and lets everything come to rest.
     #[track_caller]
     fn click(&mut self, start: &str) {
+        self.scroll_to(start);
         let at = self.starting(start).bounds().center();
         self.click_at(at, 1);
         self.wait();
+    }
+
+    /// Turns the wheel over the list until this comes into view, if it is further down.
+    fn scroll_to(&mut self, start: &str) {
+        for _ in 0..30 {
+            let Some(list) = self
+                .labels()
+                .into_iter()
+                .find(|label| label.starts_with("Contents of "))
+                .and_then(|label| self.try_see(&label))
+                .map(|list| list.bounds())
+            else {
+                return;
+            };
+            let label = self.labels().into_iter().find(|label| label.starts_with(start));
+            let is_there = label.is_some_and(|label| {
+                let it = self.see(&label);
+                let (top, middle) = (it.bounds().top(), it.bounds().center().y);
+                it.visible() && (middle < list.bottom() || top >= list.bottom())
+            });
+            if is_there {
+                return;
+            }
+            self.wheel(list.center(), -200.);
+        }
     }
 
     fn press(&mut self, keys: &[&str]) {
@@ -174,10 +202,29 @@ impl<'a> Test<'a> {
         self.wait();
     }
 
+    /// Presses an arrow key until something that starts with this has the keyboard.
+    #[track_caller]
+    fn arrow_to(&mut self, key: &str, start: &str) {
+        for _ in 0..200 {
+            if self.focused().is_some_and(|name| name.starts_with(start)) {
+                return;
+            }
+            self.press(&[key]);
+        }
+        panic!("the {key} key never got to {start:?}. There is {:#?}", self.labels());
+    }
+
     /// What a screen reader is told about the window.
     fn tree(&mut self) -> serde_json::Value {
         let tree = self.in_window(|window, _| window.debug_a11y_tree_json());
         serde_json::from_str(&tree.expect("there is no accessibility tree")).unwrap()
+    }
+
+    /// Everything a screen reader is told about what has the keyboard.
+    fn about_focused(&mut self) -> serde_json::Value {
+        let tree = self.tree();
+        let focus = tree["active_descendant_focus"].as_str().or(tree["gpui_focus"].as_str()).unwrap();
+        tree["nodes"][focus]["aria"].clone()
     }
 
     /// The name of what has the keyboard.
@@ -263,7 +310,7 @@ impl<'a> Test<'a> {
         while job.begin(&mut run) {
             job.carry_out(&mut after, &mut run);
         }
-        run.result = Some(job.result(&after));
+        job.finish(&after, &mut run);
         self.show(after);
         self.show_run(run.clone());
         run
@@ -287,6 +334,11 @@ impl<'a> Test<'a> {
             screen.update(cx, |screen, cx| screen.show(sample.disk.clone(), sample, window, cx));
         });
         self.wait();
+    }
+
+    fn tell(&mut self, news: News) {
+        let screen = self.screen.clone();
+        self.in_window(|_, cx| screen.update(cx, |screen, cx| screen.tell(news, cx)));
     }
 
     fn resize(&mut self, width: f32, height: f32) {

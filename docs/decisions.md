@@ -16,7 +16,7 @@ Made in the design discussion of 2026-12-24. **Owner** means the project's owner
 | # | Decision | By |
 |---|---|---|
 | 5 | The main screen is a ring with bubbles in it. The ring shows each share of the disk, and the size of a bubble shows what takes the space. Clicking a bubble opens it. [ui.md](ui.md) has every choice about this screen. | Owner |
-| 6 | The app starts with a simple list. The ring screen is a crate of its own, `crates/screen`, that takes plain data and reports what the user wants, so it replaces the list without touching the rest. | Owner |
+| 6 | The app started with a simple list. The ring screen has taken its place. For that, the app learned to remember something for its view, to show a file in the file manager, and to say whether it has looked for the last scan. It is a crate of its own, `crates/screen`, that takes plain data and reports what the user wants. | Owner |
 | 7 | The app stops at units and large folders. It never lists source files. Large single files, such as videos, are shown normally. | Owner |
 | 8 | A unit's detail view lists its parts. For a Git project these are worktrees, branches and build output. | Owner |
 | 9 | Bubbles are sized accurately at the level you are on. What is inside them is only hinted at, because packed circles always look bigger than their contents. | Default |
@@ -199,7 +199,7 @@ This is part of decision 60.
 
 ## The app
 
-`crates/app` has the window, the scan in the background and the saved scans. What the window shows is a view, and the plain list is one.
+`crates/app` has the window, the scan in the background and the saved scans. What the window shows is a view, and the ring screen is the one in use.
 
 | # | Decision | By |
 |---|---|---|
@@ -211,7 +211,15 @@ This is part of decision 60.
 | 86 | The app takes the folder to scan, the home folder and the folder for its own data as options. Without them it scans the disk with the home folder, and keeps its data where the system wants it. With another home folder, its data goes in there. | Default |
 | 87 | A view gets the scan itself, which also says when it was made and where the home folder is, what happens in the background and what is wrong with the saved scans. It reports what the user wants, and the app does it. A scan is checked before a view gets it, whether it is new or saved: every number fits, no size is above 2^50 bytes, and keys are different and never empty. To use another view, write its file, declare it in `crates/app/src/lib.rs`, and name it in the line that chooses the view there. A view from another crate also needs that crate in `crates/app/Cargo.toml`. What a kind can do with its parts comes from the kind, and its color from its place in the list of kinds, so a new kind needs no change in a view. | Default |
 | 88 | Closing the window stops the scan. The app waits up to 2 seconds for it to end. Then it removes the scan's temporary files itself, because a program that the scan has asked something can take longer. Such a program can go on after the app has ended, and it only reads. After that the app waits until the last good scan is saved. | Default |
-| 89 | In the list, a scan of one folder calls what is left of the disk "outside of the folder", and not only "couldn't be read". An opened unit shows what is suggested first, then what grows back, then what is your call, and then the rest. | Default |
+| 100 | The ring screen (6) is the view in the app. `crates/app/src/ring.rs` turns a scan into the plain data that it shows, and passes on what the user wants. Nothing can be selected yet, because no kind offers an action. | Default |
+| 101 | The color of a kind comes from its place in the list of kinds. Projects come first on the ring, then applications and package caches, then any other kind, and everything else is last and gray. There are five colors, and a sixth kind gets the first one again. A kind that found nothing keeps its color and its name, and says that it found nothing. | Default |
+| 102 | The view that was picked last is saved in a table for settings, and is the same for every folder. The app keeps a text for the view and doesn't know what it means, so another view can remember something else. If it can't be saved, the app says so until it can. | Default |
+| 103 | The window stays empty until the app has looked for the last scan. Only then does it know whether this is the first start, and the page for that would else be there for a moment each time. | Default |
+| 104 | A scan of one folder is shown as that folder, and not as a disk that is mostly unknown. What else is on the disk isn't told. | Default |
+| 105 | An opened unit shows what is suggested first, then what is your call, then what grows back, and then what stays, as [ui.md](ui.md) says. Each part says where it is. | Default |
+| 106 | If something else uses bytes that a part owns, the part says how many, because clearing only that part doesn't free them (30). | Default |
+| 107 | How many files the scan couldn't check for shared space (16) is a note about the scan, with the folders that couldn't be read. | Default |
+| 108 | On Linux a scan has a lower priority than the window, and so has everything that it starts. Otherwise a scan on a small computer makes the window stand still for moments. On macOS that needs another call that nobody could try here, so there both have the same priority. | Default |
 
 ## How it is built
 

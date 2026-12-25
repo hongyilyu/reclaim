@@ -230,12 +230,12 @@ def pointer(app):
     app.shot("first-screen")
     app.is_still()
     app.hover("lantern, 187 GB")
-    app.sees("lantern. 187 GB. 71.8 GB suggested")
+    app.sees("lantern, 187 GB, 71.8 GB suggested, project at ~/code/lantern", role="tooltip")
     app.shot("point-at-bubble")
     # The slice of the biggest project is on the right of the top.
     ring = app.find("What takes the space on")
     app.x("move", int(ring["x"] + ring["width"] / 2 + 120), int(ring["y"] + 76))
-    app.sees("lantern. 187 GB. 71.8 GB suggested. Click to look inside Projects")
+    app.sees("lantern, 187 GB, 71.8 GB suggested, project at ~/code/lantern. Click to look inside Projects")
     app.shot("point-at-slice")
     app.click("Projects, 308 GB", rest=0.25)
     app.shot("opening-projects", moves=True)
@@ -245,7 +245,7 @@ def pointer(app):
     app.sees("Suggested, 71.8 GB", "Select all", "reader-highlights, 17.8 GB")
     app.shot("open-project")
     app.wheel(app.find("Contents", "list"), 60)
-    app.sees("Build output, 45.6 GB", "The rest stays: Git history 6.9 GB and main folder 3.4 GB.")
+    app.sees("Build output, 45.6 GB", "The rest stays, 10.3 GB", "Git history, 6.9 GB")
     app.shot("scrolled")
     app.wheel(app.find("Contents", "list"), -80)
     app.click("reader-highlights")
@@ -310,7 +310,7 @@ def pointer(app):
     app.key("escape")
 
     app.view("List")
-    app.sees("lantern, 115 GB, 12%")
+    app.sees("lantern, 115 GB, project at ~/code/lantern, 12%")
     app.shot("list")
     for kind in ("Applications, 13%", "Package caches, 4.7%", "Everything else, 15%", "Projects, 24%"):
         app.click(kind)
@@ -328,14 +328,16 @@ def pointer(app):
 def keyboard(app):
     """The same way without the mouse."""
     app.key("right", "right", "right")
-    app.sees("atlas-mobile. 28.6 GB")
+    app.sees("atlas-mobile, 28.6 GB", role="tooltip")
     app.shot("bubble-with-keyboard")
     app.key("pagedown")
-    app.sees("Phone Simulator. 41.3 GB")
+    app.sees("Phone Simulator, 41.3 GB", role="tooltip")
     app.key("home")
     app.key("enter")
     app.sees("Suggested, 71.8 GB")
     app.shot("opened-with-enter")
+    app.key("down", "down")
+    app.shot("keyboard-on-a-heading")
     app.key("down", "space", "down", "space")
     app.sees("2 worktrees selected")
     app.key("home", "space")
@@ -365,7 +367,8 @@ def keyboard(app):
     app.key("escape")
     app.sees("lantern")
     app.key("escape")
-    app.sees("Projects, 236 GB", "lantern. 115 GB")
+    app.sees("Projects, 236 GB")
+    app.sees("lantern, 115 GB", role="tooltip")
     app.shot("back-on-the-same-bubble")
 
     app.key("shift-tab")
@@ -521,6 +524,10 @@ def folders(app):
     app.sees("Remove the folder isn't possible. The worktree nightly of test-bench is inside.")
     app.shot("something-is-in-the-way")
     app.key("escape")
+    app.open("old-backups, 6.2 GB")
+    app.sees("Remove the folder isn't possible. Another disk or folder is connected inside, at /home/robin/scratch/")
+    app.shot("a-long-path-is-in-the-way")
+    app.key("escape")
     # Once the worktree is gone, nothing is in the way anymore.
     app.open("test-bench, 20 MB")
     app.click("nightly")
@@ -608,6 +615,7 @@ def full_disk(app):
     app.sees("Step 1, Write the recovery file", "0 B freed. You now have 0 B free.", "The recovery file comes first")
     app.shot("no-space-for-a-recovery-file")
     app.click("Back to lantern")
+    app.wheel(app.find("Contents", "list"), 4)
     app.sees("dark-mode-covers")
 
 
@@ -618,16 +626,16 @@ def crowd(app):
     app.click("Projects, 332 GB")
     app.shot("inside-projects")
     app.key("end")
-    app.sees("project-1500. 33 MB", role="tooltip")
+    app.sees("project-1500, 33 MB", role="tooltip")
     app.shot("smallest-bubble")
     app.key("enter")
     app.sees("project-1500", role="heading")
     app.shot("smallest-open")
     app.key("escape")
-    app.sees("project-1500. 33 MB", role="tooltip")
+    app.sees("project-1500, 33 MB", role="tooltip")
     app.key("escape")
     app.click("Everything else, 327 GB", role="button")
-    app.sees("experiment-01/tmp, 45.0 GB, ~/scratch/experiment-01/tmp", role="button")
+    app.sees("experiment-01/tmp, 45.0 GB, large folder at ~/scratch/experiment-01/tmp", role="button")
     app.shot("large-folders")
     app.view("List")
     app.shot("list-of-large-folders")
@@ -721,7 +729,8 @@ def main():
     except FileExistsError:
         print(f"{out} exists already. Pick a new folder, so that no older picture is in it.")
         return 2
-    if not subprocess.run(["fc-list", ":charset=1f3d5"], capture_output=True).stdout:
+    # It needs no display, but this keeps what it writes away from the home folder.
+    if not subprocess.run([HERE / "display.sh", "fc-list", ":charset=1f3d5"], capture_output=True).stdout:
         print("This system has no emoji font, so emoji show as boxes in the pictures.")
     build = ["cargo", "build", "-p", "reclaim-screen", "--examples"]
     subprocess.run(build, cwd=ROOT, check=True)

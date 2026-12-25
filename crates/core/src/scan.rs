@@ -11,7 +11,7 @@ use std::{
 use serde::{Deserialize, Serialize, de::Error as _};
 
 use crate::{
-    Disk, Error, Frees, Held, Holder, Kind, Progress, Rank, Unit, Warning, Words,
+    Disk, Error, Frees, Held, Holder, Kind, Noun, Progress, Rank, Unit, Warning, Words,
     measure::{Claim, Claims, Plan, measure},
     text,
     walk::{Tree, find_names},
@@ -167,6 +167,21 @@ pub struct Unasked {
     pub bytes: u64,
 }
 
+impl Unasked {
+    /// What there is to know about them, if there are any, with [`Unasked::bytes`] as it is written there. For one folder,
+    /// nothing says what couldn't be read.
+    #[must_use]
+    pub fn text(&self, is_whole_disk: bool, twice: &str) -> Option<String> {
+        let files = Noun::new("file", "files").count(self.files);
+        let text = format!(
+            "{files} couldn't be checked for space shared with others, so they count in full. Up to {twice} may be \
+             counted twice"
+        );
+        let rest = ", and what couldn't be read may be larger than shown by up to as much";
+        (self.files > 0).then(|| format!("{text}{}.", if is_whole_disk { rest } else { "" }))
+    }
+}
+
 /// What clearing a selection frees.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Freed {
@@ -181,9 +196,20 @@ impl Scan {
     /// owns them: a part before a large folder or file, parts by [`Rank`], and then by number.
     #[must_use]
     pub fn sizes(&self) -> Vec<u64> {
+        self.sizes_of(|_| true)
+    }
+
+    /// The same, but only for bytes that something else holds too, also something that has no row of its own. Clearing
+    /// one holder alone doesn't free these.
+    #[must_use]
+    pub fn shared_sizes(&self) -> Vec<u64> {
+        self.sizes_of(|held| held.holders.len() > 1 || held.frees == Frees::Never)
+    }
+
+    fn sizes_of(&self, counts: impl Fn(&Held) -> bool) -> Vec<u64> {
         let ranks: Vec<Rank> = self.units.iter().flat_map(|unit| &unit.unit.parts).map(|part| part.rank).collect();
         let mut sizes = vec![0; ranks.len() + self.large_folders.len() + self.large_files.len()];
-        for held in &self.held {
+        for held in self.held.iter().filter(|held| counts(held)) {
             let (parts, others) = held.holders.split_at(held.holders.partition_point(|holder| *holder < ranks.len()));
             if let Some(owner) = parts.iter().min_by_key(|part| ranks[**part]).or(others.first()) {
                 sizes[*owner] += held.bytes;

@@ -61,7 +61,7 @@ xtest.XTestFakeButtonEvent.argtypes = [c_void_p, c_uint, c_int, c_ulong]
 xtest.XTestFakeMotionEvent.argtypes = [c_void_p, c_int, c_int, c_int, c_ulong]
 
 KEYS = {"enter": "Return", "escape": "Escape", "tab": "Tab", "space": "space", "up": "Up", "down": "Down", "home": "Home",
-        "end": "End", "pageup": "Prior", "pagedown": "Next"}
+        "end": "End", "left": "Left", "right": "Right", "pageup": "Prior", "pagedown": "Next"}
 
 
 class Window:

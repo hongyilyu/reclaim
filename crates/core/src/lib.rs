@@ -16,7 +16,7 @@ mod walk;
 
 use std::{io, os::unix::ffi::OsStrExt, path::Path, path::PathBuf};
 
-pub use amount::{Round, amount};
+pub use amount::{Round, amount, grouped};
 pub use kind::{Action, Disk, Finding, Kind, Noun, Part, Rank, Step, Unit, Warning, Words};
 pub use ledger::{Frees, Held, Holder};
 pub use progress::Progress;

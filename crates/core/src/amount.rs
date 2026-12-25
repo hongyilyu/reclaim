@@ -9,6 +9,20 @@ pub enum Round {
     Up,
 }
 
+/// A number with a comma for each thousand, such as "1,234,567".
+#[must_use]
+pub fn grouped(number: u64) -> String {
+    let digits = number.to_string();
+    let mut grouped = String::new();
+    for (at, digit) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(digit);
+    }
+    grouped
+}
+
 /// An amount of bytes, such as "4.9 GB". In powers of 1000, as disks are sold and as macOS shows them. Stops at
 /// GB, so the rows visibly add up to the size of the disk.
 #[must_use]

@@ -12,7 +12,8 @@ use gpui_kit::{
 };
 
 use crate::{
-    data::{Action, Answers, Disk, Event, Freed, Plan, RequestId, Run, Selection, UnitId, View},
+    data::{Action, Answers, Disk, Event, Freed, News, Plan, RequestId, Run, Selection, UnitId, View},
+    news,
     pages::{self, Page, Row, Stop},
     panel::Which,
     ring::{Camera, Glide, Hit, Level, MOVE, Ring},
@@ -39,6 +40,9 @@ pub struct Screen {
     pub(crate) answers: Rc<dyn Answers>,
     pub(crate) state: State,
     pub(crate) view: View,
+    news: News,
+    /// Of the button that starts and stops a scan.
+    scan_focus: FocusHandle,
     appearance: Appearance,
 
     pub(crate) ring: Ring,
@@ -103,7 +107,14 @@ impl EventEmitter<Event> for Screen {}
 
 impl Screen {
     /// Shows a disk, starting with the view the user picked last.
-    pub fn new(disk: Disk, answers: Rc<dyn Answers>, view: View, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        disk: Disk,
+        answers: Rc<dyn Answers>,
+        news: News,
+        view: View,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let now = cx.background_executor().now();
         let ring_focus = cx.focus_handle().tab_stop(true);
         let subscriptions = [
@@ -118,6 +129,8 @@ impl Screen {
             answers,
             state: State::new(),
             view,
+            news,
+            scan_focus: cx.focus_handle().tab_stop(true),
             appearance: Appearance::default(),
             ring: Ring::new(now),
             labels: Labels::default(),
@@ -167,6 +180,14 @@ impl Screen {
         }
         if let Some(request) = request {
             cx.emit(Event::Prepare(request));
+        }
+    }
+
+    /// Shows something newer about the scans, such as how far one is.
+    pub fn tell(&mut self, news: News, cx: &mut Context<Self>) {
+        if self.news != news {
+            self.news = news;
+            cx.notify();
         }
     }
 
@@ -296,6 +317,8 @@ impl Screen {
     pub(crate) fn pick(&mut self, action: &Action, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(request) = self.state.pick(&self.shown, action, &*self.answers) {
             cx.emit(Event::Prepare(request));
+            // The plan takes the place of the parts, so the row under the pointer can't say that it was left.
+            self.over_row = None;
             self.refresh(cx);
             self.enter(window, cx);
         }
@@ -410,7 +433,8 @@ impl Screen {
         let place = Offered::place_of(&offered.scroll);
         // Other actions can be there now, so an unknown place counts like a new size.
         let is_resized = offered.place.replace(place).is_none_or(|before| before.1 != place.1);
-        let Some(at) = offered.focused(window) else { return };
+        // A key can have moved on since that frame. The next one will show where to.
+        let Some(at) = offered.focused(window).filter(|at| offered.had_focus == Some(*at)) else { return };
         // GPUI has the place of an action as if nothing was scrolled.
         let action = offered.scroll.bounds_for_item(at).map(|action| action + point(px(0.), place.0));
         if action.is_none_or(|action| rows::is_in_view(action, offered.scroll.bounds())) {
@@ -485,7 +509,7 @@ impl Screen {
     }
 
     fn page_rows(&self) -> Vec<Row> {
-        pages::rows(&self.shown, &self.state, !self.has_stage())
+        pages::rows(&self.shown, &self.state)
     }
 
     /// Fills the list with what is open. It comes back as it was left.
@@ -496,7 +520,7 @@ impl Screen {
         let left = std::mem::replace(&mut self.on_page, page.clone());
         if left == page {
             if has_newer_data {
-                self.page.fill(rows, Some(self.page.kept()), cx);
+                self.page.refill(rows, cx);
             } else {
                 self.page.update(rows, cx);
             }
@@ -522,9 +546,14 @@ impl Screen {
 
     pub(crate) fn room(&self, window: &Window) -> Room {
         let size = window.viewport_size();
-        let has_note = !self.shown.disk.warnings.is_empty() && self.state.level(&self.shown) == Level::Disk;
+        let has_note = self.shown.notes() > 0 && self.state.level(&self.shown) == Level::Disk;
         let below = if has_note { NOTE } else { 0. } + if self.state.notice.is_some() { NOTICE } else { 0. };
-        Room::new(size.width.into(), size.height.into(), self.state.open().is_some(), below)
+        let (width, height) = (f32::from(size.width), f32::from(size.height));
+        Room::new(width, height - self.bar_height(window), self.state.open().is_some(), below)
+    }
+
+    pub(crate) fn bar_height(&self, window: &Window) -> f32 {
+        news::height(&self.news, window.viewport_size().width.into(), window)
     }
 
     /// The role of something on the page. While a plan covers the page, screen readers don't find it.
@@ -691,6 +720,7 @@ impl Render for Screen {
         let panel = self.panel(&theme, window, cx);
         let title = self.title(&theme, window, cx);
         let tip = self.tip(&theme, window, cx);
+        let bar = self.bar_height(window);
         div()
             .id("screen")
             .track_focus(&self.focus)
@@ -705,133 +735,22 @@ impl Render for Screen {
             .font_family(SANS)
             .text_size(px(15.))
             .line_height(relative(1.35))
-            .child(title)
-            .children(stage)
-            .children(panel)
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .bottom(px(bar))
+                    .overflow_hidden()
+                    .child(title)
+                    .children(stage)
+                    .children(panel),
+            )
+            .child(news::bar(&self.news, bar, &self.scan_focus, &theme, window, cx))
             .children(tip)
     }
 }
 
 #[cfg(test)]
-#[expect(clippy::unwrap_used, reason = "a failed step must stop the test")]
-mod tests {
-    use gpui_kit::{MouseMoveEvent, PlatformInput, TestAppContext, VisualTestContext, point, size};
-
-    use super::*;
-    use crate::{
-        data::{Contents, Finding, Part, Selection},
-        shown::tests::{disk, part},
-    };
-
-    struct Nothing;
-
-    impl Answers for Nothing {
-        fn frees(&self, _: &Selection) -> Freed {
-            Freed::default()
-        }
-
-        fn actions(&self, _: &Selection) -> Vec<Action> {
-            Vec::new()
-        }
-    }
-
-    #[gpui_kit::test]
-    fn no_label_waits_once_the_ring_is_at_rest(cx: &mut TestAppContext) {
-        cx.update(|cx| crate::init(cx).unwrap());
-        // The second one can grow a lot once the first one is gone.
-        let sizes = |first| disk(1_000, 0, &[&[first, 200, 35, 15]]);
-        let screen = |window: &mut Window, cx: &mut Context<Screen>| {
-            Screen::new(sizes(750), Rc::new(Nothing), View::Bubbles, window, cx)
-        };
-        let window = cx.open_window(size(px(900.), px(680.)), screen);
-        let screen = window.root(cx).unwrap();
-        let mut cx = VisualTestContext::from_window(window.into(), cx);
-        let draw = |cx: &mut VisualTestContext| cx.update(|window, cx| window.draw(cx).clear(cx));
-        let labels = |cx: &VisualTestContext| screen.read_with(cx, |screen, _| screen.labels.there_and_waiting());
-        draw(&mut cx);
-        cx.executor().advance_clock(Duration::from_secs(2));
-        draw(&mut cx);
-        assert_eq!(labels(&cx).0.len(), 3, "the smallest has no room yet");
-        // Labels that fit for the first time, because the window got bigger, are there at once too. This draws one
-        // frame, and another one would hide that a label waits.
-        cx.simulate_resize(size(px(1_300.), px(900.)));
-        let (before, waiting) = labels(&cx);
-        assert!(before.len() == 4 && waiting.is_empty(), "{before:?} are there, and {waiting:?} wait at rest");
-
-        cx.update(|window, cx| {
-            screen.update(cx, |screen, cx| screen.show(sizes(1), Rc::new(Nothing), window, cx));
-        });
-        cx.executor().advance_clock(Duration::from_millis(100));
-        draw(&mut cx);
-        screen.read_with(&cx, |screen, cx| {
-            assert!(screen.ring.travels(cx.background_executor().now()));
-            let (there, waiting) = screen.labels.there_and_waiting();
-            assert!(before.iter().any(|unit| there.contains(unit)));
-            assert!(before.is_disjoint(&waiting), "{waiting:?} wait, and {before:?} were there");
-        });
-    }
-
-    #[gpui_kit::test]
-    fn a_part_is_lifted_however_the_pointer_gets_to_it(cx: &mut TestAppContext) {
-        cx.update(|cx| crate::init(cx).unwrap());
-        let mut disk = disk(10_120, 0, &[&[1]]);
-        let grows = || Some(Finding::GrowsBack);
-        let mut parts = vec![part("a", 6_000, grows()), part("b", 4_000, grows())];
-        // Another group above these in the list, so that there is a heading between them, and enough to scroll.
-        parts.push(part("c", 40, Some(Finding::YourCall(Vec::new()))));
-        parts.extend((0..80).map(|at| {
-            let finding = if at < 20 { Some(Finding::YourCall(Vec::new())) } else { grows() };
-            Part { key: format!("small {at}").into(), ..part("", 1, finding) }
-        }));
-        disk.sections[0].units[0].contents = Contents::Parts(parts);
-        let window = cx.open_window(size(px(900.), px(680.)), |window, cx| {
-            let mut screen = Screen::new(disk, Rc::new(Nothing), View::Bubbles, window, cx);
-            cx.set_reduce_motion(true);
-            screen.go_to_item(&screen.shown.items[0].id.clone(), window, cx);
-            screen
-        });
-        let screen = window.root(cx).unwrap();
-        let mut cx = VisualTestContext::from_window(window.into(), cx);
-        cx.run_until_parked();
-        let lifted = |cx: &mut VisualTestContext, x, y| {
-            let to = MouseMoveEvent { position: point(px(x), px(y)), ..MouseMoveEvent::default() };
-            cx.update(|window, cx| {
-                window.dispatch_event(PlatformInput::MouseMove(to), cx);
-                window.draw(cx).clear(cx);
-            });
-            screen.read_with(cx, |screen, cx| {
-                let slices = screen.ring.slices(cx.background_executor().now());
-                let parts = slices.into_iter().filter_map(|slice| slice.part);
-                parts.filter(|part| part.pop > 0.).map(|part| part.key.to_string()).collect::<Vec<_>>()
-            })
-        };
-        let row = |cx: &VisualTestContext, part: &str| {
-            screen.read_with(cx, |screen, _| {
-                let is_it = |at: &usize| matches!(screen.page.row(*at), Some(Row::Part(key, _)) if key == part);
-                screen.page.list.bounds_for_item((0..99).find(is_it).unwrap()).unwrap().center()
-            })
-        };
-        let scroll = |cx: &mut VisualTestContext, by| {
-            screen.read_with(cx, |screen, _| screen.page.list.scroll_by(by));
-            for _ in 0..2 {
-                cx.update(|window, cx| window.draw(cx).clear(cx));
-            }
-        };
-        let c = row(&cx, "c");
-        // The rows below have their real height once they were drawn.
-        scroll(&mut cx, px(500.));
-        let b = row(&cx, "b");
-        // The ring has the 500 pixels on the left.
-        assert_eq!(lifted(&mut cx, 470., 362.), ["a"]);
-        assert_eq!(lifted(&mut cx, b.x.into(), b.y.into()), ["b"]);
-        assert_eq!(lifted(&mut cx, 470., 362.), ["a"]);
-        assert!(lifted(&mut cx, 10., 60.).is_empty());
-
-        // The wheel takes the row far away, and the next heading comes under the pointer.
-        let down = row(&cx, "a").y - c.y - px(40.);
-        scroll(&mut cx, px(-500.));
-        assert_eq!(lifted(&mut cx, c.x.into(), c.y.into()), ["c"]);
-        scroll(&mut cx, px(500.) + down);
-        assert_eq!(screen.read_with(&cx, |screen, _| screen.over_row.clone()), None);
-    }
-}
+mod tests;

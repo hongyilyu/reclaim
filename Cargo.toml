@@ -11,6 +11,7 @@ publish = false
 [workspace.dependencies]
 reclaim-core = { path = "crates/core" }
 reclaim-kinds = { path = "crates/kinds" }
+reclaim-screen = { path = "crates/screen" }
 rustix = { version = "1.1", features = ["fs", "process"] }
 tempfile = "3"
 

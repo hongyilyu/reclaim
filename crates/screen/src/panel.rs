@@ -9,7 +9,7 @@ use gpui_kit::{
 };
 
 use crate::{
-    data::{Freed, Noun, Offer},
+    data::{Freed, Offer},
     pages,
     ring::{Level, ease},
     rows::{Place, Rows},
@@ -88,22 +88,32 @@ impl Screen {
 
     // All units, or those of one section
 
-    fn units(&self, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let shown = &self.shown;
-        let section = match self.state.level(shown) {
+    /// The section that is open, if one is.
+    fn section(&self) -> Option<usize> {
+        match self.state.level(&self.shown) {
             Level::Section(section) => Some(section),
             _ => None,
-        };
+        }
+    }
+
+    fn units(&self, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let shown = &self.shown;
+        let section = self.section();
         let (name, about) = match section.map(|section| &shown.sections[section]) {
             Some(section) => {
                 let count = text::count(section.items.len(), &section.words.unit);
                 let share = shown.share(section.size);
-                (section.name.clone(), format!("{} in {count}, {share} of the disk", text::size(section.size)))
+                let whole = shown.whole();
+                (section.name.clone(), format!("{} in {count}, {share} of the {whole}", text::size(section.size)))
             }
             None => {
                 let used = shown.used();
                 let share = shown.share(used);
-                (shown.disk.name.clone(), format!("{} used, {share} of the disk", text::size(used)))
+                let about = match shown.disk.is_whole_disk {
+                    true => format!("{} used, {share} of the disk", text::size(used)),
+                    false => format!("{} in this folder", text::size(used)),
+                };
+                (shown.disk.name.clone(), about)
             }
         };
         let inset = self.inset(window);
@@ -136,7 +146,7 @@ impl Screen {
             self.head(theme, inset, name, about.into(), window),
             div().flex().px(px(18. + inset)).children(note.map(|note| note.mb(px(8.)))).into_any_element(),
             kinds.into_any_element(),
-            self.columns(theme, inset, "Of disk".into()),
+            self.columns(theme, inset, format!("Of {}", shown.whole()).into()),
         ];
         if self.page.is_empty() {
             let empty = widgets::told("empty", Role::Note, NOTHING);
@@ -149,8 +159,12 @@ impl Screen {
 
     fn head(&self, theme: &Theme, inset: f32, name: SharedString, about: SharedString, window: &Window) -> AnyElement {
         let is_long = name.chars().count() > 26;
-        // In a low window the rows need the space more.
-        let lines = if self.page_height(window) < 600. { 2 } else { 4 };
+        // In a low window the rows need the space more, and then a message needs it more than the name and the place.
+        let (lines, of_message) = match (self.page_height(window) < 600., self.state.notice.is_some()) {
+            (false, _) => (4, 6),
+            (true, false) => (2, 0),
+            (true, true) => (1, 4),
+        };
         div()
             .flex_none()
             .px(px(20. + inset))
@@ -166,15 +180,15 @@ impl Screen {
                     .text_ellipsis()
                     .child(name),
             )
-            .child(
+            .children((!about.is_empty()).then(|| {
                 widgets::told("about", self.role(Which::Page, Role::Note), about.clone())
                     .mt(px(5.))
                     .text_color(theme.ink2)
                     .line_clamp(lines)
                     .text_ellipsis()
-                    .child(about),
-            )
-            .children(self.notice(theme).map(|notice| notice.line_clamp(lines).text_ellipsis()))
+                    .child(about)
+            }))
+            .children(self.notice(theme).map(|notice| notice.line_clamp(of_message).text_ellipsis()))
             .into_any_element()
     }
 
@@ -182,7 +196,7 @@ impl Screen {
     fn page_height(&self, window: &Window) -> f32 {
         match self.room(window).panel {
             Panel::Below(height) if self.has_stage() => height,
-            _ => f32::from(window.viewport_size().height) - TITLE,
+            _ => f32::from(window.viewport_size().height) - TITLE - self.bar_height(window),
         }
     }
 
@@ -215,8 +229,13 @@ impl Screen {
     /// A list of rows with a scrollbar. The arrow keys move through it.
     fn rows(&self, which: Which, theme: &Theme, inset: f32, cx: &mut Context<Self>) -> AnyElement {
         let (id, rows, name) = match which {
-            Which::Page => ("page", &self.page, "Contents"),
-            Which::Dialog => ("plan", &self.dialog, self.steps_name()),
+            // It says of what, because the same list comes for every unit.
+            Which::Page => {
+                let of = self.opened().map(|(_, item)| &item.name);
+                let of = of.or_else(|| Some(&self.shown.sections[self.section()?].name));
+                ("page", &self.page, format!("Contents of {}", of.unwrap_or(&self.shown.disk.name)))
+            }
+            Which::Dialog => ("plan", &self.dialog, self.steps_name().to_owned()),
         };
         let draw = cx.processor(move |screen: &mut Self, at: usize, window, cx| {
             let theme = screen.theme(window);
@@ -227,6 +246,7 @@ impl Screen {
         let ink = theme.ink;
         let (state, known) = (rows.list.clone(), rows.known_place());
         widgets::told(id, self.role(which, Role::List), name)
+            .aria_size_of_set(rows.count())
             .track_focus(&rows.focus.clone().tab_stop(!rows.leads_to_row() && !is_covered))
             .on_key_down(cx.listener(Self::on_page_key))
             .border_2()
@@ -236,7 +256,7 @@ impl Screen {
             .flex_1()
             .min_h(px(ROOM))
             .child(list(rows.list.clone(), draw).size_full())
-            .child(scrollbar(format!("{id} scrollbar"), &rows.list, theme))
+            .child(scrollbar(format!("{id} scrollbar"), &rows.bar(), theme))
             .child(after_layout(
                 known,
                 move || Place::of(&state),
@@ -257,8 +277,9 @@ impl Screen {
         let is_wide = !self.has_stage();
         // Notes about a scan don't take any space.
         let mut about: Vec<_> = item.is_listed.then(|| text::size(item.size)).into_iter().collect();
-        about.extend((is_wide && item.is_listed).then(|| format!("{} of the disk", shown.share(item.size))));
-        about.extend(item.place().map(|place| shown.path(place).to_string()));
+        let share = || format!("{} of the {}", shown.share(item.size), shown.whole());
+        about.extend((is_wide && item.is_listed).then(share));
+        about.extend(item.what.as_ref().map(ToString::to_string));
         let mut content = vec![self.head(theme, inset, item.name.clone(), about.join(", ").into(), window)];
         if is_wide && !item.parts().is_empty() {
             content.push(self.columns(theme, inset, shown.section_of(item).words.share_of.clone()));
@@ -280,14 +301,7 @@ impl Screen {
     ) -> Option<AnyElement> {
         let offered = self.offered.as_ref().filter(|offered| !offered.actions.is_empty() && !self.has_dialog())?;
         let tally = (!open.selected.is_empty()).then(|| {
-            let mut counts: Vec<(&Noun, usize)> = Vec::new();
-            for part in open.selected_parts(item) {
-                match counts.iter_mut().find(|(noun, _)| *noun == &part.what) {
-                    Some((_, count)) => *count += 1,
-                    None => counts.push((&part.what, 1)),
-                }
-            }
-            let counts = text::join(counts.into_iter().map(|(noun, count)| text::count(count, noun)).collect());
+            let counts = text::counts(open.selected_parts(item).map(|part| &part.what));
             let selected = widgets::told("selected", Role::Status, format!("{counts} selected"));
             let selected = selected.min_w_0().font_weight(FontWeight::BOLD).child(counts);
             let clear = widgets::link("clear", "Clear selection", theme).flex_none().text_color(theme.ink2);
@@ -321,11 +335,14 @@ impl Screen {
                 }
                 Offer::Blocked(reason) => {
                     let reason = text::message(reason);
-                    widgets::told(("action", at), Role::Note, format!("{name} isn't possible. {reason}"))
+                    // It does nothing, but the keyboard has to get here to scroll to it.
+                    let says = format!("{name} isn't possible. {reason}");
+                    widgets::control(("action", at), Role::Note, says, theme)
+                        .track_focus(focus)
+                        .cursor_default()
                         .px(px(10.))
                         .py(px(7.))
                         .rounded(px(8.))
-                        .border_1()
                         .border_color(theme.line)
                         .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme.ink2).child(name))
                         .child(div().text_size(px(14.)).child(reason))
@@ -363,15 +380,14 @@ impl Screen {
 
     fn dialog(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let open = self.state.open()?;
-        let foot = div().flex_none().flex().gap(px(8.)).px(px(20.)).pt(px(12.)).pb(px(16.));
+        let foot = div().flex_none().flex().items_center().gap(px(8.)).px(px(20.)).pt(px(12.)).pb(px(16.));
         let foot = foot.border_t_1().border_color(theme.line);
         let shape = |button: Control| {
             button.min_w_0().px(px(14.)).py(px(7.)).rounded(px(9.)).text_center().font_weight(FontWeight::SEMIBOLD)
         };
-        let main = |button: Control, name: SharedString| {
+        let main = |button: Control, name: AnyElement| {
             let hover = mix(theme.ink, theme.panel, 0.14);
-            let button = shape(button).flex_1().stands_out(theme).hover(move |style| style.bg(hover));
-            button.child(div().truncate().child(name))
+            shape(button).flex_1().stands_out(theme).hover(move |style| style.bg(hover)).child(name)
         };
         let waiting = |name: &'static str| {
             shape(widgets::told("waiting", Role::Status, name))
@@ -391,12 +407,13 @@ impl Screen {
             Stage::Confirming(confirmed) => {
                 let name = text::name(&confirmed.request.action.name);
                 let confirm = widgets::button("confirm", name.clone(), theme).on_press(cx, Self::confirm);
-                foot.child(go_back()).child(main(confirm, name))
+                // Nobody should have to guess what they confirm, so all of it is there.
+                foot.child(go_back()).child(main(confirm, name.into_any_element()))
             }
             Stage::Running(..) => foot.child(waiting("Working")),
             Stage::Finished(..) => {
                 let name = SharedString::from(format!("Back to {}", self.name_behind(open)));
-                foot.child(main(back(name.clone()), name))
+                foot.child(main(back(name.clone()), div().truncate().child(name).into_any_element()))
             }
         };
         // A press that began on another plan is over.
@@ -431,7 +448,7 @@ impl Screen {
 
     /// What the scan has to say, for the first screen. It leads to the details.
     pub(crate) fn scan_note(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<Control> {
-        let count = self.shown.disk.warnings.len();
+        let count = self.shown.notes();
         let unread = self.shown.unread()?.id.clone();
         let name = match count {
             0 => return None,

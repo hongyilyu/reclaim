@@ -3,14 +3,17 @@
 use std::path::Path;
 
 use gpui_kit::SharedString;
+use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::data::{Freed, Noun};
 
-/// A size such as "187 GB". Units are powers of 1,000, because that is how disks are sold and how both systems count.
-pub(crate) fn size(bytes: u64) -> String {
+/// A size such as "187 GB", as it is written everywhere on the screen. Units are powers of 1,000, because that is how
+/// disks are sold and how both systems count.
+#[must_use]
+pub fn size(bytes: u64) -> String {
     let mut value = bytes as f64;
     let mut unit = "B";
-    for next in ["KB", "MB", "GB", "TB", "PB"] {
+    for next in ["kB", "MB", "GB", "TB", "PB"] {
         // What rounds to 1,000 of one unit is written as 1.0 of the next.
         if value < 999.5 {
             break;
@@ -19,7 +22,7 @@ pub(crate) fn size(bytes: u64) -> String {
         unit = next;
     }
     let decimals = match unit {
-        "B" | "KB" => 0,
+        "B" | "kB" => 0,
         "MB" => usize::from(value < 9.5),
         _ => usize::from(value < 99.5),
     };
@@ -61,6 +64,47 @@ pub(crate) fn grouped(count: usize) -> String {
     out
 }
 
+/// How many there are of each, such as "3 worktrees and 1 branch".
+pub(crate) fn counts<'a>(nouns: impl Iterator<Item = &'a Noun>) -> String {
+    let mut counts: Vec<(&Noun, usize)> = Vec::new();
+    for noun in nouns {
+        match counts.iter_mut().find(|(other, _)| *other == noun) {
+            Some((_, count)) => *count += 1,
+            None => counts.push((noun, 1)),
+        }
+    }
+    join(counts.into_iter().map(|(noun, all)| count(all, noun)).collect())
+}
+
+/// The start and the end of a text that is too long. A message about a path says what is wrong at its end.
+pub(crate) fn shortened(text: &str, most: usize) -> SharedString {
+    let characters: Vec<_> = text.graphemes(true).collect();
+    if characters.len() <= most {
+        return text.to_owned().into();
+    }
+    let end = most / 3;
+    format!("{}…{}", characters[..most - end].concat(), characters[characters.len() - end..].concat()).into()
+}
+
+/// The same text with a capital letter at its start.
+#[must_use]
+pub fn capitalized(text: &str) -> String {
+    let mut characters = text.chars();
+    characters.next().map(|first| first.to_uppercase().chain(characters).collect()).unwrap_or_default()
+}
+
+/// The first three and how many more there are, such as "a, b, c and 4 more".
+#[must_use]
+pub fn few(mut words: Vec<String>) -> String {
+    const FEW: usize = 3;
+    // The last one takes no more space than its number.
+    if words.len() > FEW + 1 {
+        let more = words.split_off(FEW).len();
+        words.push(format!("{} more", grouped(more)));
+    }
+    join(words)
+}
+
 /// "a", "a and b", or "a, b and c".
 pub(crate) fn join(mut words: Vec<String>) -> String {
     let last = words.pop().unwrap_or_default();
@@ -96,7 +140,7 @@ pub(crate) fn name(name: &str) -> SharedString {
 
 /// A path as people write it, with `~` for the home folder. Two paths look the same only if they differ in what emoji
 /// and some scripts need. Bytes that aren't text are written as `\xFF`. Backslashes are written as their number, and so
-/// are spaces at the ends of a name.
+/// are spaces at the ends of a name, and everywhere the spaces that look like the usual one.
 pub(crate) fn path(path: &Path, home: &Path) -> SharedString {
     // The top folder is nobody's home.
     let (start, inside) = match path.strip_prefix(home) {
@@ -111,8 +155,8 @@ pub(crate) fn path(path: &Path, home: &Path) -> SharedString {
         let mut at = 0;
         for chunk in bytes.utf8_chunks() {
             for c in chunk.valid().chars() {
-                let is_end = c == ' ' && (at == 0 || at >= last);
-                if is_end || c == '\\' {
+                let is_blank = c.is_whitespace() && (c != ' ' || at == 0 || at >= last);
+                if is_blank || c == '\\' {
                     shown.extend(c.escape_unicode())
                 } else {
                     push(&mut shown, c)
@@ -124,7 +168,27 @@ pub(crate) fn path(path: &Path, home: &Path) -> SharedString {
         }
         shown
     });
-    format!("{start}{}", names.collect::<Vec<_>>().join("/")).into()
+    from_the_left(&format!("{start}{}", names.collect::<Vec<_>>().join("/")))
+}
+
+/// A path or a part of one, so that it starts at the left. Text goes in the direction of its first letter otherwise.
+pub(crate) fn from_the_left(path: &str) -> SharedString {
+    const MARK: char = '\u{200e}';
+    let first_letter = path.chars().find(|c| c.is_alphabetic());
+    if first_letter.is_some_and(is_from_the_right) && !path.starts_with(MARK) {
+        format!("{MARK}{path}").into()
+    } else {
+        path.to_owned().into()
+    }
+}
+
+/// Whether a character is from a script that goes from right to left.
+fn is_from_the_right(c: char) -> bool {
+    matches!(
+        c,
+        '\u{590}'..='\u{8ff}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{feff}' | '\u{10800}'..='\u{10fff}'
+            | '\u{1e800}'..='\u{1efff}'
+    )
 }
 
 /// Adds a character, or its number if it would do something else than show itself.
@@ -158,7 +222,7 @@ mod tests {
         let cases = [
             (0, "0 B"),
             (999, "999 B"),
-            (1_000, "1 KB"),
+            (1_000, "1 kB"),
             (9_400_000, "9.4 MB"),
             (31_400_000, "31 MB"),
             (999_600_000, "1.0 GB"),
@@ -221,6 +285,26 @@ mod tests {
         assert_eq!(shown(b"/tmp/a\xffb"), r"/tmp/a\xFFb");
         assert_eq!(shown(b"/tmp/a\xfeb"), r"/tmp/a\xFEb");
         assert_eq!(shown(br"/tmp/a\xFFb"), r"/tmp/a\u{5c}xFFb");
+        assert_eq!(shown(b"/tmp/my file/ out "), r"/tmp/my file/\u{20}out\u{20}");
+        assert_eq!(shown("/tmp/my\u{a0}file/out\u{3000}".as_bytes()), r"/tmp/my\u{a0}file/out\u{3000}");
+    }
+
+    #[test]
+    fn a_path_starts_at_the_left_in_every_script() {
+        let shown = |of: &str| path(Path::new(of), Path::new("/home/me"));
+        assert_eq!(shown("/home/me/مشروع/.git"), "\u{200e}~/مشروع/.git");
+        assert_eq!(shown("/home/me/שלום"), "\u{200e}~/שלום");
+        assert_eq!(shown("/home/me/项目"), "~/项目");
+        assert_eq!(shown("/srv/مشروع"), "/srv/مشروع", "it starts with a letter from the left");
+        // This mark in a name is still written as its number.
+        assert_eq!(shown("/home/me/\u{200e}a"), "~/\\u{200e}a");
+    }
+
+    #[test]
+    fn what_is_too_long_keeps_its_start_and_its_end() {
+        assert_eq!(shortened("just enough", 11), "just enough");
+        assert_eq!(shortened("It didn't work: /a/long/path: no such file", 24), "It didn't work: …uch file");
+        assert_eq!(shortened("👩‍👩‍👧‍👦👩‍👩‍👧‍👦👩‍👩‍👧‍👦👩‍👩‍👧‍👦", 3), "👩‍👩‍👧‍👦👩‍👩‍👧‍👦…👩‍👩‍👧‍👦");
     }
 
     #[test]
@@ -237,5 +321,7 @@ mod tests {
         assert_eq!(count(1_500, &noun), "1,500 branches");
         assert_eq!(join(vec!["a".into(), "b".into(), "c".into()]), "a, b and c");
         assert_eq!(join(vec!["a".into()]), "a");
+        let names = |count: usize| few((1..=count).map(|at| at.to_string()).collect());
+        assert_eq!([names(0), names(4), names(5)], ["", "1, 2, 3 and 4", "1, 2, 3 and 2 more"]);
     }
 }

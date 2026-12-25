@@ -96,7 +96,7 @@ fn the_recovery_file_is_on_again_for_the_next_removal(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn nothing_runs_without_the_last_confirmation_and_nothing_runs_twice(cx: &mut TestAppContext) {
     for view in VIEWS {
-        let mut test = Test::open_with(&mut *cx, "big", view, (900., 1_000.));
+        let mut test = Test::open_with(&mut *cx, "big", view, (900., 760.));
         test.click("lantern, 187 GB");
         test.click("Select all");
         // The second half of a double click lands where the button of the plan appears.
@@ -162,14 +162,14 @@ fn a_result_says_what_was_left_out(cx: &mut TestAppContext) {
     test.see("32.4 GB freed. You now have 362 GB free.");
     test.click("Back to lantern");
     test.see("362 GB free of 994 GB");
-    test.see("epub-footnotes, 15.1 GB, Merged in #402, 6 weeks ago");
+    test.starting("epub-footnotes, 15.1 GB, Merged in #402, 6 weeks ago. ~/");
 }
 
 #[gpui_kit::test]
 fn a_unit_that_is_gone_leads_back_to_where_it_was(cx: &mut TestAppContext) {
     let mut test = Test::open(cx, "folders", View::List);
     test.click("frames, 38.2 GB");
-    test.see("38.2 GB, 19% of the disk, ~/scratch/frames");
+    test.see("38.2 GB, 19% of the disk, large folder at ~/scratch/frames");
     test.click("Remove the folder, frees 38.2 GB");
     test.show_plan();
     test.see("The folder and everything in it. There is no recovery file for a large folder.");
@@ -184,11 +184,11 @@ fn a_unit_that_is_gone_leads_back_to_where_it_was(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_large_folder_says_what_is_in_the_way_and_what_would_be_lost(cx: &mut TestAppContext) {
     let mut test = Test::open(cx, "folders", View::List);
-    test.click("tests/out, 17.4 GB, ~/scratch/tests/out");
+    test.click("tests/out, 17.4 GB, large folder at ~/scratch/tests/out");
     test.see("tests/out");
     test.starting("Remove the folder isn't possible. The worktree nightly of test-bench is inside.");
     test.press(&["escape"]);
-    test.click("old-laptop/out, 11.9 GB, ~/Downloads/old-laptop/out");
+    test.click("old-laptop/out, 11.9 GB, large folder at ~/Downloads/old-laptop/out");
     test.click("Remove the folder");
     test.show_plan();
     test.see("2 commits in a repository inside it");
@@ -209,6 +209,18 @@ fn what_cannot_be_done_says_why(cx: &mut TestAppContext) {
     test.show_plan();
     test.see("The steps couldn't be worked out. Git can't read the index of broken-index.");
     test.see("1 worktree selected");
+}
+
+#[gpui_kit::test]
+fn a_long_reason_can_be_read_to_its_end(cx: &mut TestAppContext) {
+    for view in VIEWS {
+        let mut test = Test::open_with(&mut *cx, "folders", view, (560., 600.));
+        test.click("old-backups, 6.2 GB");
+        let reason = test.starting("Remove the folder isn't possible. Another disk or folder is connected inside, at ");
+        assert!(reason.label().unwrap().ends_with("/external-drive"));
+        let (reason, news) = (reason.bounds(), test.in_window(|window, _| window.find("news").bounds()));
+        assert!(reason.size.height > px(100.) && reason.bottom() <= news.top(), "{reason:?} and {news:?}");
+    }
 }
 
 #[gpui_kit::test]
@@ -476,4 +488,42 @@ fn a_plan_for_a_folder_never_has_a_recovery_file(cx: &mut TestAppContext) {
     assert!(test.try_see("Save a recovery file first").is_none());
     test.confirm();
     assert!(!test.confirmed().write_recovery);
+}
+
+#[gpui_kit::test]
+fn the_command_that_undoes_a_removal_can_be_copied(cx: &mut TestAppContext) {
+    for is_written in [true, false] {
+        let mut test = Test::open_with(&mut *cx, "big", View::List, (900., 1_200.));
+        test.click("lantern, 187 GB");
+        test.click("epub-footnotes");
+        test.click("Remove 1 worktree, keep its branch");
+        test.show_plan();
+        if !is_written {
+            test.click("Save a recovery file first");
+        }
+        test.confirm();
+        test.finish(&[]);
+        assert_eq!(test.try_see("Copy this command").is_some(), is_written);
+        if is_written {
+            test.starting("Open the recovery file at ~/.reclaim/");
+            let command = "reclaim restore /home/robin/.reclaim/recovery/2026-12-24.tar.zst";
+            test.tab_to("Copy this command");
+            assert_eq!(test.about_focused()["description"], command, "nothing else reads it");
+            test.press(&["enter"]);
+            let copied = test.cx.read_from_clipboard().and_then(|copied| copied.text());
+            assert_eq!(copied.as_deref(), Some(command));
+            test.see(command);
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn the_last_button_says_all_of_what_it_does(cx: &mut TestAppContext) {
+    let mut test = Test::open(cx, "big", View::Bubbles);
+    plan_for_your_call(&mut test, "Remove 3 worktrees and their branches");
+    let confirm = test.in_window(|window, _| window.find("confirm").bounds());
+    let back = test.see("Go back").bounds();
+    // It needs two lines, and the button next to it stays as it is.
+    assert!(confirm.size.height > back.size.height + px(15.), "{confirm:?} next to {back:?}");
+    assert_eq!(confirm.center().y, back.center().y);
 }

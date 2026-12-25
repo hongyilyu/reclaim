@@ -19,8 +19,8 @@ use gpui_kit::{
     test::{TestQueryExt as _, TestWindowExt as _},
 };
 use reclaim_screen::{
-    Screen,
-    data::{Action, Answers, Freed, Selection, View},
+    NamedBubbles, Screen,
+    data::{Action, Answers, Freed, News, Selection, View},
 };
 
 /// Nothing can be done with anything, so only the screen itself is measured.
@@ -63,6 +63,8 @@ fn speed() {
     );
     cx.update(gpui_kit::init);
     cx.update(|cx| reclaim_screen::init(cx)).unwrap();
+    // It looks for a bubble by its name to see that something moves. Without a screen reader a frame takes less.
+    cx.update(|cx| cx.set_global(NamedBubbles));
     let bubbles = ["big", "names", "crowd"].map(|name| (name, View::Bubbles));
     for (name, view) in bubbles.into_iter().chain([("crowd", View::List)]) {
         let (_, sample) = disks::DISKS.into_iter().find(|(disk, _)| *disk == name).unwrap();
@@ -74,7 +76,8 @@ fn speed() {
         let start = Instant::now();
         let window: AnyWindowHandle = cx
             .open_window(size(px(900.), px(680.)), |window, cx| {
-                let opened = cx.new(|cx| Screen::new(sample.disk.clone(), Rc::new(Nothing), view, window, cx));
+                let opened =
+                    cx.new(|cx| Screen::new(sample.disk.clone(), Rc::new(Nothing), News::default(), view, window, cx));
                 *screen.borrow_mut() = Some(opened.clone());
                 cx.new(|cx| Root::new(opened, window, cx))
             })

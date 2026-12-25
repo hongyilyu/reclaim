@@ -12,10 +12,10 @@ use reclaim_core::{Error, Options, Progress, scan, threads};
 
 use crate::{
     Checked, Event, Now, Setup, Shown, View,
-    store::{Done, Store},
+    store::{Done, Saved, Store},
 };
 
-/// How often the view is drawn while a scan runs, and how soon its result is noticed.
+/// How often the view says how far a scan is, and how soon its result is noticed.
 const TICK: Duration = Duration::from_millis(100);
 /// How long closing the window can take because of a scan.
 const PATIENCE: Duration = Duration::from_secs(2);
@@ -26,9 +26,6 @@ pub struct App<V> {
     shown: Shown,
     setup: Setup,
     store: Store,
-    /// Whether the last scan was looked for in the database. No new one is shown before that, because it can only
-    /// replace what is known.
-    has_read: bool,
     scanning: JoinHandle<()>,
     _events: Subscription,
 }
@@ -39,10 +36,12 @@ impl<V: View> App<V> {
         let (store, results) = Store::start(setup.clone());
         Self::listen(results, window, cx);
         let (now, scanning) = Self::scan(&setup, window, cx);
-        let shown = Shown { last: None, now, trouble: None };
-        let view = cx.new(|cx| V::new(shown.clone(), window, cx));
+        let shown = Shown { last: None, has_read: false, remembered: None, now, trouble: None, forgets: None };
+        let view = cx.new(|cx| V::new(setup.kinds, window, cx));
         let events = cx.subscribe_in(&view, window, |app, _, event, window, cx| app.on_event(event, window, cx));
-        Self { view, shown, setup, store, has_read: false, scanning, _events: events }
+        let app = Self { view, shown, setup, store, scanning, _events: events };
+        app.show(window, cx);
+        app
     }
 
     /// Does what the user wants. Whatever a view can ask for besides this belongs here too.
@@ -51,6 +50,11 @@ impl<V: View> App<V> {
     /// result can't be from another.
     fn on_event(&mut self, event: &Event, window: &mut Window, cx: &mut Context<Self>) {
         match (event, &self.shown.now) {
+            (Event::Remember(what), _) => {
+                self.shown.remembered = Some(what.clone());
+                return self.store.remember(what.clone());
+            }
+            (Event::Reveal(path), _) => return cx.reveal_path(path),
             (Event::Stop, Now::Running(progress)) => progress.cancel(),
             (Event::Stop, _) | (Event::Scan, Now::Running(_)) => return,
             (Event::Scan, _) => (self.shown.now, self.scanning) = Self::scan(&self.setup, window, cx),
@@ -69,11 +73,11 @@ impl<V: View> App<V> {
         cx.spawn_in(window, async move |app, cx| {
             let result = loop {
                 cx.background_executor().timer(TICK).await;
-                let draw = |app: &mut Self, cx: &mut Context<Self>| {
-                    app.view.update(cx, |_, cx| cx.notify());
-                    app.has_read
+                let tell = |app: &mut Self, cx: &mut Context<Self>| {
+                    app.view.update(cx, V::progressed);
+                    app.shown.has_read
                 };
-                if !app.update(cx, draw)? {
+                if !app.update(cx, tell)? {
                     continue;
                 }
                 match result.try_recv() {
@@ -118,7 +122,7 @@ impl<V: View> App<V> {
             }
             // Only a mistake ends the thread before the window is gone. Scans can be shown all the same.
             app.update_in(cx, |app, window, cx| {
-                app.has_read = true;
+                app.shown.has_read = true;
                 app.shown.trouble =
                     Some("Scans aren't saved anymore, because something went wrong in the app".to_owned());
                 app.show(window, cx);
@@ -128,16 +132,27 @@ impl<V: View> App<V> {
     }
 
     fn stored(&mut self, done: Done, window: &mut Window, cx: &mut Context<Self>) {
-        self.has_read = true;
-        self.shown.trouble = match done {
-            Done::Read(Ok(last)) => {
-                self.shown.last = last;
-                None
+        let shown = &mut self.shown;
+        let unreadable = |error| Some(format!("The last scan can't be shown, because {error}"));
+        match done {
+            Done::Read(Ok(Saved { last, remembered })) => {
+                shown.remembered = remembered;
+                match last {
+                    Ok(last) => (shown.last, shown.trouble) = (last, None),
+                    Err(error) => shown.trouble = unreadable(error),
+                }
             }
-            Done::Read(Err(error)) => Some(format!("The last scan can't be shown, because {error}")),
-            Done::Saved(Ok(())) => None,
-            Done::Saved(Err(error)) => Some(format!("This scan isn't saved, because {error}")),
-        };
+            Done::Read(Err(error)) => shown.trouble = unreadable(error),
+            Done::Saved(saved) => {
+                shown.trouble = saved.err().map(|error| format!("This scan isn't saved, because {error}"));
+            }
+            Done::Remembered(saved) => {
+                let forgets =
+                    |error| format!("What you picked is forgotten once the window is closed, because {error}");
+                shown.forgets = saved.err().map(forgets);
+            }
+        }
+        self.shown.has_read = true;
         self.show(window, cx);
     }
 }
@@ -177,6 +192,9 @@ fn start(setup: &Setup, progress: &Arc<Progress>) -> (JoinHandle<()>, Receiver<R
     let options = Options { folder: setup.folder.clone(), home: setup.home.clone(), threads: threads() };
     let (kinds, progress) = (setup.kinds, progress.clone());
     let work = move || {
+        // The window comes first. What this thread starts gets the same priority. On macOS this would be for all of the app.
+        #[cfg(target_os = "linux")]
+        let _ = rustix::process::nice(10);
         _ = send.send_blocking(match scan(kinds, &options, &progress) {
             Ok(scan) => Checked::new(scan).map_err(|problem| Ended::Failed(format!("the scan is wrong: {problem}"))),
             Err(Error::Cancelled) => Err(Ended::Stopped),

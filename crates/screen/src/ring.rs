@@ -29,7 +29,7 @@ const ARRIVE: Duration = Duration::from_millis(1100);
 const POP: Duration = Duration::from_millis(120);
 
 /// What the ring stands for. The numbers are positions in [`Shown`].
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) enum Level {
     Disk,
     Section(usize),
@@ -158,6 +158,16 @@ pub(crate) struct Ring {
     ids: Vec<UnitId>,
     /// [`Shown::version`] of the data it shows. `None` as long as it hasn't appeared.
     version: Option<u64>,
+    /// The bubbles of each level as they were packed last. That takes the most time when the ring goes somewhere.
+    packed: HashMap<Level, Packed>,
+}
+
+/// What was packed, and where everything went.
+struct Packed {
+    wishes: Vec<Wish>,
+    whole: u64,
+    taken: Option<Circle>,
+    circles: Vec<Circle>,
 }
 
 impl Ring {
@@ -173,6 +183,7 @@ impl Ring {
             camera_from: None,
             ids: Vec::new(),
             version: None,
+            packed: HashMap::new(),
         }
     }
 
@@ -196,6 +207,8 @@ impl Ring {
         now: Instant,
     ) {
         let first = self.is_new();
+        let targets = spans(shown, level);
+        let circles = self.circles(shown, level, &targets);
         if !self.travels(now) {
             let level = self.level;
             self.divided.retain(|divided| level == Level::Item(divided.item));
@@ -203,14 +216,12 @@ impl Ring {
         let was: HashMap<&UnitId, usize> = self.ids.iter().enumerate().map(|(at, id)| (id, at)).collect();
         let old = |item: usize| was.get(&shown.items[item].id).copied();
 
-        let targets = spans(shown, level);
         let starts = (0..targets.len()).map(|item| match old(item) {
             Some(old) => Some(self.span(old, now)),
             None => first.then(Span::default),
         });
         let spans = ways(starts, &targets);
 
-        let circles = circles(shown, level, &targets);
         let visible = circles.iter().flatten().count();
         let mut nth = 0;
         let bubbles = circles.iter().enumerate().map(|(item, to)| {
@@ -267,6 +278,37 @@ impl Ring {
             _ => MOVE,
         };
         self.clock = Glide::new(0., 1., now, lasts);
+    }
+
+    /// The bubble of each item once the ring has arrived at a level.
+    fn circles(&mut self, shown: &Shown, level: Level, spans: &[Span]) -> Vec<Option<Circle>> {
+        let mut circles = vec![None; shown.items.len()];
+        let (items, whole, taken) = match level {
+            Level::Disk => {
+                let taken = shown.free_share().and_then(crate::around::free_inside);
+                (0..shown.items.len(), shown.total, taken)
+            }
+            Level::Section(section) => (shown.sections[section].items.clone(), shown.sections[section].size, None),
+            Level::Item(item) => {
+                circles[item] = Some(Circle { x: 0., y: 0., r: OPENED });
+                return circles;
+            }
+        };
+        let wish = |&item: &usize| {
+            let angle = (spans[item].start + spans[item].end) / 2.;
+            Wish { size: shown.items[item].size, angle }
+        };
+        let items: Vec<usize> = items.filter(|&item| shown.items[item].is_listed).collect();
+        let wishes: Vec<_> = items.iter().map(wish).collect();
+        let is_same = |was: &&Packed| (&was.wishes, was.whole, was.taken) == (&wishes, whole, taken);
+        if self.packed.get(&level).filter(is_same).is_none() {
+            let circles = pack(&wishes, whole, FILL, taken);
+            self.packed.insert(level, Packed { wishes, whole, taken, circles });
+        }
+        for (item, circle) in items.into_iter().zip(&self.packed[&level].circles) {
+            circles[item] = Some(*circle);
+        }
+        circles
     }
 
     /// Whether anything still moves.
@@ -442,26 +484,6 @@ fn spans(shown: &Shown, level: Level) -> Vec<Span> {
         spans[item + 1..].fill(Span { start: TAU, end: TAU });
     }
     spans
-}
-
-/// The bubble of each item once the ring has arrived at a level.
-fn circles(shown: &Shown, level: Level, spans: &[Span]) -> Vec<Option<Circle>> {
-    let mut circles = vec![None; shown.items.len()];
-    let (items, whole, taken) = match level {
-        Level::Disk => (0..shown.items.len(), shown.total, crate::around::free_inside(shown.free_share())),
-        Level::Section(section) => (shown.sections[section].items.clone(), shown.sections[section].size, None),
-        Level::Item(item) => {
-            circles[item] = Some(Circle { x: 0., y: 0., r: OPENED });
-            return circles;
-        }
-    };
-    let wish = |item: usize| Wish { size: shown.items[item].size, angle: (spans[item].start + spans[item].end) / 2. };
-    let items: Vec<usize> = items.filter(|&item| shown.items[item].is_listed).collect();
-    let wishes: Vec<_> = items.iter().copied().map(wish).collect();
-    for (item, circle) in items.into_iter().zip(pack(&wishes, whole, FILL, taken)) {
-        circles[item] = Some(circle);
-    }
-    circles
 }
 
 /// Divides a slice into the parts of its unit, starting from how it is divided now.

@@ -6,9 +6,9 @@ use gpui_kit::{
 };
 
 use crate::{
-    screen::Screen,
+    data::Hue,
     shown::Group,
-    theme::{Shades, Theme, fade},
+    theme::{Theme, fade},
 };
 
 pub(crate) type Control = ObservedElement<Stateful<Div>>;
@@ -42,10 +42,10 @@ pub(crate) fn button(id: impl Into<ElementId>, name: impl Into<SharedString>, th
 pub(crate) trait ControlExt {
     /// Runs something for a click or a key. The second click of a double click does nothing, because it was meant for
     /// what was there before the first one.
-    fn on_press(
+    fn on_press<V: 'static>(
         self,
-        cx: &Context<Screen>,
-        run: impl Fn(&mut Screen, &mut Window, &mut Context<Screen>) + 'static,
+        cx: &Context<V>,
+        run: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
     ) -> Self;
 
     /// Colors a control that stands out, such as the last confirmation. When the keyboard is on it, it gets a line at
@@ -54,10 +54,10 @@ pub(crate) trait ControlExt {
 }
 
 impl ControlExt for Control {
-    fn on_press(
+    fn on_press<V: 'static>(
         self,
-        cx: &Context<Screen>,
-        run: impl Fn(&mut Screen, &mut Window, &mut Context<Screen>) + 'static,
+        cx: &Context<V>,
+        run: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
     ) -> Self {
         // Nor does the second click move the keyboard here, where the next key would press it.
         self.on_mouse_down(MouseButton::Left, |event, window, _| {
@@ -65,9 +65,9 @@ impl ControlExt for Control {
                 window.prevent_default();
             }
         })
-        .on_click(cx.listener(move |screen, event: &ClickEvent, window, cx| {
+        .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
             if event.click_count() == 1 {
-                run(screen, window, cx);
+                run(view, window, cx);
             }
         }))
     }
@@ -137,14 +137,16 @@ pub(crate) fn toggled(on: bool) -> Toggled {
     if on { Toggled::True } else { Toggled::False }
 }
 
-/// The color a group of parts has on the ring.
-pub(crate) fn swatch(group: Group, shades: Shades, scale: f32) -> impl IntoElement + use<> {
+/// The color a group of parts has on the ring. Without a group it is that of the parts that stay.
+pub(crate) fn swatch(group: Option<Group>, hue: Option<Hue>, theme: &Theme, scale: f32) -> impl IntoElement + use<> {
+    let shades = theme.shades(hue);
     let color = match group {
-        Group::Suggested => shades.full,
-        Group::YourCall | Group::GrowsBack => shades.soft,
+        Some(Group::Suggested) => shades.full,
+        Some(Group::YourCall | Group::GrowsBack) => shades.soft,
+        None => theme.faint,
     };
     div().size(px(15.)).flex_none().rounded(px(4.)).bg(color).overflow_hidden().when(
-        group == Group::YourCall,
+        group == Some(Group::YourCall),
         |swatch| {
             swatch.child(div().size_full().rounded(px(4.)).bg(pattern_slash(shades.full, 3.5 * scale, 4. * scale)))
         },

@@ -7,8 +7,8 @@ use std::{
 };
 
 use gpui_kit::{
-    AccessibleAction, AnyElement, ClickEvent, Context, FontWeight, Hsla, IntoElement, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, Pixels, Point, Role, Window, canvas, div, prelude::*, px,
+    AccessibleAction, AnyElement, ClickEvent, Context, FontWeight, Global, Hsla, IntoElement, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Role, Window, canvas, div, prelude::*, px,
 };
 
 use crate::{
@@ -35,6 +35,12 @@ pub(crate) struct Room {
     /// The space at the bottom of the stage that the ring and its names leave free.
     pub below: f32,
 }
+
+/// Gives every bubble a name and a place, also without a screen reader. Set it for a program that looks for things on the
+/// screen by name, such as a test.
+pub struct NamedBubbles;
+
+impl Global for NamedBubbles {}
 
 /// The height of the note about the scan, which is at the bottom of the first screen.
 pub(crate) const NOTE: f32 = 30.;
@@ -215,7 +221,9 @@ impl Screen {
 
         let picture = self.picture(theme, camera, window, now);
         let captions = self.captions(theme, camera, now);
-        let bubbles = self.bubble_elements(camera, now, cx);
+        // Only screen readers and tests need these, and 1,500 of them take most of the time that a frame takes.
+        let has_names = window.is_a11y_active() || cx.has_global::<NamedBubbles>();
+        let bubbles = if has_names { self.bubble_elements(camera, now, cx) } else { Vec::new() };
         let around = self.around(theme, room, camera, cx);
         let can_click = matches!(self.over_ring, Some((_, Some(_))));
         let is_open = self.state.open().is_some();
@@ -415,7 +423,7 @@ impl Screen {
             let r = circle.r * camera.r;
             let (screen, id) = (screen.clone(), item.id.clone());
             let is_opened = opened == Some(at);
-            widgets::told(item.element.clone(), Role::Button, item.says())
+            widgets::told(item.element(), Role::Button, item.says())
                 .when(is_opened, |bubble| bubble.aria_description("Goes back"))
                 .when(cursor == Some(at) && !is_opened, |bubble| bubble.aria_active_descendant())
                 .on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
@@ -450,8 +458,9 @@ impl Screen {
         let arcs = shown.sections.iter().map(|section| self.ring.arc(section.items.clone())).enumerate();
         let (sections, arcs): (Vec<_>, Vec<_>) = arcs.filter(|(_, arc)| arc.end > arc.start).unzip();
         let free = shown.free_share();
-        let inside = around::free_inside(free);
-        let spots = around::spots(&arcs, camera, room.height - room.below, inside.is_none());
+        let inside = free.and_then(around::free_inside);
+        let is_free_above = free.is_some() && inside.is_none();
+        let spots = around::spots(&arcs, camera, room.height - room.below, is_free_above);
 
         let alpha = self.labels.drawn.names;
         let mut around: Vec<_> = sections
@@ -459,7 +468,7 @@ impl Screen {
             .zip(spots)
             .map(|(section, spot)| self.section_name(theme, room, section, spot, alpha, cx))
             .collect();
-        around.push(match inside {
+        around.extend(free.map(|free| match inside {
             Some(circle) => {
                 let font_size = (circle.r * camera.r * 0.6).max(16.);
                 let (x, y) = (camera.x + circle.x * camera.r, camera.y + circle.y * camera.r);
@@ -500,7 +509,7 @@ impl Screen {
                     .child(div().mt(px(17.)).w(px(10.)).h(px(18.)).border_t_1().border_r_1().border_color(theme.ink2))
                     .into_any_element()
             }
-        });
+        }));
         around.extend(self.scan_note(theme, cx).map(|note| {
             div().absolute().occlude().left(px(16.)).bottom(px(6.)).opacity(alpha).child(note).into_any_element()
         }));
@@ -643,24 +652,29 @@ impl Screen {
                 (Hit::Bubble(self.shown.items[item].id.clone()), goal.x + circle.x * goal.r + 8., below + 8.)
             }
         };
-        let (name, about) = match &hit {
+        // The same words as in a row of the list, for the eyes and for screen readers.
+        let (name, lines, says) = match &hit {
             Hit::Bubble(id) | Hit::Slice(id) => {
                 let item = self.shown.item(id)?;
-                let mut about = vec![text::size(item.size)];
-                about.extend(item.line.iter().map(ToString::to_string));
+                let about: Vec<_> = [text::size(item.size)].into_iter().chain(item.about()).collect();
+                let (mut lines, mut says) = (vec![about.join(", ")], item.says());
                 let section = self.shown.section_of(item);
                 if matches!(hit, Hit::Slice(_)) && self.ring.level == Level::Disk && section.is_kind() {
-                    about.push(format!("Click to look inside {}", section.name));
+                    let hint = format!("Click to look inside {}", section.name);
+                    says = format!("{says}. {hint}");
+                    lines.push(hint);
                 }
-                (item.name.clone(), about)
+                (item.name.clone(), lines, says)
             }
             Hit::Opened => return None,
             Hit::Part(key) => {
                 let (_, item) = self.opened()?;
                 let part = item.parts().iter().find(|part| part.key == *key)?;
-                let known = crate::pages::what_is_known(&self.shown, part);
-                let about = part.size.map(text::size).into_iter().chain(known.iter().map(ToString::to_string));
-                (text::name(&part.name), about.collect())
+                let known = crate::pages::what_is_known(&self.shown, part).map(|known| known.to_string());
+                let name = text::name(&part.name);
+                let lines: Vec<_> = part.size.map(text::size).into_iter().chain(known).collect();
+                let says: Vec<_> = [name.to_string()].into_iter().chain(lines.iter().cloned()).collect();
+                (name, lines, says.join(", "))
             }
         };
         let size = window.viewport_size();
@@ -668,9 +682,7 @@ impl Screen {
         const WIDE: f32 = 280.;
         // Near an edge it goes to the other side.
         let left = x.min(width - WIDE - 8.).max(8.);
-        let about = about.join(". ");
-        let tip =
-            widgets::told("tip", Role::Tooltip, format!("{name}. {about}")).absolute().left(px(left)).max_w(px(WIDE));
+        let tip = widgets::told("tip", Role::Tooltip, says).absolute().left(px(left)).max_w(px(WIDE));
         let tip = if y > height - 90. { tip.bottom(px(height - y + 30.)) } else { tip.top(px(y)) };
         Some(
             tip.px(px(10.))
@@ -680,7 +692,7 @@ impl Screen {
                 .text_color(theme.ground)
                 .text_size(px(14.))
                 .child(div().font_weight(FontWeight::BOLD).line_clamp(4).text_ellipsis().child(name))
-                .child(div().line_clamp(4).text_ellipsis().child(about))
+                .children(lines.into_iter().map(|line| div().line_clamp(4).text_ellipsis().child(line)))
                 .into_any_element(),
         )
     }

@@ -23,7 +23,8 @@ pub(crate) struct Shown {
     pub sections: Vec<Stretch>,
     /// Every unit, in the order of the ring.
     pub items: Vec<Item>,
-    /// What the whole ring stands for. It is the size of the disk, unless the files add up to more than that.
+    /// What the whole ring stands for. It is the size of the disk, unless the files add up to more than that. For one
+    /// folder it is what that has.
     pub total: u64,
     index: HashMap<UnitId, usize>,
 }
@@ -43,15 +44,18 @@ pub(crate) struct Stretch {
 /// One unit, with what every place that shows it needs.
 pub(crate) struct Item {
     pub id: UnitId,
-    /// Identifies its bubble and its row.
-    pub element: SharedString,
     /// `None` for what couldn't be read.
     pub unit: Option<Unit>,
     pub name: SharedString,
     pub section: usize,
     pub size: u64,
-    /// A second line for it, such as how much of it is suggested or where it is.
+    /// The third line of its bubble: how much of it is suggested, or where a large file or folder is.
     pub line: Option<SharedString>,
+    /// How much of it is suggested, such as "3.6 GB suggested".
+    pub suggested: Option<SharedString>,
+    /// What it is and where, such as "project at ~/code/atlas". A color alone doesn't tell everybody, and names repeat.
+    /// `None` for what couldn't be read.
+    pub what: Option<SharedString>,
     /// Whether it has a bubble and a row. Notes about a scan can be opened without taking any space.
     pub is_listed: bool,
 }
@@ -65,10 +69,21 @@ impl Item {
         self.unit.as_ref()?.place.as_deref()
     }
 
-    /// What it is in a few words, such as "atlas, 28.6 GB, 3.6 GB suggested".
+    /// Identifies its bubble and its row. No key has this character, so no two of them make the same name.
+    pub(crate) fn element(&self) -> SharedString {
+        format!("{}\0{}", self.id.section, self.id.unit).into()
+    }
+
+    /// Everything about it in a few words, such as "atlas, 28.6 GB, 3.6 GB suggested, project at ~/code/atlas".
     pub(crate) fn says(&self) -> String {
-        let line = self.line.as_ref().map_or_else(String::new, |line| format!(", {line}"));
-        format!("{}, {}{line}", self.name, text::size(self.size))
+        let about = self.about().map_or_else(String::new, |about| format!(", {about}"));
+        format!("{}, {}{about}", self.name, text::size(self.size))
+    }
+
+    /// The line below its name in a list.
+    pub(crate) fn about(&self) -> Option<String> {
+        let about: Vec<_> = self.suggested.iter().chain(&self.what).map(ToString::to_string).collect();
+        (!about.is_empty()).then(|| about.join(", "))
     }
 
     /// Whether an action can be for all of it at once.
@@ -88,11 +103,16 @@ impl Shown {
         let known: u64 = sections.iter().flat_map(|section| &section.units).map(Unit::size).sum();
         let unread = disk.size.saturating_sub(disk.free).saturating_sub(known);
         let total = known + unread + disk.free;
-        if total > disk.size && has_true_size {
-            let message = "The files and the free space add up to more than the size of the disk. Percentages are \
-                           still shares of the disk, but the slices of the ring are a bit too small."
-                .into();
-            disk.warnings.push(Warning { path: None, message });
+        // Nobody knows how big a folder should be, so what is found in it can't be too little or too much.
+        let (unread, total) = if disk.is_whole_disk { (unread, total) } else { (0, known) };
+        if disk.is_whole_disk && total > disk.size && has_true_size {
+            let more = text::size(total - disk.size);
+            let message = format!(
+                "The files and the free space add up to {more} more than the size of the disk. Something was counted \
+                 twice, or changed during the scan. Percentages are still shares of the disk, but the slices of the \
+                 ring are a bit too small."
+            );
+            disk.warnings.push(Warning { path: None, message: message.into() });
         }
 
         let names = names(&disk.home, &sections);
@@ -118,11 +138,29 @@ impl Shown {
             if let Contents::Parts(parts) = &mut unit.contents {
                 arrange(parts);
             }
-            let id = UnitId { section: section.key.clone(), unit: unit.key.clone() };
-            let line = self.line(&unit);
+            let place = unit.place.as_ref().map(|place| self.path(place));
+            let what = match (&unit.contents, &place) {
+                (Contents::File { .. }, Some(place)) => format!("large file at {place}"),
+                (Contents::Folder { .. }, Some(place)) => format!("large folder at {place}"),
+                (Contents::Parts(_), Some(place)) => format!("{} at {place}", section.words.unit.one),
+                _ => section.name.to_string(),
+            };
+            let suggested = Some(unit.suggested()).filter(|suggested| *suggested > 0);
+            let suggested =
+                suggested.map(|suggested| SharedString::from(format!("{} suggested", text::size(suggested))));
+            let line = if is_loose(&unit) { place } else { suggested.clone() };
             let name = unit.place.as_ref().filter(|_| is_loose(&unit)).and_then(|place| names.get(place).cloned());
-            let name = name.unwrap_or_else(|| text::name(&unit.name));
-            self.push(id, name, Some(unit), size, line, true);
+            self.push(Item {
+                id: UnitId { section: section.key.clone(), unit: unit.key.clone() },
+                name: name.unwrap_or_else(|| text::name(&unit.name)),
+                unit: Some(unit),
+                section: self.sections.len(),
+                size,
+                line,
+                suggested,
+                what: Some(what.into()),
+                is_listed: true,
+            });
         }
         self.sections.push(Stretch {
             key: section.key,
@@ -135,37 +173,27 @@ impl Shown {
     }
 
     fn add_unread(&mut self, size: u64) {
-        let is_listed = size > 0 || !self.disk.unreadable.is_empty();
+        let is_listed = size > 0;
         let name: SharedString = if is_listed { "Couldn't be read" } else { "About this scan" }.into();
         let start = self.items.len();
-        let id = UnitId { section: UNREAD.into(), unit: UNREAD.into() };
-        self.push(id, name.clone(), None, size, None, is_listed);
+        self.push(Item {
+            id: UnitId { section: UNREAD.into(), unit: UNREAD.into() },
+            name: name.clone(),
+            unit: None,
+            section: self.sections.len(),
+            size,
+            line: None,
+            suggested: None,
+            what: None,
+            is_listed,
+        });
         let items = start..self.items.len();
         self.sections.push(Stretch { key: UNREAD.into(), name, hue: None, words: Words::default(), size, items });
     }
 
-    fn push(
-        &mut self,
-        id: UnitId,
-        name: SharedString,
-        unit: Option<Unit>,
-        size: u64,
-        line: Option<SharedString>,
-        is_listed: bool,
-    ) {
-        self.index.insert(id.clone(), self.items.len());
-        // No key has this character, so no two of them make the same name.
-        let element = format!("{}\0{}", id.section, id.unit).into();
-        self.items.push(Item { id, element, unit, name, section: self.sections.len(), size, line, is_listed });
-    }
-
-    /// The second line of large files and folders says where they are.
-    fn line(&self, unit: &Unit) -> Option<SharedString> {
-        match (&unit.place, unit.suggested()) {
-            (Some(place), _) if is_loose(unit) => Some(self.path(place)),
-            (_, 0) => None,
-            (_, suggested) => Some(format!("{} suggested", text::size(suggested)).into()),
-        }
+    fn push(&mut self, item: Item) {
+        self.index.insert(item.id.clone(), self.items.len());
+        self.items.push(item);
     }
 
     pub(crate) fn path(&self, path: &Path) -> SharedString {
@@ -195,19 +223,30 @@ impl Shown {
         &self.sections[item.section]
     }
 
+    /// How many things there are to know about the scan that nothing else on the first screen leads to.
+    pub(crate) fn notes(&self) -> usize {
+        let has_folders = !self.disk.unreadable.is_empty() && self.unread().is_some_and(|unread| !unread.is_listed);
+        self.disk.warnings.len() + usize::from(has_folders)
+    }
+
     /// What couldn't be read, or what the scan has to say.
     pub(crate) fn unread(&self) -> Option<&Item> {
         self.items.last().filter(|item| item.unit.is_none())
     }
 
-    /// A share of the disk.
+    /// A share of the disk, or of the folder.
     pub(crate) fn share(&self, bytes: u64) -> String {
-        text::share(bytes, self.disk.size)
+        text::share(bytes, if self.disk.is_whole_disk { self.disk.size } else { self.total })
     }
 
-    /// The part of the ring that is free, from 0 to 1.
-    pub(crate) fn free_share(&self) -> f32 {
-        (self.disk.free as f64 / self.total.max(1) as f64) as f32
+    /// What shares are of.
+    pub(crate) fn whole(&self) -> &'static str {
+        if self.disk.is_whole_disk { "disk" } else { "folder" }
+    }
+
+    /// The part of the ring that is free, from 0 to 1. `None` for one folder, because no part of the disk is its own.
+    pub(crate) fn free_share(&self) -> Option<f32> {
+        self.disk.is_whole_disk.then(|| (self.disk.free as f64 / self.total.max(1) as f64) as f32)
     }
 
     /// What is on the disk, without the free space.
@@ -256,7 +295,7 @@ fn names(home: &Path, sections: &[Section]) -> HashMap<PathBuf, SharedString> {
             is_whole || (counts[name] == 1 && (folders > 0 || !says_little(name)))
         };
         let (done, rest): (Vec<_>, Vec<_>) = left.iter().cloned().partition(|(path, _)| says_enough(path));
-        names.extend(done.into_iter().map(|(path, place)| (place, end(&path, folders).to_owned().into())));
+        names.extend(done.into_iter().map(|(path, place)| (place, text::from_the_left(end(&path, folders)))));
         left = rest;
         if left.is_empty() {
             break;
@@ -349,6 +388,7 @@ pub(crate) mod tests {
         };
         Disk {
             name: "This laptop".into(),
+            is_whole_disk: true,
             size,
             free,
             sections: sections.iter().enumerate().map(section).collect(),
@@ -378,9 +418,20 @@ pub(crate) mod tests {
         let shown = Shown::new(disk(1_000, 300, &[&[900]]));
         assert_eq!(shown.total, 1_200, "the ring has room for all of it");
         assert_eq!(shown.share(900), "90%");
-        assert_eq!(shown.disk.warnings.len(), 1);
+        assert!(shown.disk.warnings[0].message.contains(" add up to 200 B more than "), "{:?}", shown.disk.warnings);
         let about = shown.unread().unwrap();
         assert_eq!((about.name.as_ref(), about.is_listed), ("About this scan", false));
+    }
+
+    #[test]
+    fn a_folder_is_the_whole_ring_and_nothing_is_said_about_the_rest_of_the_disk() {
+        let shown = Shown::new(Disk { is_whole_disk: false, ..disk(1_000, 300, &[&[100, 200], &[50]]) });
+        assert_eq!((shown.used(), shown.total, shown.free_share()), (350, 350, None));
+        assert_eq!((shown.share(200), shown.whole()), ("57%".to_owned(), "folder"));
+        assert!(shown.unread().is_none());
+        // It can have more than fits on the disk, when copies share their space and nothing says so.
+        let shown = Shown::new(Disk { is_whole_disk: false, ..disk(1_000, 300, &[&[900]]) });
+        assert!(shown.disk.warnings.is_empty() && shown.unread().is_none());
     }
 
     #[test]
@@ -446,6 +497,7 @@ pub(crate) mod tests {
             ["x/tests/out", "y/tests/out", "bench/out"]
         );
         assert_eq!(names(&["/out", "/home/me/out"]), ["/out", "~/out"]);
+        assert_eq!(names(&["/home/me/مشروع/out", "/home/me/مشروع"]), ["\u{200e}مشروع/out", "\u{200e}مشروع"]);
         // A folder, and a large file directly in it.
         assert_eq!(names(&["/home/me/tests/out", "/home/me/tests/out/core"]), ["tests/out", "out/core"]);
     }
