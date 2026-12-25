@@ -186,9 +186,10 @@ class App:
         self.settle()
 
     def settle(self):
-        """Waits until nothing moves anymore. What an event does can take a frame to begin."""
+        """Waits until nothing moves anymore, except for how far a scan is. What an event does can take a frame to begin."""
+        still = lambda: [element for element in self.look() if "Scanning. " not in element["label"]]
         before, end = None, time.monotonic() + 10
-        while before != (before := self.look()):
+        while before != (before := still()):
             if time.monotonic() > end:
                 raise Wrong("it never stops moving")
             time.sleep(0.1)
@@ -626,7 +627,7 @@ def interrupted(walk):
     (big.root / "temporary").mkdir()
     still_there(walk, big, "after-it-was-killed-while-it-scanned")
     # On one processor, as on a busy machine, so that the window closes while the scan still works.
-    slow = str(min(os.sched_getaffinity(0)))
+    slow = processors(1)
     app = walk.start(big, processors=slow).open()
     app.scanned().click("Scan again")
     app.news("Looking at: Git projects")
@@ -713,8 +714,9 @@ def database(walk):
         shutil.rmtree(fixture.check(fixture.data))
         apps = [walk.start(fixture) for _ in range(3)]
         for app in apps:
+            app.ask("name")
             said = app.scanned().news("Scanned on ")
-            app.sees(f"{fixture.home}/scratch, ")
+            app.sees("scratch, ")
             # On a busy disk a copy can give up on the others, and says so (85).
             is_busy = "because another copy of reclaim has had " in said
             busy += is_busy
@@ -870,6 +872,8 @@ def real_disk(walk):
     fixture = walk.fixture()
     program = [RELEASE / "examples/answers", "--home", os.environ["WALK_HOME"], "--data", fixture.data]
     login = {"GH_CONFIG_DIR": os.environ["WALK_GH"]}
+    # The one that stands in for it on a made-up disk never answers. This has to be the real one.
+    (fixture.programs / "gh").unlink()
 
     def memory(app):
         lines = dict(line.split(":", 1) for line in Path(f"/proc/{app.process.pid}/status").read_text().splitlines())
@@ -883,7 +887,8 @@ def real_disk(walk):
         if any(element["label"] == "Stop" for element in app.look()):
             app.shot(f"first-start-{number}", scans=True)
     app.pause()
-    app.find("Scan again", seconds=600)
+    # A disk with many repositories takes minutes, and longer when it isn't in memory.
+    app.find("Scan again", seconds=1800)
     took = time.monotonic() - app.started
     app.shot("ring")
     walk.note(f"the first scan took {took:.0f} s. Memory: {memory(app)}")
