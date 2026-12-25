@@ -70,11 +70,11 @@ What an application is on Linux is decided in 44. On macOS it is a bundle in one
 **A name is evidence and no proof (77).** It counts for a program only if both of these are true:
 
 - **No other program in a `bin` folder has it.** These are the `bin` folders of the user, the system and other package managers. A program there has the name of its file, and of a link to it. Two files with one name are one program only if they are in one installed folder that has the name too.
-- **Each launcher that has the name in it means this program.** A launcher is what starts programs: a desktop entry, a service, a drop-in or a D-Bus service. The scan reads all of its commands as text, also those of a menu and those that run before or after. It also reads its title or description, the names of its file, its window, its log and on D-Bus, and the folders, files and settings that it gives the program.
+- **Each launcher that has the name in it means this program.** A launcher is what starts programs: a desktop entry, a service, a drop-in or a D-Bus service. A drop-in counts only if it has a command. One that only changes settings isn't read. The scan reads all of its commands as text, also those of a menu and those that run before or after. It also reads its title or description, the names of its file, its window, its log and on D-Bus, and the folders, files and settings that it gives the program.
 
 In a launcher, a part of a name is enough for this doubt, in upper or lower case. `notes.AppImage`, `transmission-gtk` and `org.example.Notes` have `notes` and `transmission` in them, and nothing shows which name a program uses for its folders. `notes2` is another name.
 
-Each command is judged for itself, because one launcher can start several programs. A command means this program if it starts it, or if it has the name only in an absolute path to it. In a launcher that starts this program, a path in one of the folders in question is fine too, as in what a service does before and after. Anything else makes the name doubtful: the name alone, a path that starts in a folder only the command knows, or one that leads to nothing.
+Each command is judged for itself, because one launcher can start several programs. A command means this program if it starts it, or if it has the name only in an absolute path to it. That path has to be a word of its own, or stand between `:`, `=`, `,` and what ends a command in a shell. So `/bin/editor"$@"` and `-e/bin/editor` don't count, which costs the match. A `TryExec` that leads to this program counts like a command that starts it. In a launcher that starts this program, a path in one of the folders in question is fine too, as in what a service does before and after. Anything else makes the name doubtful: the name alone, a path that starts in a folder only the command knows, or one that leads to nothing.
 
 The scan splits a command into words as the desktop, D-Bus, systemd and a shell do, with their quotes and signs, and looks where each absolute path leads. It doesn't try to follow more than that. There are more ways to start a program than it could ever know, and what it can't follow is no sign that there is no other program.
 
@@ -86,7 +86,7 @@ This costs matches. An application is left without the folders of a name if
 - it starts through a path that isn't absolute, or that has a space in it if another program gets that path.
 - the name has a letter outside of ASCII, because upper and lower case aren't compared there.
 
-A wrong match stays possible for a second program that no launcher names:
+A wrong match stays possible for a second program that isn't named in what the scan reads:
 
 - one that is started by hand, by `cron`, by an alias or by the settings of a window manager.
 - one that only a script starts, also if a launcher starts that script.
@@ -95,6 +95,12 @@ A wrong match stays possible for a second program that no launcher names:
 - one whose launcher can't be read, or is in a folder that isn't in the lists in the code or is behind a link in one of them. The same goes for a `bin` folder, such as one in the user's own `PATH`.
 - one behind a link with another name, if a command doesn't have the whole path of the link.
 - one whose name is only in the middle of a chain of links.
+- one that only a drop-in without a command names.
+- one whose entry has a `TryExec` that leads to the first program, because then its title and its window aren't looked at.
+- one behind a link with another name, if a command has its path as `file://$HOME/...` or `file://%h/...`.
+- one in a folder whose name isn't UTF-8.
+
+**Owner:** a wrong match that needs a rare setup can be a limit that is written down here, and doesn't block. That includes a second program with the same name that is started only by hand or only by a script. This holds as long as applications have no actions (46).
 
 ## Extending it
 
