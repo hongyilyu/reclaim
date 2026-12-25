@@ -9,10 +9,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use reclaim_core::{read_file, read_start, text};
+use reclaim_core::{Disk, read_file, read_start, text};
 
 use super::{
-    command::{GitError, answer, git, no_answer, prepare},
+    command::{GitError, answer, git, go_on, no_answer, prepare},
     edits::{has_marked_files, shows_changes, without_filters},
     index::has_index,
     objects::{path, quoted},
@@ -83,12 +83,18 @@ fn tracked_files(worktree: &Checkout) -> Result<HashMap<PathBuf, String>, GitErr
 ///
 /// `git status` isn't enough for this. It says nothing about ignored files or about a repository inside a
 /// tracked folder, and a folder that it can't read is no error (traps 4 and 5).
-pub(crate) fn hidden_losses(worktree: &Checkout, main: Option<&Checkout>) -> Result<Vec<String>, GitError> {
+pub(crate) fn hidden_losses(
+    worktree: &Checkout,
+    main: Option<&Checkout>,
+    disk: &Disk,
+) -> Result<Vec<String>, GitError> {
+    go_on(disk)?;
     let tracked = tracked_files(worktree)?;
     let device = fs::symlink_metadata(&worktree.path)?.dev();
     let mut found = Found::default();
     let mut folders = vec![(worktree.path.clone(), false)];
     while let Some((folder, grows_back)) = folders.pop() {
+        go_on(disk)?;
         let is_inner = folder != worktree.path;
         if is_inner && (is_git_folder(&folder) || folder.join(".git").symlink_metadata().is_ok()) {
             found.repositories.push(folder);
@@ -100,6 +106,7 @@ pub(crate) fn hidden_losses(worktree: &Checkout, main: Option<&Checkout>) -> Res
             continue;
         };
         for entry in entries {
+            go_on(disk)?;
             let Ok((path, metadata)) = entry.and_then(|entry| Ok((entry.path(), entry.metadata()?))) else {
                 found.unreadable.push(folder.clone());
                 continue;
@@ -138,7 +145,8 @@ pub(crate) fn hidden_losses(worktree: &Checkout, main: Option<&Checkout>) -> Res
 
 /// What Git has otherwise although it shows no change, as with a filter that leaves out content (trap 26). This
 /// reads every file that Git has, so it is only worth it if nothing else speaks against clearing the worktree.
-pub(crate) fn hidden_edits(worktree: &Checkout) -> Result<Option<String>, GitError> {
+pub(crate) fn hidden_edits(worktree: &Checkout, disk: &Disk) -> Result<Option<String>, GitError> {
+    go_on(disk)?;
     let different = different_files(worktree, &tracked_files(worktree)?)?;
     let names = || names(&different, &worktree.path);
     Ok((!different.is_empty())

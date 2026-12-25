@@ -14,7 +14,7 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
-use reclaim_core::{Holder, Options, Progress, Scan, scan};
+use reclaim_core::{Holder, Options, Progress, Scan, scan, threads};
 
 #[derive(Parser)]
 #[command(name = "reclaim", version, about = "Shows what takes the space on your disk")]
@@ -49,8 +49,7 @@ struct ScanArguments {
 fn main() -> Result<()> {
     let Command::Scan(arguments) = Cli::parse().command;
     let home = env::home_dir().context("your home folder could not be found")?;
-    let threads = thread::available_parallelism().map_or(8, usize::from).min(16);
-    let options = Options { folder: arguments.folder, home, threads };
+    let options = Options { folder: arguments.folder, home, threads: threads() };
 
     let started = Instant::now();
     let scan = scan_with_progress(&options)?;
@@ -88,12 +87,7 @@ fn scan_with_progress(options: &Options) -> Result<Scan> {
     thread::scope(|scope| {
         let scanning = scope.spawn(|| scan(reclaim_kinds::ALL, options, &progress));
         while !scanning.is_finished() {
-            let (found, measured) = (progress.found(), progress.measured());
-            if measured == 0 {
-                eprint!("\r{found} files and folders found\x1b[K");
-            } else {
-                eprint!("\r{measured} of {found} files and folders measured\x1b[K");
-            }
+            eprint!("\r{}\x1b[K", progress.text());
             thread::sleep(Duration::from_millis(100));
         }
         eprint!("\r\x1b[K");

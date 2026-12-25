@@ -8,6 +8,8 @@ use std::{
 use reclaim_core::{Disk, Finding, Part, Rank, Unit, text};
 
 use super::{
+    WORKTREE,
+    command::go_on,
     log::Log,
     repository::{Repository, git_folder_of, read_path},
     used::last_change,
@@ -41,6 +43,8 @@ pub(crate) fn missing_worktrees(project: &Repository) -> Vec<Part> {
         parts.push(Part {
             key: format!("missing:{}", text(own.file_name().map_or(&own, Path::new))),
             name: format!("{} (missing)", name(place)),
+            what: WORKTREE,
+            evidence: None,
             rank: Rank::Project,
             paths: Vec::new(),
             last_used: Log::read(&own.join("logs/HEAD")).and_then(|log| log.last_used()),
@@ -55,6 +59,7 @@ pub(crate) fn missing_worktrees(project: &Repository) -> Vec<Part> {
 /// is inside belongs to something else (40), such as the checkouts of projects and package caches.
 pub(crate) fn lone_worktrees<'a>(disk: &'a Disk, owned: &'a [PathBuf]) -> impl Iterator<Item = Unit> + 'a {
     disk.named(".git").iter().filter_map(move |dot_git| {
+        go_on(disk).ok()?;
         let place = dot_git.parent()?;
         if dot_git.is_dir() || git_folder_of(dot_git).is_some() || owned.iter().any(|owner| place.starts_with(owner)) {
             return None;
@@ -71,6 +76,8 @@ pub(crate) fn lone_worktrees<'a>(disk: &'a Disk, owned: &'a [PathBuf]) -> impl I
         let part = Part {
             key: format!("worktree:{}", text(place)),
             name: name(place),
+            what: WORKTREE,
+            evidence: None,
             rank: Rank::Project,
             paths: vec![place.to_path_buf()],
             last_used: last_change(place),

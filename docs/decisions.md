@@ -70,11 +70,11 @@ What an application is on Linux is decided in 44. On macOS it is a bundle in one
 **A name is evidence and no proof (77).** It counts for a program only if both of these are true:
 
 - **No other program in a `bin` folder has it.** These are the `bin` folders of the user, the system and other package managers. A program there has the name of its file, and of a link to it. Two files with one name are one program only if they are in one installed folder that has the name too.
-- **Each launcher that has the name in it means this program.** A launcher is what starts programs: a desktop entry, a service, a drop-in or a D-Bus service. The scan reads all of its commands as text, also those of a menu and those that run before or after. It also reads its title or description, the names of its file, its window, its log and on D-Bus, and the folders, files and settings that it gives the program.
+- **Each launcher that has the name in it means this program.** A launcher is what starts programs: a desktop entry, a service, a drop-in or a D-Bus service. A drop-in counts only if it has a command. One that only changes settings isn't read. The scan reads all of its commands as text, also those of a menu and those that run before or after. It also reads its title or description, the names of its file, its window, its log and on D-Bus, and the folders, files and settings that it gives the program.
 
 In a launcher, a part of a name is enough for this doubt, in upper or lower case. `notes.AppImage`, `transmission-gtk` and `org.example.Notes` have `notes` and `transmission` in them, and nothing shows which name a program uses for its folders. `notes2` is another name.
 
-Each command is judged for itself, because one launcher can start several programs. A command means this program if it starts it, or if it has the name only in an absolute path to it. In a launcher that starts this program, a path in one of the folders in question is fine too, as in what a service does before and after. Anything else makes the name doubtful: the name alone, a path that starts in a folder only the command knows, or one that leads to nothing.
+Each command is judged for itself, because one launcher can start several programs. A command means this program if it starts it, or if it has the name only in an absolute path to it. That path has to be a word of its own, or stand between `:`, `=`, `,` and what ends a command in a shell. So `/bin/editor"$@"` and `-e/bin/editor` don't count, which costs the match. A `TryExec` that leads to this program counts like a command that starts it. In a launcher that starts this program, a path in one of the folders in question is fine too, as in what a service does before and after. Anything else makes the name doubtful: the name alone, a path that starts in a folder only the command knows, or one that leads to nothing.
 
 The scan splits a command into words as the desktop, D-Bus, systemd and a shell do, with their quotes and signs, and looks where each absolute path leads. It doesn't try to follow more than that. There are more ways to start a program than it could ever know, and what it can't follow is no sign that there is no other program.
 
@@ -86,7 +86,7 @@ This costs matches. An application is left without the folders of a name if
 - it starts through a path that isn't absolute, or that has a space in it if another program gets that path.
 - the name has a letter outside of ASCII, because upper and lower case aren't compared there.
 
-A wrong match stays possible for a second program that no launcher names:
+A wrong match stays possible for a second program that isn't named in what the scan reads:
 
 - one that is started by hand, by `cron`, by an alias or by the settings of a window manager.
 - one that only a script starts, also if a launcher starts that script.
@@ -95,6 +95,12 @@ A wrong match stays possible for a second program that no launcher names:
 - one whose launcher can't be read, or is in a folder that isn't in the lists in the code or is behind a link in one of them. The same goes for a `bin` folder, such as one in the user's own `PATH`.
 - one behind a link with another name, if a command doesn't have the whole path of the link.
 - one whose name is only in the middle of a chain of links.
+- one that only a drop-in without a command names.
+- one whose entry has a `TryExec` that leads to the first program, because then its title and its window aren't looked at.
+- one behind a link with another name, if a command has its path as `file://$HOME/...` or `file://%h/...`.
+- one in a folder whose name isn't UTF-8.
+
+**Owner:** a wrong match that needs a rare setup can be a limit that is written down here, and doesn't block. That includes a second program with the same name that is started only by hand or only by a script. This holds as long as applications have no actions (46).
 
 ## Extending it
 
@@ -102,6 +108,7 @@ A wrong match stays possible for a second program that no launcher names:
 |---|---|---|
 | 17 | A new kind is written in code and the app is recompiled. There are no user-defined kinds, configuration files or in-app editor for them. | Owner |
 | 18 | The interface for kinds must make that easy. Scanning, sizes, display, history and running actions are shared, and none of them know what Git is. | Owner |
+| 80 | A kind says what one of its units and several are called, what suggested and your call mean for it, and what its parts that grow back are called and when they do. A part says what it is, and has a place of its own for the evidence that it belongs to the unit (70). A kind whose units have no actions says so, and then the list and the table don't say what clearing them would free (46). | Default |
 
 ### The interface
 
@@ -111,11 +118,17 @@ Milestone 1 settled it. `crates/core` walks the disk and owns ownership, sizes a
 trait Kind: Sync {
     fn name(&self) -> &'static str;
 
+    /// How to talk about its units, such as "project" and "projects".
+    fn words(&self) -> Words;
+
     /// Names of files and folders to look for on the whole disk, such as `.git`.
     fn looks_for(&self) -> Vec<&'static str>;
 
     /// Every unit of this kind, with its parts.
     fn find(&self, disk: &Disk) -> Vec<Unit>;
+
+    /// Whether the user can clear anything of this kind.
+    fn can_be_cleared(&self) -> bool;
 
     /// What the user can do with the selected parts. Doesn't look at the disk.
     fn actions(&self, selected: &[Part]) -> Vec<Action>;
@@ -125,17 +138,19 @@ trait Kind: Sync {
 }
 ```
 
-`looks_for`, `actions` and `steps` return nothing unless a kind says otherwise. To add a kind, write its file, declare it in `crates/kinds/src/lib.rs`, and add one line to `ALL` there.
+`looks_for`, `actions` and `steps` return nothing unless a kind says otherwise, and `can_be_cleared` is true. To add a kind, write its file, declare it in `crates/kinds/src/lib.rs`, and add one line to `ALL` there.
 
 1. **A kind claims folders and never reports a size.** A `Part` lists the folders it claims. It can also claim a single file, such as a program, or nothing, as a branch does.
 2. **The deepest claim around a file wins.** This is how a worktree inside another program's folder counts under its project.
 3. **When two parts claim the same folder, the first by `Rank` gets it** and the other is left out. `Rank` is the order in decision 30. A kind that fits none of its values adds one.
 4. **A kind can set a folder apart.** What is around it no longer owns it. It can also keep a folder whole, which says that only a tool knows the names inside (45).
 5. **What no part claims becomes large folders, large files and everything else.** The core finds these after the walk, by the rules in 35 and 45. A large folder owns everything in it that no part does, except large files when a part is inside (35).
-6. **Everything that can own bytes is a holder with a number**: parts, then large folders, then large files. Sizes come from one table, which says which holders have which bytes together. The first of them by `Rank` and then by number owns those bytes. Milestone 3 has to save this table, because freed space can't be worked out from sizes.
+6. **Everything that can own bytes is a holder with a number**: parts, then large folders, then large files. Sizes come from one table, which says which holders have which bytes together. The first of them by `Rank` and then by number owns those bytes. A saved scan has this table too (82), because freed space can't be worked out from sizes.
 7. **Clearing a selection frees the bytes that only the selection holds.** It is always asked for the whole selection, and it has two numbers, what is certain and what is possible (38). A scan also keeps how many files it couldn't ask what they share, and how much they take (16).
 8. **Keys stay the same between scans.** A unit's key is unique in its kind, a part's key in its unit, and a large folder's key among large folders. A Git project's key is its Git folder, because that is the same for every checkout.
-9. **A kind changes nothing.** `find` and `steps` read the disk. A step is data for the shared runner, which milestone 5 builds. Actions and steps name no kind, so the core can offer an action for large folders.
+9. **A kind changes nothing.** `find` and `steps` read the disk. What a kind has to write for itself goes into the temporary folder that the scan gives it, and that goes when the kind is done. Only the kind writes there, and never a program that it starts, because one that still writes could keep the folder. A step is data for the shared runner, which milestone 5 builds. Actions and steps name no kind, so the core can offer an action for large folders.
+
+10. **A kind brings its own words** (80), and a part says what it is, such as "worktree". Whatever shows a scan finds them in it and doesn't have to know any kind.
 
 A scan walks the disk twice. The first walk finds the names that kinds look for, and the second measures what they claimed.
 
@@ -181,6 +196,22 @@ This is part of decision 60.
 - **What the reasons are.** They say why the app can't suggest something and what it found, and each is true by itself. They aren't a list of everything that clearing it would lose. The confirmation has that list, from the disk as it is then (24, 26). Two things are complete. Before the app suggests something, it looks for every loss in 64 and 65, and any loss or missing answer makes it your call. And if a reason says that the default branch has the work, the rest of it or its last commit, the others name every such loss too, or say which question had no answer. There is one exception, because it means reading every file: a change that Git itself doesn't show is only looked for in a worktree that would be suggested otherwise. A worktree also says so if no branch or tag leads to its last commit, unless the default branch has everything that it changed. Whatever else the app finds is shown too, without a promise that it is all.
 - **What this costs.** Most finished branches with several commits need the user's own look. This was measured with 160 local branches of seven projects, each put into a default branch as one squashed commit. The app suggests 37 of them: 16 of 17 with one commit, 17 of 63 with two to five, and 4 of 80 with more. In 117 of them a later commit changed what an earlier one had added, and nothing shows whether that was a correction or took something back. In 37 the work removed or renamed a file. The reason names these files and says that the rest is there. The rule about merges also costs work where both sides had changed a file and nothing was dropped. Only one of 394 local branches there had a merge, but where people merge the default branch into their work it costs more.
 - **A known limit.** If a commit removed some text and added other text, as in changing `100` to `10`, it counts as there, although the default branch may have moved the removed lines into another file. The app only looks at the files that the work changed. In the same file it sees a line that moved, unless that has only marks in it.
+
+## The app
+
+`crates/app` has the window, the scan in the background and the saved scans. What the window shows is a view, and the plain list is one.
+
+| # | Decision | By |
+|---|---|---|
+| 81 | The app shows the last scan at once and starts a new one each time it opens. A scan that finished replaces the last one of the same folder and the same home folder, and nothing else. One that failed or was stopped replaces nothing (trap 18). Neither does one where nothing that a kind knows and nothing large takes space, if the last one had something, because then most likely a drive isn't connected or the folders can't be read. The app says so. A scan with nothing in it is never saved, because the database can have a better one that this window doesn't know. Only the last good scan of each is kept. A folder is the same if its path is the same. The app doesn't follow links or `..` for this, because the folder can be gone while its last scan is still there to show. | Default |
+| 82 | A saved scan is one row in the database, as JSON, because it is always read and replaced as a whole. Replacing a row happens as a whole or not at all, so an app that is killed while it saves leaves the last one. The words of the kinds (80) aren't saved, so they are always those of the version that runs. | Default |
+| 83 | The database says in its first bytes that it is reclaim's, and how many migrations it had. The app reads that before it opens the file as a database, because opening can change it. A file of another program, one from a newer version and one that SQLite can't read stay exactly as they are (trap 28). The app then says so, and still scans and shows the result. If only the saved scan is damaged, the next one replaces it. | Default |
+| 84 | Only the user can read the files with the app's data, and the folder if the app made it, because the names of everything on the disk are in there. | Default |
+| 85 | The database is only open while something is read or written, and by one copy of the app at a time. So two copies can start at once (trap 22). One waits up to 3 seconds for the other, and then says so. On a busy disk, that can happen while the other still works. Then the app shows its scan without saving it, and the last saved one stays. If both scan, each shows its own result, and the one that ends last is kept. | Default |
+| 86 | The app takes the folder to scan, the home folder and the folder for its own data as options. Without them it scans the disk with the home folder, and keeps its data where the system wants it. With another home folder, its data goes in there. | Default |
+| 87 | A view gets the scan itself, which also says when it was made and where the home folder is, what happens in the background and what is wrong with the saved scans. It reports what the user wants, and the app does it. A scan is checked before a view gets it, whether it is new or saved: every number fits, no size is above 2^50 bytes, and keys are different and never empty. To use another view, write its file, declare it in `crates/app/src/lib.rs`, and name it in the line that chooses the view there. A view from another crate also needs that crate in `crates/app/Cargo.toml`. What a kind can do with its parts comes from the kind, and its color from its place in the list of kinds, so a new kind needs no change in a view. | Default |
+| 88 | Closing the window stops the scan. The app waits up to 2 seconds for it to end. Then it removes the scan's temporary files itself, because a program that the scan has asked something can take longer. Such a program can go on after the app has ended, and it only reads. After that the app waits until the last good scan is saved. | Default |
+| 89 | In the list, a scan of one folder calls what is left of the disk "outside of the folder", and not only "couldn't be read". An opened unit shows what is suggested first, then what grows back, then what is your call, and then the rest. | Default |
 
 ## How it is built
 

@@ -5,8 +5,6 @@ use std::{
     path::PathBuf,
 };
 
-use reclaim_core::Disk;
-
 use super::{
     changes::{Change, Step, Version},
     command::{GitError, no_answer},
@@ -69,10 +67,9 @@ impl Doubts {
 
 /// Compares commits of one repository.
 pub(crate) struct Judge<'a> {
-    pub(crate) objects: Objects,
+    pub(crate) objects: Objects<'a>,
     /// At least one, or why there is none to compare with.
     pub(crate) defaults: Result<&'a [DefaultBranch], &'static str>,
-    pub(crate) disk: &'a Disk<'a>,
 }
 
 impl Judge<'_> {
@@ -132,7 +129,6 @@ impl Judge<'_> {
         if named.is_empty() {
             return Ok(None);
         }
-        self.go_on()?;
         let types_of =
             |names: String| self.objects.ask_about(&["cat-file", "--batch-check=%(objectname) %(objecttype)"], names);
         let types = types_of(named.iter().map(|id| format!("{id}\n")).collect())?;
@@ -203,7 +199,6 @@ impl Judge<'_> {
             if known.contains(&step[0].commit) {
                 continue;
             }
-            self.go_on()?;
             let gone = step.iter().map(|step| &step.change).filter(|change| change.old.is_gone(&change.new));
             doubts.removed.extend(gone.map(|change| change.path.clone()));
             doubts.shortened.extend(self.objects.only_removed_text(step)?);
@@ -224,7 +219,6 @@ impl Judge<'_> {
         }
         let merges = ["rev-list", "--stdin", "--no-walk=unsorted", "--merges", "--parents"];
         for line in self.objects.ask_about(&merges, commits.join("\n") + "\n")?.lines() {
-            self.go_on()?;
             let ids: Vec<_> = line.split(' ').collect();
             let places = match ids[..] {
                 [merge, one, other] => match &self.objects.bases(one, other)?[..] {
@@ -259,16 +253,11 @@ impl Judge<'_> {
         Ok(places)
     }
 
-    fn go_on(&self) -> Result<(), GitError> {
-        if self.disk.is_cancelled() { Err(GitError::Stopped("the scan was stopped")) } else { Ok(()) }
-    }
-
     /// Whether `target` has all of these changes. `before` is the commit that they start from.
     fn has_all(&self, target: &str, changes: &[Change], before: &str) -> Result<bool, GitError> {
         let others = self.objects.difference(before, target)?;
         let others: HashMap<_, _> = others.iter().map(|change| (&change.path, &change.new)).collect();
         for change in changes {
-            self.go_on()?;
             if !self.objects.has(others.get(&change.path).copied().unwrap_or(&change.old), change)? {
                 return Ok(false);
             }
@@ -285,7 +274,6 @@ impl Judge<'_> {
                 doubts.undone.insert(change.path.clone());
                 continue;
             };
-            self.go_on()?;
             // The second question starts Git, and a file can have thousands of steps.
             if !doubts.unclear.contains(&change.path) && !self.objects.has(end, change)? {
                 doubts.unclear.insert(change.path.clone());

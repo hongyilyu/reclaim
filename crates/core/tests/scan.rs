@@ -7,13 +7,24 @@ use std::{
     io::Write,
     os::unix::fs::{MetadataExt, PermissionsExt, symlink},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
+    time::SystemTime,
 };
 
-use reclaim_core::{Disk, Error, Freed, Kind, LargeFolder, Options, Part, Progress, Rank, Scan, Unit, scan};
+use reclaim_core::{
+    Disk, Error, Freed, Kind, LargeFolder, Noun, Options, Part, Progress, Rank, Scan, Unit, Words, scan,
+};
 use tempfile::TempDir;
 
 const MIB: u64 = 1 << 20;
+const WORDS: Words = Words {
+    unit: Noun::new("unit", "units"),
+    share_of: "",
+    suggested: None,
+    your_call: "",
+    grows_back: "",
+    grows_back_when: "",
+};
 
 /// On the disk that holds the build, because /tmp often can't make clones.
 fn folder() -> TempDir {
@@ -33,6 +44,10 @@ impl Kind for Claims {
         "Claims"
     }
 
+    fn words(&self) -> Words {
+        WORDS
+    }
+
     fn looks_for(&self) -> Vec<&'static str> {
         vec!["wanted"]
     }
@@ -43,6 +58,8 @@ impl Kind for Claims {
         let part = |(key, rank, paths): &(&str, Rank, Vec<PathBuf>)| Part {
             key: (*key).to_owned(),
             name: (*key).to_owned(),
+            what: Noun::new("claim", "claims"),
+            evidence: None,
             rank: *rank,
             paths: paths.clone(),
             last_used: None,
@@ -639,6 +656,10 @@ impl Kind for Canceller {
         "Canceller"
     }
 
+    fn words(&self) -> Words {
+        WORDS
+    }
+
     fn looks_for(&self) -> Vec<&'static str> {
         self.0.cancel();
         Vec::new()
@@ -663,4 +684,101 @@ fn a_cancelled_scan_stops_and_has_no_result() {
     let canceller = Canceller(Arc::clone(&progress));
     assert!(matches!(scan(&[&canceller], &options, &progress), Err(Error::Cancelled)));
     assert!(progress.found() < folders, "the walk went on");
+}
+
+/// Writes into its temporary folder, and maybe learns while it works that nobody waits for it.
+struct Writer {
+    progress: Arc<Progress>,
+    is_abandoned: bool,
+    folder: Mutex<PathBuf>,
+}
+
+impl Kind for Writer {
+    fn name(&self) -> &'static str {
+        "Writer"
+    }
+
+    fn words(&self) -> Words {
+        WORDS
+    }
+
+    fn find(&self, disk: &Disk) -> Vec<Unit> {
+        let folder = disk.temporary_folder().unwrap();
+        fs::create_dir(folder.join("inside")).unwrap();
+        fs::write(folder.join("inside/file"), "text").unwrap();
+        assert_eq!(disk.temporary_folder().unwrap(), folder);
+        if self.is_abandoned {
+            self.progress.abandon();
+            assert!(!folder.exists());
+            assert!(disk.temporary_folder().is_err());
+        }
+        *self.folder.lock().unwrap() = folder;
+        Vec::new()
+    }
+}
+
+#[test]
+fn temporary_files_go_with_the_kind_or_when_nobody_waits_for_it() {
+    let root = folder();
+    write(&root.path().join("file"), MIB);
+    let options = Options { folder: Some(root.path().to_path_buf()), home: root.path().to_path_buf(), threads: 1 };
+    for is_abandoned in [false, true] {
+        let writer = Writer { progress: Arc::default(), is_abandoned, folder: Mutex::default() };
+        let scan = scan(&[&writer], &options, &writer.progress);
+        assert_eq!(scan.is_ok(), !is_abandoned);
+        let folder = writer.folder.into_inner().unwrap();
+        assert!(folder.is_absolute() && !folder.exists(), "{}", folder.display());
+    }
+}
+
+/// Notes what a scan says it is doing, before, during and after it waits for something.
+struct Waiter {
+    progress: Arc<Progress>,
+    said: Mutex<Vec<Option<String>>>,
+}
+
+impl Kind for Waiter {
+    fn name(&self) -> &'static str {
+        "Waiters"
+    }
+
+    fn words(&self) -> Words {
+        WORDS
+    }
+
+    fn find(&self, disk: &Disk) -> Vec<Unit> {
+        let note = || self.said.lock().unwrap().push(self.progress.doing());
+        note();
+        disk.doing("Asking someone", note);
+        note();
+        Vec::new()
+    }
+}
+
+#[test]
+fn a_scan_says_which_kind_is_at_work_and_what_it_waits_for() {
+    let root = folder();
+    write(&root.path().join("file"), MIB);
+    let waiter = Waiter { progress: Arc::default(), said: Mutex::default() };
+    let options = Options { folder: Some(root.path().to_path_buf()), home: root.path().to_path_buf(), threads: 1 };
+    scan(&[&waiter], &options, &waiter.progress).unwrap();
+    let said: Vec<_> = waiter.said.lock().unwrap().iter().flatten().cloned().collect();
+    assert_eq!(said, ["Looking at: Waiters", "Asking someone", "Looking at: Waiters"]);
+    assert_eq!(waiter.progress.doing(), None);
+    assert_eq!(waiter.progress.text(), "Scanning. 2 of 2 files and folders measured");
+}
+
+/// Trap 16. What a scan says about places can be compared, although the home folder is a link here.
+#[test]
+fn a_scan_knows_the_home_folder_without_links_and_when_it_was_made() {
+    let root = folder();
+    let real = root.path().canonicalize().unwrap().join("real");
+    write(&real.join("file"), MIB);
+    let link = root.path().join("link");
+    symlink(&real, &link).unwrap();
+    let before = SystemTime::now();
+    let options = Options { folder: Some(link.clone()), home: link, threads: 1 };
+    let scan = scan(&[], &options, &Arc::default()).unwrap();
+    assert_eq!((&scan.root, &scan.home), (&real, &real));
+    assert!(before <= scan.made && scan.made <= SystemTime::now());
 }

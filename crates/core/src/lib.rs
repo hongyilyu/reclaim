@@ -3,21 +3,26 @@
 //! [`scan`] does the work. What can be found on a disk is up to the [`Kind`]s it is given. This crate
 //! doesn't know how to recognize anything. It only knows in which order things come, which is [`Rank`].
 
+mod amount;
 mod folders;
 mod kind;
 mod ledger;
 mod measure;
 mod progress;
+pub mod saved;
 mod scan;
 mod sharing;
 mod walk;
 
 use std::{io, os::unix::ffi::OsStrExt, path::Path, path::PathBuf};
 
-pub use kind::{Action, Disk, Finding, Kind, Part, Rank, Step, Unit, Warning};
+pub use amount::{Round, amount};
+pub use kind::{Action, Disk, Finding, Kind, Noun, Part, Rank, Step, Unit, Warning, Words};
 pub use ledger::{Frees, Held, Holder};
 pub use progress::Progress;
-pub use scan::{FoundUnit, Freed, LargeFile, LargeFolder, Options, Scan, Space, Unasked, Unreadable, scan};
+pub use scan::{
+    BIGGEST, FoundUnit, Freed, LargeFile, LargeFolder, Options, Scan, Space, Unasked, Unreadable, scan, threads,
+};
 pub use walk::{read_file, read_start};
 
 /// Why a scan has no result.

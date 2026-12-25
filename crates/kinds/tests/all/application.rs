@@ -2,7 +2,7 @@
 //! application, which is found in a different way from everything else.
 
 use crate::fixture::{Fixture, OWNER, STRANGER};
-use reclaim_core::{Action, Disk, Finding, Kind, Part, Rank, Step, Unit};
+use reclaim_core::{Action, Disk, Finding, Kind, Noun, Part, Rank, Step, Unit, Words};
 
 struct Applications;
 
@@ -11,10 +11,23 @@ impl Kind for Applications {
         "Applications"
     }
 
+    fn words(&self) -> Words {
+        Words {
+            unit: Noun::new("program", "programs"),
+            share_of: "Of program",
+            suggested: None,
+            your_call: "You may still be signed in.",
+            grows_back: "Pages",
+            grows_back_when: "Comes back when you open them.",
+        }
+    }
+
     fn find(&self, disk: &Disk) -> Vec<Unit> {
         let part = |key: &str, paths: &[&str], finding| Part {
             key: key.to_owned(),
             name: key.to_owned(),
+            what: Noun::new("folder", "folders"),
+            evidence: None,
             rank: Rank::Application,
             paths: paths.iter().map(|path| disk.home().join(path)).collect(),
             last_used: None,
@@ -76,6 +89,8 @@ fn a_new_kind_works_beside_the_others() {
     assert_eq!(found.part("editor", "account").paths, [""; 0].map(std::path::PathBuf::from));
     assert_eq!(found.sizes("home/dev/app"), ["worktree:home/.local/share/editor/side: 32"]);
     assert_eq!(found.everything_else(), 2);
+    let unit = found.scan.units.iter().find(|found| found.unit.key == "editor").unwrap();
+    assert_eq!((unit.words.unit.count(2), unit.words.grows_back), ("2 programs".to_owned(), "Pages"));
 }
 
 #[test]

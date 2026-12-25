@@ -62,7 +62,8 @@ impl GitHub {
                 return HashMap::new();
             }
             let mut found = HashMap::new();
-            match ask(owner, name, commits, disk.home(), &mut found) {
+            let question = || ask(owner, name, commits, disk.home(), &mut found);
+            match disk.doing("Asking GitHub about pull requests", question) {
                 Ok(true) => {}
                 Ok(false) => {
                     let effect = "so the scan can't say which pull requests were merged or are still open";

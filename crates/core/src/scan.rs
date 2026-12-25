@@ -4,10 +4,14 @@ use std::{
     ops::Range,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
+    thread,
+    time::SystemTime,
 };
 
+use serde::{Deserialize, Serialize, de::Error as _};
+
 use crate::{
-    Disk, Error, Frees, Held, Holder, Kind, Progress, Rank, Unit, Warning,
+    Disk, Error, Frees, Held, Holder, Kind, Progress, Rank, Unit, Warning, Words,
     measure::{Claim, Claims, Plan, measure},
     text,
     walk::{Tree, find_names},
@@ -24,12 +28,25 @@ pub struct Options {
     pub threads: usize,
 }
 
+/// As many threads as a scan can make use of here.
+#[must_use]
+pub fn threads() -> usize {
+    thread::available_parallelism().map_or(8, usize::from).min(16)
+}
+
 /// What takes the space on a disk. It is plain data, and everything it can answer comes from its
-/// fields, so a saved scan answers the same questions.
-#[derive(Clone, Debug)]
+/// fields, so a saved scan answers the same questions. Read one with [`Scan::from_json`].
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Scan {
     /// The folder that was scanned, without symbolic links in its path.
+    #[serde(with = "crate::saved")]
     pub root: PathBuf,
+    /// The user's home folder, without symbolic links in its path.
+    #[serde(with = "crate::saved")]
+    pub home: PathBuf,
+    /// When the scan ended.
+    #[serde(with = "crate::saved")]
+    pub made: SystemTime,
     /// Whether that was a whole disk.
     pub is_whole_disk: bool,
     /// How big the disk is, read after the scan.
@@ -52,10 +69,16 @@ pub struct Scan {
 }
 
 /// A unit, the kind that found it, and the numbers of its parts.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct FoundUnit {
     /// [`Kind::name`] of the kind that found it.
     pub kind: String,
+    /// [`Kind::words`] of that kind. They belong to the program and aren't saved, like the next one.
+    #[serde(skip)]
+    pub words: Words,
+    /// [`Kind::can_be_cleared`] of that kind.
+    #[serde(skip)]
+    pub can_be_cleared: bool,
     /// The unit as its kind described it, without parts that claim nothing on the scanned disk.
     pub unit: Unit,
     /// The number of its first part.
@@ -78,11 +101,12 @@ impl FoundUnit {
 
 /// A folder that no part claims and that is large. It owns everything in it that nothing else does. A
 /// project inside it isn't part of it, and with one inside, large files aren't either.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct LargeFolder {
     /// Identifies it, and stays the same between scans.
     pub key: String,
     /// Where it is.
+    #[serde(with = "crate::saved")]
     pub path: PathBuf,
     /// Its number.
     pub holder: Holder,
@@ -92,16 +116,20 @@ pub struct LargeFolder {
 }
 
 /// A large single file, such as a video.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct LargeFile {
     /// Where it is. A file with several names has the first by path here.
+    #[serde(with = "crate::saved")]
     pub path: PathBuf,
     /// Its number.
     pub holder: Holder,
 }
 
-/// The size of a disk.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// The biggest size there can be, in bytes. It is about a million GB, more than anybody's own disk has.
+pub const BIGGEST: u64 = 1 << 50;
+
+/// The size of a disk. Neither number is bigger than [`BIGGEST`].
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Space {
     /// All of it.
     pub size: u64,
@@ -109,17 +137,28 @@ pub struct Space {
     pub free: u64,
 }
 
+impl Space {
+    /// Some network file systems say that they are bigger than anything can be. What is used is right all
+    /// the same, so the rest is cut down.
+    fn new(size: u64, free: u64) -> Self {
+        let used = size.saturating_sub(free);
+        let size = size.min(BIGGEST);
+        Self { size, free: size.saturating_sub(used) }
+    }
+}
+
 /// A folder the scan couldn't read, or couldn't read all of.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Unreadable {
     /// The folder.
+    #[serde(with = "crate::saved")]
     pub path: PathBuf,
     /// Why not.
     pub reason: String,
 }
 
 /// Files the scan couldn't check for bytes they share, mostly because it couldn't open them.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Unasked {
     /// How many there are.
     pub files: u64,
@@ -200,6 +239,21 @@ impl Scan {
         freed
     }
 
+    /// Reads a scan that serde wrote as JSON. Each unit gets the words of its kind again, which aren't written.
+    ///
+    /// # Errors
+    ///
+    /// Fails if this isn't a scan, or if it has a kind that isn't in `kinds`.
+    pub fn from_json(json: &str, kinds: &[&dyn Kind]) -> Result<Self, serde_json::Error> {
+        let mut scan: Self = serde_json::from_str(json)?;
+        for found in &mut scan.units {
+            let kind = kinds.iter().find(|kind| kind.name() == found.kind);
+            let kind = kind.ok_or_else(|| serde_json::Error::custom(format!("there is no kind {:?}", found.kind)))?;
+            (found.words, found.can_be_cleared) = (kind.words(), kind.can_be_cleared());
+        }
+        Ok(scan)
+    }
+
     fn used(&self) -> u64 {
         self.space.size.saturating_sub(self.space.free)
     }
@@ -232,13 +286,21 @@ pub fn scan(kinds: &[&dyn Kind], options: &Options, progress: &Arc<Progress>) ->
         set_apart: Mutex::default(),
         kept_whole: Mutex::default(),
         warnings: Mutex::default(),
+        threads: options.threads,
     };
     let mut found = Vec::new();
     for kind in kinds {
         progress.check()?;
-        let mut units = kind.find(&disk);
+        let mut units = disk.doing(&format!("Looking at: {}", kind.name()), || kind.find(&disk));
+        progress.remove_temporary_folder();
         units.sort_by(|a, b| a.key.cmp(&b.key));
-        found.extend(units.into_iter().map(|unit| FoundUnit { kind: kind.name().to_owned(), unit, first: 0 }));
+        found.extend(units.into_iter().map(|unit| FoundUnit {
+            kind: kind.name().to_owned(),
+            words: kind.words(),
+            can_be_cleared: kind.can_be_cleared(),
+            unit,
+            first: 0,
+        }));
     }
     progress.check()?;
 
@@ -247,7 +309,7 @@ pub fn scan(kinds: &[&dyn Kind], options: &Options, progress: &Arc<Progress>) ->
     let kept_whole = kept_whole.iter().filter_map(|folder| folder.canonicalize().ok()).collect();
     let (units, claims) = claim(found, set_apart, &tree.root);
     let parts = units.last().map_or(0, |unit| unit.holders().end);
-    let plan = Plan { home: disk.home, claims, parts, kept_whole, threads: options.threads };
+    let plan = Plan { home: disk.home.clone(), claims, parts, kept_whole, threads: options.threads };
     let measured = measure(&tree, plan, progress)?;
 
     let large_folder = |(at, (path, parts_inside)): (usize, (PathBuf, Vec<Holder>))| {
@@ -260,6 +322,8 @@ pub fn scan(kinds: &[&dyn Kind], options: &Options, progress: &Arc<Progress>) ->
     let large_file = |(at, path)| LargeFile { path, holder: first_file + at };
     Ok(Scan {
         root: tree.root.clone(),
+        home: disk.home,
+        made: SystemTime::now(),
         is_whole_disk: options.folder.is_none(),
         space: space_of(&tree.root)?,
         units,
@@ -323,5 +387,18 @@ fn claim(mut units: Vec<FoundUnit>, set_apart: Vec<PathBuf>, root: &Path) -> (Ve
 fn space_of(root: &Path) -> Result<Space, Error> {
     let disk = rustix::fs::statvfs(root)
         .map_err(|source| Error::Unreadable { path: root.to_path_buf(), source: source.into() })?;
-    Ok(Space { size: disk.f_blocks * disk.f_frsize, free: disk.f_bavail * disk.f_frsize })
+    let bytes = |blocks: u64| blocks.saturating_mul(disk.f_frsize);
+    Ok(Space::new(bytes(disk.f_blocks), bytes(disk.f_bavail)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_network_disk_that_claims_too_much_keeps_what_is_used() {
+        assert_eq!(Space::new(1_000, 300), Space { size: 1_000, free: 300 });
+        assert_eq!(Space::new(1 << 63, (1 << 63) - 5_000), Space { size: BIGGEST, free: BIGGEST - 5_000 });
+        assert_eq!(Space::new(u64::MAX, 0), Space { size: BIGGEST, free: 0 });
+    }
 }

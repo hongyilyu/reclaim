@@ -27,11 +27,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use rayon::prelude::*;
-use reclaim_core::{Disk, Finding, Kind, Part, Rank, Unit, text};
+use rayon::{ThreadPoolBuilder, prelude::*};
+use reclaim_core::{Disk, Finding, Kind, Noun, Part, Rank, Unit, Words, text};
 
 use crate::language::{TOOL_SIGNS, cache_folders, find_build_output, find_tool_folders, is_tagged_as_cache, signs};
-use command::{GitError, any, check_git, has_commit_by, has_submodule, identities, remotes, resolve};
+use command::{GitError, any, check_git, go_on, has_commit_by, has_submodule, identities, remotes, resolve};
 use edits::has_edits;
 pub(crate) use repository::checkout_around;
 use repository::{Repository, find_repositories};
@@ -41,9 +41,22 @@ use work::{Tools, examine};
 
 pub(crate) struct GitProjects;
 
+const WORKTREE: Noun = Noun::new("worktree", "worktrees");
+
 impl Kind for GitProjects {
     fn name(&self) -> &'static str {
         "Git projects"
+    }
+
+    fn words(&self) -> Words {
+        Words {
+            unit: Noun::new("project", "projects"),
+            share_of: "Of project",
+            suggested: Some("Already merged, with nothing left behind."),
+            your_call: "The app can't tell if you're done with these.",
+            grows_back: "Build output",
+            grows_back_when: "Comes back when you build again.",
+        }
     }
 
     fn looks_for(&self) -> Vec<&'static str> {
@@ -51,6 +64,16 @@ impl Kind for GitProjects {
     }
 
     fn find(&self, disk: &Disk) -> Vec<Unit> {
+        // Each thread keeps the memory that it needed to compare large files until it ends, and the app stays
+        // open. So these end with the search, and there are no more of them than the scan has.
+        let threads = ThreadPoolBuilder::new().num_threads(disk.threads()).thread_name(|at| format!("git-{at}"));
+        let threads = threads.build();
+        threads.map_or_else(|_| Self::find_all(disk), |threads| threads.install(|| Self::find_all(disk)))
+    }
+}
+
+impl GitProjects {
+    fn find_all(disk: &Disk) -> Vec<Unit> {
         // Without Git this fails once, and not again for each repository.
         let identities = match check_git(disk.home()) {
             Ok(()) => Some(identities(disk)),
@@ -81,8 +104,9 @@ impl Kind for GitProjects {
         repositories.chain(find_tool_folders(disk)).for_each(|folder| disk.keep_whole(folder.to_path_buf()));
         let owned: Vec<_> =
             projects.iter().flat_map(Repository::folders).map(Path::to_path_buf).chain(caches).collect();
-        let tools = Tools::new();
-        let units = projects.into_par_iter().map(|project| unit(project, &tools, disk));
+        let tools = Tools::new(disk);
+        let not_cancelled = projects.into_par_iter().filter(|_| !disk.is_cancelled());
+        let units = not_cancelled.map(|project| unit(project, &tools, disk));
         units.collect::<Vec<_>>().into_iter().chain(lone_worktrees(disk, &owned)).collect()
     }
 }
@@ -98,7 +122,8 @@ fn find_submodules(repository: &mut Repository, disk: &Disk) {
 
 /// Whether the checkout around the one in this folder has it as a submodule.
 fn is_submodule(checkout: &Path, disk: &Disk) -> bool {
-    let Some(around) = checkout_around(checkout) else { return false };
+    // This asks Git for each checkout, and there can be many.
+    let Some(around) = checkout_around(checkout).filter(|_| !disk.is_cancelled()) else { return false };
     has_submodule(&around, checkout).unwrap_or_else(|error| {
         let effect = "so submodules may count as repositories of their own";
         disk.warn(Some(&around.path.join(".gitmodules")), &format!("Git can't read this file, {effect}: {error}"));
@@ -126,7 +151,7 @@ fn is_project(repository: &Repository, identities: Option<&[String]>, disk: &Dis
             return Ok(false);
         }
         let committed = iter::once_with(|| has_commit_by(repository, identities));
-        any(committed.chain(iter::once_with(|| Ok(remotes.are_on_a_network && has_edits(repository)?))))
+        any(committed.chain(iter::once_with(|| Ok(remotes.are_on_a_network && has_edits(repository, disk)?))))
     };
     holds_own_work().unwrap_or_else(|error: GitError| {
         disk.warn(
@@ -217,20 +242,35 @@ fn unit(project: Repository, tools: &Tools, disk: &Disk) -> Unit {
     // The place depends on what was scanned, and this doesn't.
     let key = text(&project.git_folder);
     let name = |path: &Path| text(path.file_name().map_or(path, Path::new));
-    let part =
-        |key, name, paths, last_used, finding| Part { key, name, rank: Rank::Project, paths, last_used, finding };
+    let part = |key, name, what, paths, last_used, finding| Part {
+        key,
+        name,
+        what,
+        evidence: None,
+        rank: Rank::Project,
+        paths,
+        last_used,
+        finding,
+    };
+
+    // This reads thousands of entries for each, and there can be one in every worktree.
+    let changed = |folder: &PathBuf| go_on(disk).ok().and_then(|()| last_change(folder));
 
     let mut parts = Vec::new();
     for (checkout, finding) in project.checkouts.into_iter().zip(known.checkouts) {
         let last_used = last_use(&checkout);
         let path = text(&checkout.path);
-        let title = if checkout.is_linked { name(&checkout.path) } else { "Main checkout".to_owned() };
+        let (title, what) = match checkout.is_linked {
+            true => (name(&checkout.path), WORKTREE),
+            false => ("Main checkout".to_owned(), Noun::new("main checkout", "main checkouts")),
+        };
         let paths = [vec![checkout.path], checkout.inside_build_output].concat();
-        parts.push(part(format!("worktree:{path}"), title.clone(), paths, last_used, finding));
+        parts.push(part(format!("worktree:{path}"), title.clone(), what, paths, last_used, finding));
         parts.extend(checkout.build_output.into_iter().map(|(language, folders)| {
             let title = format!("{language} build output in {title}");
-            let last_used = folders.iter().filter_map(|folder| last_change(folder)).max();
-            part(format!("build:{language}:{path}"), title, folders, last_used, Some(Finding::GrowsBack))
+            let last_used = folders.iter().filter_map(changed).max();
+            let what = Noun::new("build output", "build outputs");
+            part(format!("build:{language}:{path}"), title, what, folders, last_used, Some(Finding::GrowsBack))
         }));
     }
     parts.extend(missing);
@@ -239,7 +279,8 @@ fn unit(project: Repository, tools: &Tools, disk: &Disk) -> Unit {
     if !project.is_submodule {
         // Everything that happens in a project leaves something here.
         let last_used = parts.iter().filter_map(|part| part.last_used).max();
-        let history = part("history".to_owned(), "History".to_owned(), vec![project.git_folder], last_used, None);
+        let what = Noun::new("history", "histories");
+        let history = part("history".to_owned(), "History".to_owned(), what, vec![project.git_folder], last_used, None);
         parts.insert(0, history);
     }
     Unit { key, name: name(&place), place: Some(place), parts }

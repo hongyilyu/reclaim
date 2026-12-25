@@ -8,53 +8,56 @@ use std::{
     process::Command,
 };
 
-use tempfile::TempDir;
+use reclaim_core::Disk;
 
-use super::command::{GitError, answer, prepare};
+use super::command::{GitError, answer, go_on, prepare};
 
 /// An empty repository in a temporary folder that borrows the objects of the real ones. The settings and
 /// attributes of a real repository have no effect in it, and neither do its replaced objects. Nothing that
 /// writes objects may run here, because it would change times in the real one.
 ///
 /// Repositories with SHA-256 checksums are rare and can't be read from here, so their work is your call.
-pub(crate) struct Scratch(TempDir);
+pub(crate) struct Scratch(PathBuf);
 
 /// The objects of one real repository.
-pub(crate) struct Objects {
+pub(crate) struct Objects<'a> {
     folder: PathBuf,
     borrowed: OsString,
+    disk: &'a Disk<'a>,
 }
 
 impl Scratch {
-    pub(crate) fn new() -> io::Result<Self> {
-        let folder = tempfile::Builder::new().prefix("reclaim-").tempdir()?;
+    pub(crate) fn new(disk: &Disk) -> io::Result<Self> {
+        let folder = disk.temporary_folder()?;
         for name in ["objects", "refs"] {
-            fs::create_dir(folder.path().join(name))?;
+            fs::create_dir(folder.join(name))?;
         }
-        fs::write(folder.path().join("HEAD"), "ref: refs/heads/none\n")?;
-        fs::write(folder.path().join("config"), "[core]\n\trepositoryformatversion = 0\n\tbare = true\n")?;
+        fs::write(folder.join("HEAD"), "ref: refs/heads/none\n")?;
+        fs::write(folder.join("config"), "[core]\n\trepositoryformatversion = 0\n\tbare = true\n")?;
         Ok(Self(folder))
     }
 
-    pub(crate) fn objects(&self, git_folder: &Path) -> Objects {
+    pub(crate) fn objects<'a>(&self, git_folder: &Path, disk: &'a Disk) -> Objects<'a> {
         let borrowed = OsString::from_vec(quoted(git_folder.join("objects").as_os_str().as_bytes()));
-        Objects { folder: self.0.path().to_path_buf(), borrowed }
+        Objects { folder: self.0.clone(), borrowed, disk }
     }
 }
 
-impl Objects {
+impl Objects<'_> {
     pub(crate) fn ask(&self, arguments: &[&str]) -> Result<String, GitError> {
         self.ask_about(arguments, String::new())
     }
 
     /// The same with input. The answer is only ids, numbers and text that was read as such.
     pub(crate) fn ask_about(&self, arguments: &[&str], input: String) -> Result<String, GitError> {
-        let output = answer(self.command().args(arguments), input.into_bytes())?;
+        let output = self.ask_for_bytes(arguments, input.into_bytes())?;
         Ok(String::from_utf8_lossy(&output).into_owned())
     }
 
     /// The same without reading the answer as text, because it has paths in it.
     pub(crate) fn ask_for_bytes<S: AsRef<OsStr>>(&self, arguments: &[S], input: Vec<u8>) -> Result<Vec<u8>, GitError> {
+        // Whatever compares work asks many times, and this ends it.
+        go_on(self.disk)?;
         answer(self.command().args(arguments), input)
     }
 

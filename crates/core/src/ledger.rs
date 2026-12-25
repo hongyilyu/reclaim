@@ -5,11 +5,13 @@ use std::{
     sync::{Mutex, MutexGuard, PoisonError},
 };
 
+use serde::{Deserialize, Serialize};
+
 /// The number of a part, a large folder or a large file within one scan.
 pub type Holder = usize;
 
 /// Bytes that the same holders hold together.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Held {
     /// In ascending order. Empty for bytes in everything else.
     pub holders: Vec<Holder>,
@@ -20,7 +22,7 @@ pub struct Held {
 }
 
 /// Whether clearing everything that is known to hold some bytes frees them.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 pub enum Frees {
     /// Yes. Nothing else holds them.
     Always,
