@@ -148,13 +148,11 @@ impl<V> Drop for App<V> {
     fn drop(&mut self) {
         if let Now::Running(progress) = &self.shown.now {
             progress.cancel();
-        }
-        let until = Instant::now() + PATIENCE;
-        while !self.scanning.is_finished() && Instant::now() < until {
-            thread::sleep(Duration::from_millis(5));
-        }
-        // A program that the scan asked something can take longer, and nobody would remove its files after this.
-        if let Now::Running(progress) = &self.shown.now {
+            let until = Instant::now() + PATIENCE;
+            while !self.scanning.is_finished() && Instant::now() < until {
+                thread::sleep(Duration::from_millis(5));
+            }
+            // A program that the scan asked something can take longer, and nobody would remove its files after this.
             progress.abandon();
         }
         self.store.finish();

@@ -246,7 +246,8 @@ impl Disk<'_> {
     }
 
     /// A folder for temporary files, the same each time. It goes when the kind is done, or before if nobody waits for a
-    /// stopped scan. Then whatever still works in there fails.
+    /// stopped scan. Then whatever still works in there fails. Only the kind may write there. A program that it starts
+    /// could go on and keep the folder.
     ///
     /// # Errors
     ///

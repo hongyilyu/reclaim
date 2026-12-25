@@ -11,7 +11,7 @@ use tempfile::TempDir;
 
 use crate::Error;
 
-/// How far a scan is, and the way to stop it. Share it with the thread that scans.
+/// How far a scan is, the way to stop it, and its temporary files. Share it with the thread that scans.
 #[derive(Debug, Default)]
 pub struct Progress {
     cancelled: AtomicBool,

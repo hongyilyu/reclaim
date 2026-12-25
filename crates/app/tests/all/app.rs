@@ -352,7 +352,9 @@ fn a_stopped_scan_that_does_not_end_yet_is_still_the_only_one(cx: &mut TestAppCo
     assert_eq!(saved(&fixture.setup()), None);
     let mut test = Test::open::<Plain>(cx, fixture.setup_with(&KINDS));
     test.see("now: Scanning. 12 files and folders found. Looking at: Slow");
+    let until = Instant::now() + Duration::from_secs(20);
     while SLOW.started.load(Relaxed) == 0 {
+        assert!(Instant::now() < until, "it can't write into its temporary folder");
         thread::sleep(Duration::from_millis(1));
     }
     test.click("Stop");
